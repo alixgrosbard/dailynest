@@ -17402,7 +17402,7 @@
    "type": "wrong_todo",
    "path": "fact_copy",
    "letter_day": "2026-10-21",
-   "note": "Review round 11 of PR 689: a later 'sent in error; no payment is needed' takes the request off the active list (history kept).",
+   "note": "Review round 11 of PR 689: a later 'sent in error; no payment is needed' takes the request off the active list (history kept). Round 12: closing a withdrawn request waits for item state's reviewed close rules (PR 687); until then it stays active with a check line.",
    "emails": [
     {
      "id": "r11-fee",
@@ -17444,12 +17444,13 @@
    },
    "expect": [
     {
-     "label": "no active Pay task",
+     "label": "stays listed with a neutral check line, never closed on this evidence alone",
      "find": {
       "kind": "action",
       "title_has": "Field trip fee"
      },
-     "absent": true
+     "text_has": "check: may have been withdrawn",
+     "date": "2026-10-30"
     }
    ],
    "fact_reader": {
@@ -18279,6 +18280,1322 @@
      }
     ]
    }
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_grade",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (grade).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-grade",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe field trip fee request for 4th grade was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee request for 4th grade was sent in error; no payment is needed",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The field trip fee request for 4th grade was sent in error; no payment is needed",
+       "status": "The field trip fee request for 4th grade was sent in error; no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_zoo",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (zoo).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-zoo",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe zoo field trip fee request was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The zoo field trip fee request was sent in error; no payment is needed",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The zoo field trip fee request was sent in error; no payment is needed",
+       "status": "The zoo field trip fee request was sent in error; no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_class",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (class).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-class",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe field trip fee request for Ms. Lee's class was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee request for Ms. Lee's class was sent in error; no payment is needed",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The field trip fee request for Ms. Lee's class was sent in error; no payment is needed",
+       "status": "The field trip fee request for Ms. Lee's class was sent in error; no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_lastyear",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (lastyear).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-lastyear",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nLast year's field trip fee request was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "Last year's field trip fee request was sent in error; no payment is needed",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "Last year's field trip fee request was sent in error; no payment is needed",
+       "status": "Last year's field trip fee request was sent in error; no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_reminder",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (reminder).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-reminder",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe second field trip fee reminder was sent in error; please ignore it.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The second field trip fee reminder was sent in error; please ignore it",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The second field trip fee reminder was sent in error; please ignore it",
+       "status": "The second field trip fee reminder was sent in error; please ignore it"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_stillneed",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (stillneed).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-stillneed",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe field trip fee email was sent in error; you still need to pay by Friday.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee email was sent in error; you still need to pay by Friday",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The field trip fee email was sent in error; you still need to pay by Friday",
+       "status": "The field trip fee email was sent in error; you still need to pay by Friday"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_paid4",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a withdrawal for something else never closes Maya's 3rd-grade fee (paid4).",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-paid4",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe 4th grade field trip fee is paid in full.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the task stays active",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The 4th grade field trip fee is paid in full",
+      "kind": "todo",
+      "status": "done",
+      "quotes": {
+       "what": "The 4th grade field trip fee is paid in full",
+       "status": "The 4th grade field trip fee is paid in full"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_withdrawal_matching_is_only_a_check_line",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: until the item-state close rules (PR 687) are reused, a matching withdrawal only adds a neutral check line.",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-w-ok",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe 3rd grade field trip fee request was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "stays listed, flagged",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "text_has": "check: may have been withdrawn"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The 3rd grade field trip fee request was sent in error",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The 3rd grade field trip fee request was sent in error",
+       "status": "no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_an_old_withdrawal_quoted_in_a_newer_email_counts_for_nothing",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a quoted older part never withdraws anything.",
+   "emails": [
+    {
+     "id": "r12-fee",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee for 3rd grade by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r12-q",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Newsletter",
+     "body": "Hi families,\n\nSee the note below.\n\nOn Mon, Oct 5, 2026 at 9:00 AM Ms. Ortiz wrote:\n&gt; The 3rd grade field trip fee request was sent in error; no payment is needed."
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-fee",
+        "quote": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r12-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no flag, still owed",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30",
+     "text_lacks": "withdrawn"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee for 3rd grade by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The 3rd grade field trip fee request was sent in error",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The 3rd grade field trip fee request was sent in error",
+       "status": "no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_a_newer_move_blanks_the_old_day_with_the_reader_off",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a newer email that moves the item blanks the old day and flags it, reader off.",
+   "emails": [
+    {
+     "id": "r12-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r12-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is now Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r12-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never the old day; flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date_not": "2026-10-23",
+     "text_has": "check: may have moved"
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_a_newer_verified_move_prints_the_new_day",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: reader on: the newer email's verified change prints its new day.",
+   "emails": [
+    {
+     "id": "r12-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r12-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is now Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r12-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the new day",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "item": "Book fair",
+      "what": "The book fair is now Friday, October 30",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is now Friday, October 30",
+       "date": "Friday, October 30",
+       "date_status": "now Friday, October 30"
+      },
+      "date": "2026-10-30",
+      "date_status": "changed"
+     }
+    ]
+   },
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_an_older_mention_changes_nothing",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: control: an older mention with no day changes nothing.",
+   "emails": [
+    {
+     "id": "r12-new2",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r12-old2",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nSave the date: the book fair is coming soon.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r12-new2",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Oct 23",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23"
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_originally_is_a_change",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: 'originally ... will be' is change wording.",
+   "emails": [
+    {
+     "id": "r12-orig",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fair",
+     "body": "Hi families,\n\nThe fair, originally Friday, October 30, will be held another day.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r12-orig",
+        "quote": "The fair, originally Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never the old day",
+     "find": {
+      "kind": "event",
+      "title_has": "Fair"
+     },
+     "date_not": "2026-10-30"
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_set_for_but_instead_is_a_change",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: 'was set for ... but will instead be' is change wording.",
+   "emails": [
+    {
+     "id": "r12-set",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fair",
+     "body": "Hi families,\n\nThe fair was set for Friday, October 30 but will instead be held in November.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r12-set",
+        "quote": "The fair was set for Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never the old day",
+     "find": {
+      "kind": "event",
+      "title_has": "Fair"
+     },
+     "date_not": "2026-10-30"
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_pay_attention_is_not_a_payment",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: 'pay attention' is not a payment.",
+   "emails": [
+    {
+     "id": "r12-att",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nWould you kindly pay attention to the pickup line?\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pickup line",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-att",
+        "quote": "Would you kindly pay attention to the pickup line"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never a to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "Pickup"
+     },
+     "absent": true
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_a_conditional_polite_ask_is_a_note",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: a polite ask with an 'if' is a neutral note.",
+   "emails": [
+    {
+     "id": "r12-don",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Donations",
+     "body": "Hi families,\n\nWould you please donate if you are able?\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Donate",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-don",
+        "quote": "Would you please donate if you are able"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never a to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "Donate"
+     },
+     "absent": true
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_an_if_you_have_one_ask_is_a_note",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: 'if you have one' is optional.",
+   "emails": [
+    {
+     "id": "r12-one",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Supplies",
+     "body": "Hi families,\n\nCould you please send in a spare water bottle if you have one?\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Water bottle",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-one",
+        "quote": "Could you please send in a spare water bottle if you have one"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never a to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "Water bottle"
+     },
+     "absent": true
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r12_a_plain_polite_ask_stays_a_task",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 12 of PR 689: control.",
+   "emails": [
+    {
+     "id": "r12-pp",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Supplies",
+     "body": "Hi families,\n\nCould you please send in a spare water bottle by Friday, October 23?\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Water bottle",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r12-pp",
+        "quote": "Could you please send in a spare water bottle by Friday, October 23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "a to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "Water bottle"
+     },
+     "count": 1
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "grade": 3,
+     "school": "Hillcrest Elementary"
+    }
+   ]
   }
  ]
 }

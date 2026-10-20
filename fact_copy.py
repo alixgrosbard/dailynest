@@ -73,7 +73,7 @@ DEADLINE_UNCLEAR = 'deadline unclear'
 # it were for everyone.
 CONDITION_CHECK = 'check: may be only for some families'
 # Lines the path itself writes, never copied from an email.
-_SYSTEM_LINES = {DEADLINE_UNCLEAR, CONDITION_CHECK, 'check: may be cancelled', 'check: may have moved',
+_SYSTEM_LINES = {DEADLINE_UNCLEAR, CONDITION_CHECK, 'check: may have been withdrawn', 'check: may be cancelled', 'check: may have moved',
                  'check: day not final', 'check: may already be done',
                  'check: may not be needed'}
 
@@ -892,7 +892,7 @@ _CONDITION_CLAUSE_RE = re.compile(
 
 
 _POLITE_ASK_RE = re.compile(
-    r'\b(?:could|would|can|will)\s+you\s+(?:please|kindly)\s+(?=(?:' + _ASK_VERBS + r')\b)', re.I)
+    r'\b(?:could|would|can|will)\s+you\s+(?:please|kindly)\s+(?=(?:' + _ASK_VERBS + r')\b)(?!pay\s+attention)', re.I)
 
 
 def is_ask(span_text: str) -> bool:
@@ -905,8 +905,10 @@ def is_ask(span_text: str) -> bool:
         # "Could you please return the form by Friday?": a polite request,
         # not a maybe. Anything optional beside it still undoes it.
         rest = _POLITE_ASK_RE.sub(' ', text).replace('?', ' ')
-        return not (_NOT_ASKED_RE.search(rest) or _OPTIONAL_RE.search(rest))
-    if not _ASK_FORM_RE.search(text):
+        # A polite ask with an "if" ("if you are able", "if you have one")
+        # is optional: a neutral note.
+        return not (_NOT_ASKED_RE.search(rest) or _OPTIONAL_RE.search(rest) or _CONDITIONAL_RE.search(rest))
+    if not _ASK_FORM_RE.search(text) or re.search(r'\bpay\s+attention\b', text, re.I):
         return False
     return not (_NOT_ASKED_RE.search(text) or _OPTIONAL_RE.search(text))
 
@@ -1489,12 +1491,14 @@ _UNSURE_RE = re.compile(
     r"\b(?:if|unless|whether|weather|rain\w*|snow\w*|mov(?:e|ed|es|ing)|instead|postpon\w*|"
     r"reschedul\w*|cancel\w*|chang\w*|delay\w*|pushed|shift\w*|tentative\w*|tbd|"
     r"correct\w*|wrong|mistake|typo|update[ds]?|not|no longer|either|or|maybe|might|"
-    r"perhaps|possibly|otherwise|backup|alternate\w*|make-?up)\b|\?", re.I)
+    r"perhaps|possibly|otherwise|backup|alternate\w*|make-?up|originally|previously|formerly|"
+    r"was set for|will now be)\b|\?", re.I)
 # A message that says anything changed: with no second reader, no day,
 # clock or place from it is printed.
 _MESSAGE_CHANGE_RE = re.compile(
     r"\b(?:mov(?:e|ed|es|ing)|postpon\w*|reschedul\w*|pushed|delay\w*|cancel\w*|rain\w*|"
-    r"weather|instead|correct\w*|wrong|mistake|typo|chang\w*|shift\w*|new (?:date|day|time|"
+    r"weather|instead|correct\w*|wrong|mistake|typo|chang\w*|shift\w*|originally|previously|"
+    r"formerly|was set for|new (?:date|day|time|"
     r"location|place|room)|now (?:on|at|in))\b", re.I)
 # What may follow an item's name inside its own quote: a verb or a
 # connector, never another noun ("Book fair setup" is another item).
@@ -1618,20 +1622,31 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
         return ''
     mine = str(value)[:10] if field == 'date' else (
         value.replace(' ', '') if field == 'amount' else value)
-    for sid, part in _message_parts(sources, span['source']):
+    here = sent_at(src, span['start'])
+    for sid, part in sorted(sources.items()):
+        if not part.get('text') or part.get('foreign'):
+            continue
+        same_message = sid.split('#')[0] == span['source'].split('#')[0]
         text = part['text']
         for lo, hi in text_units(text):
             if sid == span['source'] and lo <= span['start'] < hi:
                 continue
+            if not same_message:
+                # Another email counts only when it is newer, by its own
+                # part's sent day, and not a quoted or forwarded part.
+                there = sent_at(part, lo)
+                if not (here and there and there > here) or in_quoted_part(part, lo):
+                    continue
             sentence = text[lo:hi]
             if not _name_in(sentence, label):
                 continue
             vals = _values_in(field, sentence, sent_at(part, lo))
+            why = 'another_value_elsewhere' if same_message else 'newer_message_differs'
             if field == 'time':
                 if any(not _same_clock(v, mine) for v in vals):
-                    return 'another_value_elsewhere'
+                    return why
             elif any(v != mine for v in vals):
-                return 'another_value_elsewhere'
+                return why
     return ''
 
 
@@ -1643,7 +1658,8 @@ _ITEM_CHANGE_REF_RE = re.compile(
 # status; not a rain plan: that is a condition the reader reports).
 _ITEM_CHANGE_RE = re.compile(
     r"\b(?:mov(?:e|ed|es|ing)|postpon\w*|reschedul\w*|pushed|delay\w*|shift\w*|correct\w*|"
-    r"wrong|mistake|typo|chang\w*|new (?:date|day|time|location|place|room)|now (?:on|at|in))\b", re.I)
+    r"wrong|mistake|typo|chang\w*|originally|previously|formerly|was set for|instead be|"
+    r"new (?:date|day|time|location|place|room)|now (?:on|at|in|be)|is now|are now)\b", re.I)
 
 
 def changed_for_item(sources: Dict[str, dict], src_id: str, label: str) -> bool:
@@ -1813,6 +1829,11 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             entry['alone'] = not why_not_alone
             if why_not_alone:
                 entry['not_alone'] = why_not_alone
+                if why_not_alone == 'newer_message_differs':
+                    # A newer email gives this item another value: never
+                    # the old one on its own word, and the row says so.
+                    row['_status_unproven'] = row.get('_status_unproven') or 'moved'
+                    row['_newer_differs'] = True
                 _counter(counts, 'needs_second_reader')
         row['_facts'].append(entry)
 
@@ -2311,6 +2332,8 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
             fkind = ('event' if row.get('_fact_copy_kind') in ('event', 'note')
                      else 'action')
             for fact in list(row.get('_facts') or []):
+                if fact.get('blanked'):
+                    continue      # already blanked: nothing of it prints
                 checked += 1
                 again = _recopy(fact, sources, children)
                 field = fact['field']

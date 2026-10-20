@@ -218,7 +218,7 @@ def settle_status(row: dict, status: Optional[str], counts: dict) -> None:
         counts[key] = int(counts.get(key, 0)) + 1
 
     note = ''
-    if status == 'open' and not row.get('_status_named'):
+    if status == 'open' and not row.get('_status_named') and not row.get('_newer_differs'):
         # The reader read this item as on, and the writer's status words
         # never named it: they were about something else.
         row.pop('_status_unproven', None)
@@ -951,7 +951,13 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                                          'source': sid, 'start': loc[0] - offsets[sid],
                                          'end': loc[1] - offsets[sid]})
         counts['reader_entries'] = int(counts.get('reader_entries', 0)) + len(entries)
-        seen_messages.append((mid, body.get('sent'), entries))
+        for e in entries:
+            # Each entry keeps its own part's sent day and whether it sits
+            # in a quoted or forwarded part.
+            e['_sent'] = _sent_for(e['_loc'][0])
+            sid = max((x for x in sids if offsets[x] <= e['_loc'][0]), key=lambda x: offsets[x])
+            e['_quoted'] = fc.in_quoted_part(sources[sid], e['_loc'][0] - offsets[sid])
+        seen_messages.append((mid, body.get('sent'), entries, sids, dict(offsets), prefixes))
         picks = {}
         if matcher is not None and idxs and entries and not _may_call():
             calls += 1
@@ -994,6 +1000,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
                                  'quote': e['what'][:240], 'source': mid})
     _withdrawn(rows, seen_messages, counts, kid_names)
+    _newer_moves(rows, seen_messages, sources, counts, kid_names)
     if left_out:
         counts['reader_left_out'] = len(left_out)
     return left_out
@@ -1027,40 +1034,124 @@ def _unpaired(row: dict, e: dict, text: str, offsets: dict) -> List[str]:
     return out
 
 
+WITHDRAWN_NOTE = 'check: may have been withdrawn'
+# A withdrawal that is really about something still owed, or about a
+# reminder rather than the request itself.
+_NOT_A_WITHDRAWAL_RE = re.compile(
+    r"\b(?:still|you (?:will )?(?:need|have) to|please (?:pay|send|return|submit)|ignore (?:it|this|that|the reminder)|"
+    r"reminder|second|duplicate|last year|previous year|outstanding|overdue|due)\b", re.I)
+# Words that pick out one group or one occasion: they must be the row's
+# own or the withdrawal is about someone else's request.
+_SCOPE_WORD_RE = re.compile(
+    r"\b(?:\d{1,2}(?:st|nd|rd|th)\s+grade|grade\s+\d{1,2}|kindergarten|pre-?k|(?:mr|mrs|ms|dr)\.?\s+[A-Z][a-z]+(?:'s)?|"
+    r"class|room\s+\d+|20\d\d|last\s+year|this\s+year|zoo|museum|farm|aquarium|[A-Z][a-z]+'s)\b")
+
+
 def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_names) -> None:
-    """A request a LATER email says is withdrawn or already handled ("sent
-    in error; no payment is needed") leaves the active list and keeps its
-    history, when the reader's quote for it is in that email and is about
-    the same obligation. An unsure answer is never that proof: it adds a
-    check line."""
+    """A later email that seems to withdraw a request ("sent in error; no
+    payment is needed") never closes the task in this shadow: closing
+    reuses the reviewed narrow-close rules of item state (PR 687) once that
+    lands. Until then a withdrawal that passes every check here only adds
+    a neutral check line, and the task stays active. Refused outright: a
+    quoted or forwarded part, a part not newer than the request (by its
+    own sent day), a request whose day is unknown, still-owed or reminder
+    wording, and any grade, class, teacher, trip or year word the row does
+    not have."""
     import fact_copy as fc
     for row in rows:
         if row.get('_fact_copy_kind') != 'action' or row.get('_fact_copy_state') != 'open':
             continue
         a = row.get('_anchor') or {}
         mine = a.get('source', '').split('#')[0]
-        sent = next((d for mid, d, _es in by_message if mid == mine), None)
+        sent = next((e_.get('_sent') for mid, _d, es, *_x in by_message if mid == mine for e_ in es), None) or \
+            next((d for mid, d, _es, *_x in by_message if mid == mine), None)
+        if not sent:
+            continue
         label = row.get('_label') or ''
-        for mid, d, entries in by_message:
-            if mid == mine or (sent and d and d <= sent):
+        own = ' '.join([label] + [str(f.get('quote') or '') for f in row.get('_facts') or []])
+        own_scope = {m.group(0).casefold() for m in _SCOPE_WORD_RE.finditer(own)}
+        for mid, _d, entries, *_x in by_message:
+            if mid == mine:
                 continue
             for e in entries:
-                if not fc._name_in(e['what'], label):
+                if e.get('_quoted') or not e.get('_sent') or e['_sent'] <= sent:
+                    continue
+                words = f"{e['what']} {e.get('_status_quote') or ''}"
+                if not fc._name_in(e['what'], label) or _NOT_A_WITHDRAWAL_RE.search(words):
+                    continue
+                scope = {m.group(0).casefold() for m in _SCOPE_WORD_RE.finditer(words)}
+                if scope - own_scope:
+                    continue
+                if e.get('status') == 'uncertain':
+                    desc = str(row.get('description') or '')
+                    if WITHDRAWN_NOTE not in desc:
+                        row['description'] = (desc + '; ' if desc else '') + WITHDRAWN_NOTE
                     continue
                 if e.get('status') in ('done', 'no_action_needed') and e.get('asked') is False and \
                         e.get('_status_quote') and same_obligation(
                             f"{label} {' '.join(str(f.get('value') or '') for f in row.get('_facts') or [] if f['field'] == 'ask')}",
-                            f"{e['what']} {e['_status_quote']}", [], kid_names, same_sentence=True):
-                    row['_fact_copy_state'] = 'no_action_needed'
-                    row['_withdrawn_by'] = {'source': mid, 'quote': e['_status_quote']}
-                    counts['reader_request_withdrawn'] = int(counts.get('reader_request_withdrawn', 0)) + 1
-                    break
-                if e.get('status') == 'uncertain':
+                            words, [k for k in str(row.get('child') or '').split(',') if k.strip()],
+                            kid_names, same_sentence=True):
                     desc = str(row.get('description') or '')
-                    if NOTE['done'] not in desc:
-                        row['description'] = (desc + '; ' if desc else '') + NOTE['done']
-            if row.get('_fact_copy_state') != 'open':
-                break
+                    if WITHDRAWN_NOTE not in desc:
+                        row['description'] = (desc + '; ' if desc else '') + WITHDRAWN_NOTE
+                    row['_withdrawal_seen'] = {'source': mid, 'quote': e['_status_quote']}
+                    counts['reader_withdrawal_flagged'] = int(counts.get('reader_withdrawal_flagged', 0)) + 1
+
+
+def _newer_moves(rows: List[dict], by_message: List[tuple], sources: Dict[str, dict],
+                 counts: dict, kid_names) -> None:
+    """A newer email names this item (by the reader's own words for it)
+    with another day. When the reader read that as a change, with its
+    quote, the new day prints, copied from that quote. Otherwise the day is
+    blank and the row says it may have moved. Never the old day."""
+    import fact_copy as fc
+    for row in rows:
+        if not row.get('_newer_differs'):
+            continue
+        a = row.get('_anchor') or {}
+        mine = a.get('source', '').split('#')[0]
+        here = fc.sent_at(sources.get(a.get('source')) or {}, a.get('start', 0))
+        dkey = 'deadline' if row.get('_fact_copy_kind') == 'action' else 'date'
+        best = None
+        for mid, _d, entries, sids, offsets, prefixes in by_message:
+            if mid == mine:
+                continue
+            for e in entries:
+                if e.get('_quoted') or not e.get('_sent') or not here or e['_sent'] <= here:
+                    continue
+                if not identity_holds(row, e, kid_names, prefixes):
+                    continue
+                if e.get('date_status') == 'changed' and e.get('date') and e['_locs'].get('date'):
+                    if best is None or e['_sent'] > best[0]['_sent']:
+                        best = (e, sids, offsets)
+        facts = row.get('_facts') or []
+        if best is not None:
+            e, sids, offsets = best
+            loc = e['_locs']['date']
+            sid = max((x for x in sids if offsets[x] <= loc[0]), key=lambda x: offsets[x])
+            st, en = loc[0] - offsets[sid], loc[1] - offsets[sid]
+            text = sources[sid]['text']
+            for f in facts:
+                if f['field'] == 'date':
+                    f['blanked'] = True
+            facts.append({'field': 'date', 'value': e['date'][:10], 'role': 'newer_change',
+                          'source': sid, 'start': st, 'end': en, 'quote': text[st:en],
+                          'series': False, 'tie': [st, en], 'writer_value': e['date'][:10],
+                          'writer_end_value': None, 'reader_agreed': True,
+                          'reader_value': e['date'][:10], 'alone': True})
+            row[dkey] = e['date'][:10]
+            row['end_date'] = ''
+            row.pop('_status_unproven', None)
+            desc = [p for p in str(row.get('description') or '').split('; ') if p and p != NOTE['moved']]
+            row['description'] = '; '.join(desc)
+            counts['reader_newer_change_applied'] = int(counts.get('reader_newer_change_applied', 0)) + 1
+        else:
+            if any(f['field'] == 'date' and not f.get('blanked') for f in facts):
+                blank_field(row, 'date', 'newer_message_differs', counts)
+            desc = str(row.get('description') or '')
+            if NOTE['moved'] not in desc:
+                row['description'] = (desc + '; ' if desc else '') + NOTE['moved']
 
 
 def no_reader(rows: List[dict], counts: dict) -> None:

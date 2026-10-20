@@ -269,3 +269,14 @@ def test_blank_ok_never_lets_a_wrong_value_pass():
                                  'blank_ok': True}], [blank], '')
     wrong_day = dict(row, date='2026-10-24')
     assert lfe._check_rows([{'find': {'kind': 'action'}, 'date': '2026-10-23', 'blank_ok': True}], [wrong_day], '')
+
+
+def test_expected_values_match_whole_values_only():
+    import letter_facts_eval as lfe
+    assert not lfe._has('$15', 'Tickets $150')
+    assert not lfe._has('$20', 'Zoo trip $20 per child')
+    assert lfe._has('$20 per child', 'Zoo trip $20 per child; due Friday')
+    assert lfe._has('$20', 'Zoo trip $20; due Friday')
+    assert not lfe._has('1:00 PM', '11:00 PM')
+    assert not lfe._has('Room 1', 'Room 12')
+    assert lfe._has('Room 12', 'in Room 12')

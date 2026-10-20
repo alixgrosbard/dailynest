@@ -603,7 +603,7 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
             if exp.get('undated') and h['date']:
                 fails.append(f'{label}: must be undated, has {h["date"]} ({d})')
             for s in _as_list(exp.get('time_has')):
-                if _norm(s) not in _norm(h['time']) and not (blank_ok and not _norm(h['time'])):
+                if not _has(s, h['time']) and not (blank_ok and not _norm(h['time'])):
                     fails.append(f'{label}: time "{h["time"]}" lacks "{s}" ({d})')
             for s in _as_list(exp.get('time_lacks')):
                 if _norm(s) in _norm(h['time']):
@@ -616,21 +616,24 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
                 # prints no amount at all; a condition only when the row
                 # says it needs checking (a check line, or a neutral note),
                 # never as a bare request for everyone.
-                if blank_ok and _norm(s) not in _norm(h['text']) and not _norm(s).startswith(('check', 'deadline')):
+                if blank_ok and not _has(s, h['text']) and not _norm(s).startswith(('check', 'deadline')):
                     if '$' in s and '$' not in h['text']:
                         continue
-                    if '$' not in s and ('check:' in _norm(h['text']) or _norm(h['title']).startswith('note from')):
+                    # A missing condition passes only when the row says so
+                    # (its own condition check line) or is a neutral note.
+                    if '$' not in s and ('check: may be only for some families' in _norm(h['text'])
+                                         or _norm(h['title']).startswith('note from')):
                         continue
-                if _norm(s) not in _norm(h['text']):
+                if not _has(s, h['text']):
                     fails.append(f'{label}: the row never says "{s}" ({d})')
             any_of = _as_list(exp.get('text_has_any'))
-            if any_of and not any(_norm(s) in _norm(h['text']) for s in any_of):
+            if any_of and not any(_has(s, h['text']) for s in any_of):
                 fails.append(f'{label}: the row says none of {any_of} ({d})')
             for s in _as_list(exp.get('text_lacks')):
                 if _norm(s) in _norm(h['text']):
                     fails.append(f'{label}: the row must not say "{s}" ({d})')
             for s in _as_list(exp.get('location_has')):
-                if _norm(s) not in _norm(h['location']) and not (blank_ok and not _norm(h['location'])):
+                if not _has(s, h['location']) and not (blank_ok and not _norm(h['location'])):
                     fails.append(f'{label}: place "{h["location"]}" lacks "{s}" ({d})')
             for s in _as_list(exp.get('location_lacks')):
                 if _norm(s) in _norm(h['location']):
@@ -647,6 +650,35 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
                 fails.append(f'{label}: hidden is {bool(h.get("hidden"))}, '
                              f'expected {bool(exp["hidden"])} ({d})')
     return fails
+
+
+_AMOUNT_IN_TEXT = re.compile(r'\$\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?!\d|[,.]\d)')
+
+
+def _has(want: str, text: str) -> bool:
+    """``want`` appears in ``text`` as a whole value, never as part of a
+    longer one: "$15" is not in "$150", "$20" is not "$20 per child",
+    "1:00 PM" is not in "11:00 PM", "Room 1" is not in "Room 12"."""
+    w, t = _norm(want), _norm(text)
+    if not w:
+        return True
+    m = _AMOUNT_IN_TEXT.match(w)
+    if m:
+        unit = w[m.end():].strip()
+        for hit in _AMOUNT_IN_TEXT.finditer(t):
+            if hit.group(0).replace(' ', '') != m.group(0).replace(' ', ''):
+                continue
+            after = re.split(r'[;,.()]', t[hit.end():], maxsplit=1)[0].strip()
+            if unit and (after == unit or after.startswith(unit + ' ')):
+                return True
+            if not unit and not re.match(r'(?:per|each|a|an|/)\b|/', after):
+                return True
+        return False
+    # A value's number never runs into a longer one; words keep their stems
+    # ("cancel" is in "cancelled").
+    pre = r'(?<![0-9])' if w[0].isdigit() else ''
+    post = r'(?![0-9])' if w[-1].isdigit() else (r'(?![0-9a-z])' if re.search(r'\d', w) else '')
+    return bool(re.search(pre + re.escape(w) + post, t))
 
 
 def _describe(r: dict) -> str:
