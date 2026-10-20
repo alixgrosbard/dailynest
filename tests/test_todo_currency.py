@@ -7,6 +7,8 @@ accounts.
 """
 import copy
 
+import pytest
+
 import todo_currency as tc
 import oneshot_digest
 
@@ -1061,3 +1063,181 @@ def test_finalize_without_emails_leaves_the_to_do_alone():
     out = oneshot_digest.finalize_one_brain_letter(
         parsed, SAM, today_iso='2026-10-15')
     assert _tasks(out) == ['Register for the Wake Forest session']
+
+
+# --- saved sources are not positions in tomorrow's inbox -------------------
+
+@pytest.mark.parametrize('hint', [
+    {},
+    {'source_email_num': 1},
+    {'source_subject': 'Your Sunday evening order receipt'},
+    {'source_quote': 'Pay details: order complete.'},
+])
+def test_missing_saved_source_never_borrows_receipt_markup(hint):
+    task = _todo(
+        'Pay on site for the inspection',
+        description='Full payment is due on site.',
+        deadline='2026-10-20', child='Family',
+        source_email_id='original-inspection-email',
+        _state_item_id='saved-inspection-task', **hint)
+    parsed = {'action_items': [task]}
+    receipt = _email(
+        'unrelated-receipt', 'Your Sunday evening order receipt',
+        '<html><head><style>.payment {color: black; background: white;}'
+        '</style></head><body>Pay details: order complete.</body></html>',
+        '2026-10-19')
+    before = copy.deepcopy(parsed)
+    fixed = tc.apply(parsed, [receipt], SAM)
+    assert fixed['action_items'] == [task]
+    assert fixed['_currency_closed'] == []
+    assert tc.grade(fixed, [receipt], SAM) == []
+    assert parsed == before
+
+
+def test_no_resolved_source_does_not_restore_words_from_overlap():
+    task = _todo('Bring a shirt')
+    other = _email('other', 'Other activity', 'Bring a black shirt.',
+                   '2026-10-19')
+    assert tc.apply({'action_items': [task]}, [other], SAM)['action_items'] == [task]
+
+
+def test_stable_source_wins_over_stale_number_and_restores_real_requirement():
+    emails = [
+        _email('other', 'Other activity', 'Wear a black top.', '2026-10-19'),
+        _email('pink', 'Pink Out', 'Pink Out: wear a pink top.', '2026-10-18'),
+    ]
+    task = _todo('Wear any top', source_email_id='pink',
+                 source_email_num=1, _state_item_id='pink-saved')
+    fixed = tc.apply({'action_items': [task]}, emails, SAM)
+    assert _tasks(fixed) == ['Pink Out: wear a pink top.']
+    assert fixed['action_items'][0]['source_email_id'] == 'pink'
+    assert fixed['action_items'][0]['_currency_task_updated'] is True
+
+
+@pytest.mark.parametrize('hint', [
+    {'source_subject': 'Pink Out'},
+    {'source_quote': 'wear a pink top'},
+])
+def test_unidentified_draft_can_still_use_its_source_hint(hint):
+    email = _email('pink', 'Pink Out', 'Pink Out: wear a pink top.',
+                   '2026-10-18')
+    task = _todo('Wear any top', **hint)
+    assert _tasks(tc.apply({'action_items': [task]}, [email], SAM)) == [
+        'Pink Out: wear a pink top.']
+
+
+def test_missing_source_in_own_mailbox_does_not_read_matching_other_mailbox_id():
+    task = _todo('Wear any top', source_email_id='pink',
+                 source_email_num=1, source_mailbox_user_id='own')
+    emails = [
+        _email('other', 'Other activity', 'Wear a black top.', '2026-10-19',
+               mailbox_user_id='own'),
+        _email('pink', 'Pink Out', 'Wear a pink top.', '2026-10-19',
+               mailbox_user_id='other-family'),
+    ]
+    assert tc.apply({'action_items': [task]}, emails, SAM)['action_items'] == [task]
+
+
+def test_bound_original_still_accepts_a_later_specific_confirmation():
+    task = _todo('Register for the Wake Forest session',
+                 source_email_id='original',
+                 source_email_num=1, _state_item_id='wake-saved')
+    original = _email(
+        'original', 'Wake Forest session',
+        'Please register for the Wake Forest session.',
+        '2026-10-18')
+    receipt = _email(
+        'later-receipt', 'Wake Forest session',
+        'Registration confirmed for Sam for the Wake Forest session.',
+        '2026-10-19')
+    fixed = tc.apply({'action_items': [task]}, [original, receipt], SAM)
+    assert fixed['action_items'] == []
+    assert fixed['_currency_closed'] == ['wake-saved']
+
+
+def test_strict_wording_binding_does_not_change_receipt_occurrence_matching():
+    """The bounded wording fix must not newly close a different class."""
+    task = _todo(
+        'Register for Sam pottery class', child='Sam',
+        deadline='2026-10-20', related_event_date='2026-10-27',
+        source_email_id='missing-original', source_email_num=1,
+        _state_item_id='saved-pottery')
+    receipt = _email(
+        'old-receipt', 'Pottery class',
+        'Registration confirmed for Sam pottery class on October 20.',
+        '2026-10-19')
+    fixed = tc.apply({'action_items': [task]}, [receipt], SAM)
+    assert fixed['action_items'] == [task]
+    assert fixed['_currency_closed'] == []
+
+
+def test_missing_source_does_not_persist_an_unrelated_task_rewrite():
+    task = _todo('Pay on site for the inspection',
+                 source_email_id='original-not-in-window',
+                 _state_item_id='saved-task')
+    other = _email('other', 'Payment details', 'Pay using the white envelope.',
+                   '2026-10-19')
+    fixed = tc.apply({'action_items': [task]}, [other], SAM)
+
+    class NoWrites:
+        def get_open_action_items(self, _user_id):
+            return []
+
+        def get_action_item(self, _item_id):
+            pytest.fail('Unchanged task must not enter the write path')
+
+    assert tc.commit_stored(NoWrites(), 'own-family', fixed) == {
+        'closed': [], 'rewritten': []}
+
+
+def test_unfinished_task_survives_next_day_in_html_links_and_controls(tmp_path):
+    """No-send, real-store/render check, with no writer or receipt API call."""
+    from datetime import datetime
+    from urllib.parse import parse_qs, urlparse
+
+    from bs4 import BeautifulSoup
+    from database import Database
+    from digest_sender import DigestSender
+
+    db = Database(db_path=str(tmp_path / 'source-bound-task.db'))
+    uid = db.create_user('source-bound@example.com', 'source-bound-google')
+    source_id = '1a123456789abcde'
+    task = _todo(
+        'Pay on site for the inspection', child='Family',
+        description='Full payment is due on site.', deadline='2026-10-20',
+        gmail_id=source_id, source_email_id=source_id,
+        source_subject='Inspection instructions')
+    data = oneshot_digest.persist_one_brain_letter(
+        db, uid, {'action_items': [task]}, 'https://example.test')
+    original_id = data['action_items'][0]['_action_id']
+    original_source = data['action_items'][0]['source_email_id']
+    receipt = _email(
+        '1a23456789abcdef', 'Your Sunday evening order receipt',
+        '<html><head><style>.payment {color: black; background: white;}'
+        '</style></head><body>Pay details: order complete.</body></html>',
+        '2026-10-19')
+
+    for day, inbox in [('2026-10-18', []), ('2026-10-19', [receipt])]:
+        data = tc.apply(data, inbox, [])
+        assert tc.commit_stored(db, uid, data) == {'closed': [], 'rewritten': []}
+        data['_one_brain_two_layer'] = True
+        sender = DigestSender(None, 'https://example.test', db, user_id=uid)
+        sender._v2_local_now_cache = datetime.fromisoformat(f'{day}T07:00:00-04:00')
+        sender._cached_user_email = 'source-bound@example.com'
+        html = sender._generate_html_v2_one_brain(data, len(inbox))
+        soup = BeautifulSoup(html, 'html.parser')
+        text = soup.get_text(' ', strip=True)
+        assert 'Pay on site for the inspection' in text
+        assert 'Full payment is due on site.' in text
+        assert 'order complete' not in text and '.payment' not in text
+        links = {a.get_text(' ', strip=True): a['href']
+                 for a in soup.select('a[href]')}
+        calendar = parse_qs(urlparse(links['+Calendar']).query)
+        assert calendar['text'] == ['Pay on site for the inspection']
+        assert calendar['dates'] == ['20261020/20261021']
+        assert source_id in links['See email']
+        assert original_id in links['Did it']
+        assert original_id in links['Hide']
+        assert data['action_items'][0]['_action_id'] == original_id
+        assert data['action_items'][0]['source_email_id'] == original_source
+    assert db.get_action_item(original_id)['task'] == 'Pay on site for the inspection'

@@ -1747,9 +1747,14 @@ class GmailClient:
         (cleaner) so normal emails are unaffected.
         """
         if 'body' in payload and payload['body'].get('data'):
-            return base64.urlsafe_b64decode(
+            body = base64.urlsafe_b64decode(
                 payload['body']['data']
-            ).decode('utf-8', 'replace').strip()
+            ).decode('utf-8', 'replace')
+            # A single-part HTML email needs the same conversion as an
+            # HTML alternative below. Raw CSS is not source prose.
+            if payload.get('mimeType', '').lower() == 'text/html':
+                body = self._html_to_text(body)
+            return body.strip()
 
         plain_text = ''
         html_text = ''
