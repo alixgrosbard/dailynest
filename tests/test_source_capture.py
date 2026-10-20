@@ -1671,3 +1671,60 @@ def test_memory_highlight_refetch_is_named(store, monkeypatch):
         source_capture._ACTIVE.reset(token)
     assert any(u['path'] == 'original_by_id' and u['source_id'] == 'g7'
                for u in build.uncaptured_ran)
+
+
+# --- Astra, 2:39am review of c3d5c44: an empty or shortened saved forward
+# never leaves the build complete, with the recorder on or off. ----------------
+
+def _forward_inventory(store, source, key_on):
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    if not key_on:
+        build.key_ok = False
+    parsed = {'events': [{'title': 'Field trip', 'date': '2026-10-28',
+                          'gmail_id': 'fwd-1'}], 'action_items': []}
+    token = source_capture._ACTIVE.set(build)
+    try:
+        oneshot_digest._prove_one_brain_dates(
+            _ForwardDb(source), 'user-a', parsed, [], False)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    return build.finish('letter_built')
+
+
+def _reasons(inv):
+    return {f['reason'] for f in inv['failures']
+            if f.get('source_id') == 'fwd-1'}
+
+
+def test_whole_forward_is_complete(store):
+    inv = _forward_inventory(store, {'user_id': 'user-a', 'source_id': 'fwd-1',
+                                     'submitting_user_id': 'user-a',
+                                     'body': 'The field trip is October 30.'},
+                             key_on=True)
+    assert inv['summary']['complete'] is True, inv['failures']
+
+
+@pytest.mark.parametrize('key_on', [True, False])
+@pytest.mark.parametrize('source', [
+    None,
+    {'user_id': 'user-a', 'source_id': 'fwd-1', 'submitting_user_id': 'user-a',
+     'body': ''},
+    {'user_id': 'user-a', 'source_id': 'fwd-1', 'submitting_user_id': 'user-a',
+     'body': '   \n'},
+])
+def test_empty_forward_read_leaves_the_build_incomplete(store, source, key_on):
+    inv = _forward_inventory(store, source, key_on)
+    assert inv['summary']['complete'] is False
+    assert 'empty_read' in _reasons(inv)
+    assert any(c.get('source_id') == 'fwd-1' for c in inv['cuts'])
+
+
+@pytest.mark.parametrize('key_on', [True, False])
+def test_shortened_forward_leaves_the_build_incomplete(store, key_on):
+    inv = _forward_inventory(store, {'user_id': 'user-a', 'source_id': 'fwd-1',
+                                     'submitting_user_id': 'user-a',
+                                     'body': 'The field trip is Oct',
+                                     'truncated': True}, key_on)
+    assert inv['summary']['complete'] is False
+    assert 'shortened' in _reasons(inv)

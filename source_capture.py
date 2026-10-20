@@ -1237,8 +1237,16 @@ def capture_submitted(owner_id, source_id: str, read) -> Any:
                 entry['body_sha256'] = hashlib.sha256(
                     body.encode('utf-8')).hexdigest()
                 entry['body_chars'] = len(str(source.get('body') or ''))
+            # Named gaps, never silent, whatever the key: an empty read is a
+            # cut AND a failure, a forward saved shortened is a gap.
+            if not str(source.get('body') or '').strip():
+                build.cut(sid, 'submitted_source', 'empty_read')
+                build.failure(sid, 'submitted_source', 'empty_read')
+            if source.get('truncated'):
+                build.failure(sid, 'submitted_source', 'shortened')
         else:
             build.cut(sid, 'submitted_source', 'not_found_or_not_authorized')
+            build.failure(sid, 'submitted_source', 'empty_read')
     except Exception as e:                                  # noqa: BLE001
         build.failure(sid, 'capture', 'capture_error',
                       error_type=type(e).__name__)
