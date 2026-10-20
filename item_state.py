@@ -442,6 +442,33 @@ def reference_of(text) -> str:
     return m.group(1).lower() if m else ''
 
 
+_SLOT_RE = re.compile(
+    r"\b(session|week|slot|round|part|day|class|game|shift|period|block)"
+    r"\s*#?\s*(\d{1,2})\b")
+
+
+def occurrence_markers(text) -> frozenset:
+    """Which occurrence a text names beyond its day: "session 2", "week 3",
+    "slot 4", or a clock time ("10:30", "3pm")."""
+    s = plain(text)
+    out = {f'{m.group(1)}:{int(m.group(2))}' for m in _SLOT_RE.finditer(s)}
+    for m in re.finditer(r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|'
+                         r'\b(\d{1,2}):(\d{2})\b', s):
+        if m.group(3):
+            h = int(m.group(1)) % 12 + (12 if m.group(3) == 'pm' else 0)
+            out.add(f'time:{h:02d}:{m.group(2) or "00"}')
+        else:
+            out.add(f'time:{int(m.group(4)):02d}:{m.group(5)}')
+    return frozenset(out)
+
+
+def _money(value) -> float:
+    try:
+        return float(str(value).replace(',', ''))
+    except ValueError:
+        return 0.0
+
+
 def amounts_of(text) -> frozenset:
     return frozenset(_AMOUNT_RE.findall(str(text or '')))
 
@@ -1246,6 +1273,7 @@ class ItemState:
         def item_words(sentence):
             for _, pat in _RECEIPT_FORMS:
                 sentence = pat.sub(' ', sentence)
+            sentence = _AMOUNT_RE.sub(' ', sentence)   # money is checked apart
             return identity_words(_NO_ACTION_RE.sub(' ', sentence),
                                   self._kid_words(m))
         sentences = (_SENTENCE_SPLIT_RE.split(plain(m.title))
@@ -1257,7 +1285,14 @@ class ItemState:
         conf_people = persons_in(conf_words, self.kids)
         conf_amounts = amounts_of(conf_words) | (
             frozenset([m.amount]) if m.amount else frozenset())
-        conf_days = stated_days(conf_words, m.sent_at)
+        # The occurrence the RECEIPT names: its own words minus any separate
+        # ask sentence ("Please upload the form by Oct 30" is the ask's day,
+        # not the receipt's).
+        receipt_words = ' . '.join(
+            x for x in sentences
+            if x and not _ASK_OPENING_RE.match(re.sub(r'^please\s+', '', x)))
+        conf_days = stated_days(receipt_words, m.sent_at)
+        conf_slots = occurrence_markers(receipt_words)
         named = (kid_names(m.kid) if m.kid_source == 'parent'
                  else frozenset()) | kids_named_in(conf_words, self.kids)
         self._link_tasks()
@@ -1289,8 +1324,24 @@ class ItemState:
                 return False               # a different stated day refuses
             if days and not stable and not (days & conf_days):
                 return False
+            # A receipt that names an occurrence (a day, a session, a slot,
+            # a time) closes only a task that names the SAME occurrence:
+            # "Thanks for signing up for the Oct 27 snack day" never closes
+            # a snack-day sign-up whose day is not known to be Oct 27.
+            if conf_days and not (days & conf_days):
+                return False
+            task_slots = occurrence_markers(f'{r.title} {r.for_title}')
+            if conf_slots != task_slots:
+                return False
             if (r.amounts or conf_amounts) and not (r.amounts & conf_amounts):
                 return False
+            if r.ask_type == TASK_PAYMENT:
+                # A payment closes only on a positive paid amount equal to
+                # the ask. Zero, partial or no amount never closes it.
+                paid = {a for a in conf_amounts if _money(a) > 0}
+                if not r.amounts or not (r.amounts <= paid) \
+                        or any(_money(a) <= 0 for a in conf_amounts):
+                    return False
             return True
         # A separate ask in the same row ("Bring shin guards to the first
         # practice Oct 25", "Please upload the medical form by Oct 30") is

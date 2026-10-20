@@ -105,7 +105,10 @@ def test_rollback_never_writes_another_familys_rows():
         "INSERT INTO family_item_parent_actions (action_id, user_id, "
         "legacy_ref, action, at, origin) VALUES ('p1', ?, 'event:x1', "
         "'hide', '2026-10-21T08:00:00', ?)", (U, RECORD))
-    assert rollback_family(db._conn, U)['mirrored_parent_actions'] == 0
+    import pytest
+    from item_state_migration import RollbackIncomplete
+    with pytest.raises(RollbackIncomplete):
+        rollback_family(db._conn, U)
     assert db.get_pending_event('x1')['dismissed_at'] is None
 
 
@@ -243,8 +246,10 @@ def test_a_household_partners_row_is_mirrored_only_with_the_household():
     apply_schema(db._conn)
     record_parent_action(db._conn, U, 'hide', legacy_ref='event:p1',
                          at='2026-10-21T08:00:00')
-    assert rollback_family(db._conn, U)['outcomes'] == {'missing': 1}
-    db._conn.execute("UPDATE family_item_parent_actions SET mirrored_at = NULL")
+    import pytest
+    from item_state_migration import RollbackIncomplete
+    with pytest.raises(RollbackIncomplete):
+        rollback_family(db._conn, U)
     out = rollback_family(db._conn, U, household_id='hh-1')
     assert out['outcomes'] == {'mirrored': 1}
     assert db.get_pending_event('p1')['dismissed_at'] == '2026-10-21T08:00:00'
@@ -283,9 +288,17 @@ def test_a_missing_or_uncopyable_action_is_never_marked_copied():
                          at='t1')
     record_parent_action(db._conn, U, 'correct', legacy_ref='event:e1',
                          role='place', value='Gym', at='t2')
-    rollback_family(db._conn, U)
+    import pytest
+    from item_state_migration import RollbackIncomplete
+    with pytest.raises(RollbackIncomplete):
+        rollback_family(db._conn, U)
     assert _count(db, 'family_item_parent_actions',
                   'mirrored_at IS NOT NULL') == 0
+    db._conn.execute("DELETE FROM family_item_parent_actions "
+                     "WHERE legacy_ref = 'event:gone'")
+    rollback_family(db._conn, U)
+    assert _count(db, 'family_item_parent_actions',
+                  'mirrored_at IS NOT NULL') == 0     # the place fix
 
 
 def test_a_mapping_read_failure_stops_rollback_and_keeps_mappings():
@@ -359,3 +372,45 @@ def test_rollback_orders_taps_by_real_time():
                          at='2026-10-21T10:00:00+02:00')
     rollback_family(db._conn, U)
     assert db.get_pending_event('e1')['dismissed_at'] is None
+
+
+def test_a_hide_survives_rollback_when_the_mappings_were_rewritten():
+    db = _db()
+    backfill(db, U, conn=db._conn, execute=True, now='t')
+    item_id = db._conn.execute(
+        "SELECT item_id FROM family_item_sources WHERE source_key = "
+        "'event:e1'").fetchone()[0]
+    record_parent_action(db._conn, U, 'hide', item_id=item_id,
+                         at='2026-10-21T08:00:00')
+    # A later re-derive drops the mappings the tap was made against.
+    db._conn.execute('DELETE FROM family_item_sources')
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] == '2026-10-21T08:00:00'
+    assert db.get_pending_event('e2')['dismissed_at'] == '2026-10-21T08:00:00'
+
+
+def test_rollback_all_never_sets_a_lost_tap_aside():
+    import pytest
+    from item_state_migration import RollbackIncomplete
+    db = _db()
+    apply_schema(db._conn)
+    record_parent_action(db._conn, U, 'hide', legacy_ref='event:gone',
+                         at='2026-10-21T08:00:00')
+    with pytest.raises(RollbackIncomplete):
+        rollback_all(db._conn, stamp='x')
+    names = {r[0] for r in db._conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert 'family_items' in names
+
+
+def test_every_parent_action_is_kept_in_order_through_rollback():
+    db = _db()
+    apply_schema(db._conn)
+    for action, at in (('hide', '2026-10-21T08:00:00'),
+                       ('undo', '2026-10-21T08:01:00'),
+                       ('hide', '2026-10-21T08:02:00')):
+        record_parent_action(db._conn, U, action, legacy_ref='event:e1', at=at)
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] == '2026-10-21T08:02:00'
+    assert _count(db, 'family_item_parent_actions',
+                  f"origin = '{RECORD}'") == 3

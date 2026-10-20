@@ -832,3 +832,72 @@ def test_a_receipt_row_titled_as_the_ask_reaches_the_asks_own_record():
                             legacy_id='action:9')], kids=KIDS)
     form = [r for r in s.records.values() if 'action:5' in r.legacy_ids][0]
     assert form.parent_done_at and s.unattached_actions == []
+
+
+# --- Astra's 1:35am review of acee36c (2026-10-20) ---
+
+def test_a_receipt_for_one_day_never_closes_an_undated_signup():
+    s = build(U, [task('Sign up for snack day', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Snack day', text='Thanks for signing up for the Oct 27 '
+               'snack day!', message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_receipt_for_one_session_never_closes_another():
+    s = build(U, [task('Register for pottery session 2', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Register for pottery session 2',
+               text="You're registered for pottery session 1.",
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_the_right_dated_receipt_still_closes_its_occurrence():
+    s = build(U, [task('Sign up for snack day', '2026-10-20', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Sign up for snack day', '2026-10-27', message_id='c',
+                       sent_at='2026-10-01T09:00'),
+                  task('Snack day', text='Thanks for signing up for the '
+                       'Oct 27 snack day!', message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    status = {r.day(): r.status for r in s.records.values()}
+    assert status == {'2026-10-20': OPEN, '2026-10-27': DONE}
+
+
+@pytest.mark.parametrize('text', [
+    'Payment received. Amount due $0.',
+    'Payment received. Balance $40.00 remaining.',
+    'Payment received: $0.00.',
+    'Thank you for your payment of $0 to hold your registration.',
+    'Payment received.',
+    'Payment received: $20.',
+])
+def test_a_payment_closes_only_on_the_full_positive_amount(text):
+    s = build(U, [task('Pay soccer fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Soccer fee', text=text, message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_pay_task_with_no_amount_never_closes_on_a_bare_receipt():
+    s = build(U, [task('Pay soccer fee', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Soccer fee', text='Payment received.', message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_the_full_paid_amount_closes_the_payment():
+    s = build(U, [task('Pay soccer fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Soccer fee', text='Payment received: $40.',
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == DONE

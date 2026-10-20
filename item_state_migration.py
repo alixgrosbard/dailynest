@@ -93,6 +93,7 @@ SCHEMA = (
         at TEXT,
         seq TEXT,
         baseline TEXT,
+        legacy_refs TEXT,
         mirrored_at TEXT,
         origin TEXT NOT NULL)""",
     'CREATE INDEX IF NOT EXISTS idx_family_items_user '
@@ -113,6 +114,11 @@ INDEXES = ('idx_family_items_user', 'idx_family_item_facts_item',
 # (origin 'record') are never in this list.
 DERIVED = 'backfill'
 RECORD = 'record'
+
+
+class RollbackIncomplete(RuntimeError):
+    """A parent action's old row could not be found. Nothing is removed or
+    set aside; the caller's transaction should be rolled back."""
 
 
 def apply_schema(conn):
@@ -295,6 +301,10 @@ def record_parent_action(conn, user_id, action, legacy_ref='', item_id='',
                        'WHERE user_id = ?', (str(user_id),))
     seq = f'{(cur.fetchone()[0] or 0) + 1:010d}'
     baseline = ''
+    # The old rows this tap touches, frozen NOW: a rollback must not depend
+    # on derived mappings that a later re-backfill may rewrite or clear.
+    refs = _legacy_refs(conn, str(user_id), {'legacy_ref': legacy_ref,
+                                             'item_id': item_id})
     kind, legacy_id = _split_ref(legacy_ref)
     if kind:
         table, key = _TABLE[kind]
@@ -307,7 +317,7 @@ def record_parent_action(conn, user_id, action, legacy_ref='', item_id='',
         'action_id': action_id, 'user_id': str(user_id), 'item_id': item_id,
         'legacy_ref': legacy_ref, 'action': action, 'role': role,
         'value': value, 'at': at, 'seq': seq, 'baseline': baseline,
-        'origin': RECORD})
+        'legacy_refs': json.dumps(refs), 'origin': RECORD})
     return action_id
 
 
@@ -440,6 +450,8 @@ def _legacy_refs(conn, user_id, a):
     record that gathered two rows closes both. A read failure RAISES: a
     rollback that cannot see its mappings stops before removing them."""
     refs = [a.get('legacy_ref')] if a.get('legacy_ref') else []
+    if a.get('legacy_refs'):
+        refs += list(json.loads(a['legacy_refs']) or [])
     item_id = a.get('item_id')
     if item_id:
         cur = conn.execute(
@@ -458,7 +470,8 @@ def _record_actions(conn, user_id=None):
     """Parent actions taken on the new path that no rollback has copied
     back yet, oldest first; same-second taps by their sequence."""
     sql = ('SELECT action_id, user_id, item_id, legacy_ref, action, role, '
-           'value, at, seq, baseline FROM family_item_parent_actions '
+           'value, at, seq, baseline, legacy_refs '
+           'FROM family_item_parent_actions '
            'WHERE origin = ? AND mirrored_at IS NULL')
     args = (RECORD,)
     if user_id is not None:
@@ -523,6 +536,17 @@ def _mirror_all(conn, actions, household_of, stamp):
                     _old_path_dismissed_since(conn, user_id, kind, legacy_id,
                                               a.get('at')):
                 blocked.add(a['action_id'])
+    missing = [a['action_id'] for a in actions
+               if not refs_of[a['action_id']]] + sorted(
+        i for (uid, ref), acts in per_ref.items() if (uid, ref) not in rows
+        for i in (a['action_id'] for a in acts))
+    if missing:
+        # A tap whose old row cannot be found would be lost. Stop BEFORE any
+        # write, so nothing is copied, removed or set aside, and it can be
+        # retried (with the partner's household, say).
+        raise RollbackIncomplete(
+            f'{len(set(missing))} parent action(s) have no old row to go '
+            f'back to; nothing written, nothing removed')
     if blocked:
         note('later_change', len(blocked))
     for (user_id, ref), acts in per_ref.items():
