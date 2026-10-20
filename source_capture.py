@@ -53,7 +53,6 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 import db_portable
@@ -160,12 +159,6 @@ def enabled_for(user_email: str) -> bool:
     return (user_email or '').strip().lower() in accounts
 
 
-def default_db_path() -> str:
-    return os.environ.get(
-        'DATABASE_PATH',
-        str(Path(__file__).parent / 'data' / 'dailynest.db'))
-
-
 # ---------------------------------------------------------------------------
 # Per-account encryption
 # ---------------------------------------------------------------------------
@@ -195,19 +188,25 @@ def account_cipher(user_id: str):
     return Fernet(base64.urlsafe_b64encode(derived))
 
 
+# The cipher maker, per account. Tests whose process carries a stand-in
+# cryptography package replace this; the real-crypto test runs in a clean
+# process (tests/test_source_capture.py).
+_cipher_factory = account_cipher
+
+
 def seal(user_id: str, header: Dict[str, Any], payload: bytes) -> str:
     """Encrypt `payload` with a header that names its own account."""
     head = dict(header, user_id=str(user_id), v=ENVELOPE_VERSION,
                 sha256=hashlib.sha256(payload).hexdigest())
     blob = json.dumps(head, sort_keys=True).encode('utf-8') + b'\n' + payload
-    return account_cipher(user_id).encrypt(blob).decode('ascii')
+    return _cipher_factory(user_id).encrypt(blob).decode('ascii')
 
 
 def unseal(user_id: str, token: str, expect: Optional[Dict[str, Any]] = None):
     """(header, payload) or raise ValueError. Checks the account, the
     expected identity fields and the checksum."""
     try:
-        blob = account_cipher(user_id).decrypt(str(token).encode('ascii'))
+        blob = _cipher_factory(user_id).decrypt(str(token).encode('ascii'))
     except Exception:
         raise ValueError('capture could not be opened for this account') from None
     head_raw, _, payload = blob.partition(b'\n')
@@ -253,15 +252,18 @@ class CaptureStore:
     """Short transactions on the main database (SQLite or Postgres)."""
 
     def __init__(self, db=None, db_path: Optional[str] = None):
+        # The main database the app already uses (SQLite today, Postgres
+        # after the cutover); no file of its own beside it.
         self._db = db
-        self.db_path = str(db_path or default_db_path())
+        self.db_path = db_path
         self._schema_ready = False
         self._lock = threading.Lock()
 
     def _database(self):
         if self._db is None:
             from database import Database
-            self._db = Database(self.db_path)
+            self._db = (Database(self.db_path) if self.db_path
+                        else Database())
         return self._db
 
     def _conn(self):
@@ -704,9 +706,12 @@ class Build:
         sources = list(self.sources.values())
         parts = [p for s in sources for p in s.get('parts') or []]
         more_pages = any(q.get('pages_remaining') for q in self.queries)
+        # A source read in this build must have its own body stored; one
+        # read by an earlier attempt must already be in the store.
         complete = (self.key_ok and not self.failures and not more_pages
-                    and all(s.get('status') in ('read', 'from_checkpoint',
-                                                'not_read')
+                    and all(s.get('status') == 'not_read'
+                            or (s.get('status') in ('read', 'from_checkpoint')
+                                and s.get('body_stored'))
                             for s in sources))
         return {
             'sources_found': len(sources),
@@ -742,7 +747,24 @@ class Build:
                 'summary': self.summary(),
             }
 
+    def _check_checkpointed(self) -> None:
+        """A source this build took from its own earlier attempt was read
+        then; say whether that attempt actually stored its body."""
+        for sid, entry in list(self.sources.items()):
+            if entry.get('status') != 'from_checkpoint' or 'body_stored' in entry:
+                continue
+            try:
+                parts = self.store.list_parts(self.user_id, sid)
+                entry['body_stored'] = any(p['part_key'] == 'body'
+                                           for p in parts)
+            except Exception as e:                          # noqa: BLE001
+                entry['body_stored'] = False
+                self.failure(sid, 'capture', 'store_read_failed',
+                             error_type=type(e).__name__)
+
     def finish(self, outcome: str = '') -> Optional[Dict[str, Any]]:
+        if self.key_ok:
+            self._check_checkpointed()
         inv = self.inventory(outcome)
         if not self.key_ok:
             print(f'[source-capture] build={self.build_id} not stored: '

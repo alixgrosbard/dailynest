@@ -1,0 +1,633 @@
+"""Complete source capture (source_capture.py, letter-accuracy slice 1).
+
+What these tests hold:
+  * isolation: one family's stored sources and inventories can never be
+    read under another family's id, paired households included;
+  * encryption at rest: no body, attachment byte or inventory word sits in
+    the database in the clear, and a row moved to another account will not
+    open;
+  * immutability: a stored source is never rewritten;
+  * no silent cut: a capped gather records every message it did not read,
+    the result pages it never reached, and every writer-side drop;
+  * switch OFF: the engine is a straight call and the gather returns the
+    very same emails, with nothing written.
+"""
+
+import base64
+import hashlib
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import oneshot_digest
+import source_capture
+from database import Database
+
+
+class _AccountCipher:
+    """Stand-in for the per-account Fernet in THIS process (conftest swaps
+    the real cryptography package for a mock). Opaque and account-bound:
+    another account's cipher refuses the token. The real cipher is proven
+    in a clean process by test_real_encryption_in_a_clean_process."""
+
+    def __init__(self, user_id):
+        self.tag = hashlib.sha256(str(user_id).encode()).hexdigest()[:16]
+
+    def encrypt(self, data):
+        return (self.tag + ':').encode() + base64.b64encode(data[::-1])
+
+    def decrypt(self, token):
+        tag, _, body = token.partition(b':')
+        if tag.decode() != self.tag:
+            raise ValueError('wrong account')
+        return base64.b64decode(body)[::-1]
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch, tmp_path):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'test-key-not-used-in-process')
+    monkeypatch.delenv('SOURCE_CAPTURE_ENABLED', raising=False)
+    monkeypatch.delenv('SOURCE_CAPTURE_ACCOUNTS', raising=False)
+    monkeypatch.setattr(source_capture, '_cipher_factory', _AccountCipher)
+    yield
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(str(tmp_path / 'capture.db'))
+
+
+@pytest.fixture
+def store(db):
+    return source_capture.CaptureStore(db=db)
+
+
+def _rows(db, table):
+    path = db.db_path
+    with sqlite3.connect(path) as conn:
+        return conn.execute(f'SELECT * FROM {table}').fetchall()
+
+
+def b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+# ---------------------------------------------------------------------------
+# Encryption, isolation, immutability
+# ---------------------------------------------------------------------------
+
+def test_body_is_encrypted_at_rest(db, store):
+    secret = 'Lucie field trip Oct 30, bring a bagged lunch'
+    assert store.put('user-a', source_kind='gmail', source_id='m1',
+                     part_key='body', payload=secret.encode())
+    raw = repr(_rows(db, 'source_captures'))
+    assert 'Lucie' not in raw and 'bagged lunch' not in raw
+    head, payload = store.get('user-a', 'm1', 'body')
+    assert payload.decode() == secret
+    assert head['user_id'] == 'user-a'
+
+
+def test_attachment_bytes_encrypted_and_byte_exact(db, store):
+    original = b'%PDF-1.4 binary \x00\x01\xff permission slip'
+    store.put('user-a', source_kind='gmail_attachment', source_id='m1',
+              part_key='part:1:pdf', payload=original,
+              meta={'transcript': 'permission slip due Friday'})
+    assert b'permission slip' not in repr(_rows(db, 'source_captures')).encode()
+    head, payload = store.get('user-a', 'm1', 'part:1:pdf')
+    assert payload == original
+    assert head['transcript'] == 'permission slip due Friday'
+
+
+def test_other_account_cannot_read(db, store):
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=b'family A only')
+    # Looked up under B: nothing, because rows are keyed by account.
+    assert store.get('user-b', 'm1', 'body') is None
+    assert store.list_parts('user-b', 'm1') == []
+    # Even holding A's ciphertext, B's derived key cannot open it.
+    token = _rows(db, 'source_captures')[0][-1]
+    with pytest.raises(ValueError):
+        source_capture.unseal('user-b', token)
+
+
+def test_row_moved_to_other_account_will_not_open(db, store):
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=b'family A only')
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE source_captures SET user_id = 'user-b'")
+    with pytest.raises(ValueError):
+        store.get('user-b', 'm1', 'body')
+
+
+def test_real_encryption_in_a_clean_process(tmp_path):
+    """conftest replaces cryptography with a mock, so the real cipher is
+    proven in a clean process: real Fernet ciphertext at rest, the per-
+    account key (paired households are still two accounts), a moved row
+    that will not open, and an inventory another account cannot read."""
+    program = r'''
+import os, sqlite3, sys
+from cryptography.fernet import Fernet
+os.environ['ENCRYPTION_KEY'] = Fernet.generate_key().decode()
+import source_capture as sc
+from database import Database
+db = Database(sys.argv[1])
+store = sc.CaptureStore(db=db)
+store.put('partner-1', source_kind='gmail', source_id='m1', part_key='body',
+          payload=b'PRIVATE_BODY Lucie field trip')
+store.put('partner-1', source_kind='gmail_attachment', source_id='m1',
+          part_key='part:1:pdf', payload=b'%PDF PRIVATE_BYTES',
+          meta={'transcript': 'PRIVATE_TRANSCRIPT'})
+b = sc.Build('partner-1', store=store); b.found('m1')
+b.cut('m1', 'gather', 'PRIVATE_REASON'); inv = b.finish('letter_built')
+with sqlite3.connect(sys.argv[1]) as con:
+    dump = repr(con.execute('SELECT * FROM source_captures').fetchall())
+    dump += repr(con.execute('SELECT * FROM source_inventories').fetchall())
+assert 'PRIVATE_' not in dump and 'Lucie' not in dump
+assert store.get('partner-1', 'm1', 'body')[1] == b'PRIVATE_BODY Lucie field trip'
+assert store.get('partner-1', 'm1', 'part:1:pdf')[0]['transcript'] == 'PRIVATE_TRANSCRIPT'
+token = sc.seal('partner-1', {}, b'x')
+try:
+    sc.unseal('partner-2', token); raise SystemExit('partner-2 opened partner-1')
+except ValueError:
+    pass
+assert store.get_inventory('partner-2', inv['build_id']) is None
+assert store.get_inventory('partner-1', inv['build_id'])['cuts'][0]['reason'] == 'PRIVATE_REASON'
+with sqlite3.connect(sys.argv[1]) as con:
+    con.execute("UPDATE source_captures SET user_id='partner-2'")
+try:
+    store.get('partner-2', 'm1', 'body'); raise SystemExit('moved row opened')
+except ValueError:
+    pass
+print('ok')
+'''
+    result = subprocess.run(
+        [sys.executable, '-c', program, str(tmp_path / 'real.db')],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True,
+        text=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().endswith('ok')
+
+
+def test_inventory_isolated_and_encrypted(db, store):
+    build = source_capture.Build('user-a', store=store,
+                                 context={'caller': 'test'})
+    build.found('m1')
+    build.cut('m1', 'gather', 'excluded_roundup')
+    inv = build.finish('letter_built')
+    raw = repr(_rows(db, 'source_inventories'))
+    assert 'excluded_roundup' not in raw
+    assert store.get_inventory('user-a', inv['build_id'])['build_id'] == \
+        inv['build_id']
+    assert store.get_inventory('user-b', inv['build_id']) is None
+
+
+def test_stored_source_is_immutable(db, store):
+    assert store.put('user-a', source_kind='gmail', source_id='m1',
+                     part_key='body', payload=b'first')
+    assert not store.put('user-a', source_kind='gmail', source_id='m1',
+                         part_key='body', payload=b'first')
+    # Different bytes for the same part are a NEW row; the old one stays.
+    assert store.put('user-a', source_kind='gmail', source_id='m1',
+                     part_key='body', payload=b'second')
+    assert len(_rows(db, 'source_captures')) == 2
+    shas = {p['content_sha256'] for p in store.list_parts('user-a', 'm1')}
+    assert len(shas) == 2
+    src = open(source_capture.__file__).read()
+    assert f'UPDATE {source_capture.CAPTURE_TABLE}' not in src
+    assert 'UPDATE source_captures' not in src
+
+
+def test_no_key_means_nothing_stored(db, store, monkeypatch):
+    monkeypatch.delenv('ENCRYPTION_KEY')
+    build = source_capture.Build('user-a', store=store)
+    assert not build.key_ok
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'encryption_key_missing'
+               for f in inv['failures'])
+    assert _rows(db, 'source_captures') == []
+    assert _rows(db, 'source_inventories') == []
+
+
+def test_tables_leave_with_the_account():
+    tables = Database.USER_ID_CLEANUP_TABLES
+    assert 'source_captures' in tables
+    assert 'source_inventories' in tables
+
+
+def test_retention_sweep(db, store):
+    from datetime import datetime, timedelta, timezone
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=b'old')
+    later = datetime.now(timezone.utc) + timedelta(
+        days=source_capture.RETENTION_DAYS + 1)
+    assert store.cleanup(now=later) == 1
+    assert _rows(db, 'source_captures') == []
+
+
+# ---------------------------------------------------------------------------
+# The real Gmail client stores bytes beside their transcription
+# ---------------------------------------------------------------------------
+
+ICS = (b'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Soccer practice\r\n'
+       b'DTSTART:20261024T150000Z\r\nDTEND:20261024T160000Z\r\n'
+       b'END:VEVENT\r\nEND:VCALENDAR\r\n')
+PNG = b'\x89PNG\r\n\x1a\n not really a picture'
+
+
+class _Exec:
+    def __init__(self, value):
+        self.value = value
+
+    def execute(self, **_kw):
+        return self.value
+
+
+class _Attachments:
+    def __init__(self, svc):
+        self.svc = svc
+
+    def get(self, userId, messageId, id):
+        self.svc.attachment_calls.append(id)
+        return _Exec({'data': b64(self.svc.attachments[id])})
+
+
+class _Messages:
+    def __init__(self, svc):
+        self.svc = svc
+
+    def get(self, userId, id, format):
+        return _Exec(self.svc.messages[id])
+
+    def attachments(self):
+        return _Attachments(self.svc)
+
+
+class _Users:
+    def __init__(self, svc):
+        self.svc = svc
+
+    def messages(self):
+        return _Messages(self.svc)
+
+
+class _Service:
+    def __init__(self, messages, attachments):
+        self.messages = messages
+        self.attachments = attachments
+        self.attachment_calls = []
+
+    def users(self):
+        return _Users(self)
+
+
+def _message():
+    return {
+        'id': 'm1', 'threadId': 't1', 'internalDate': '1790000000000',
+        'labelIds': ['INBOX'],
+        'payload': {
+            'mimeType': 'multipart/mixed',
+            'headers': [{'name': 'Subject', 'value': 'Practice moved'},
+                        {'name': 'From', 'value': 'coach@club.org'}],
+            'parts': [
+                {'partId': '0', 'mimeType': 'text/plain', 'filename': '',
+                 'body': {'data': b64(b'Practice is now Saturday.')}},
+                {'partId': '1', 'mimeType': 'text/calendar',
+                 'filename': 'invite.ics',
+                 'body': {'data': b64(ICS), 'size': len(ICS)}},
+                {'partId': '2', 'mimeType': 'image/png',
+                 'filename': 'flyer.png',
+                 'body': {'attachmentId': 'att-png', 'size': len(PNG)}},
+                {'partId': '3', 'mimeType': 'application/zip',
+                 'filename': 'photos.zip',
+                 'body': {'attachmentId': 'att-zip', 'size': 10}},
+            ]},
+    }
+
+
+def _real_gmail_client_class():
+    # Some suites replace gmail_client in sys.modules; load the real file.
+    import importlib.util
+    path = Path(__file__).parents[1] / 'gmail_client.py'
+    spec = importlib.util.spec_from_file_location(
+        'source_capture_real_gmail_client', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.GmailClient
+
+
+def _client(monkeypatch):
+    GmailClient = _real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    client.service = _Service({'m1': _message()},
+                              {'att-png': PNG, 'att-zip': b'zipzip'})
+    monkeypatch.setattr(client, '_ocr_image_bytes',
+                        lambda raw, ct, *a, **k: 'Flyer text', raising=False)
+    return client
+
+
+def test_real_client_stores_body_invite_and_attachment(db, store, monkeypatch):
+    client = _client(monkeypatch)
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    details = client._get_email_details('m1')
+    client._source_capture = None
+    assert details is not None
+    entry = build.sources['m1']
+    assert entry['status'] == 'read' and entry['body_stored']
+    head, body = store.get('user-a', 'm1', 'body')
+    assert body.decode() == details['_source_archive_body']
+    by_kind = {p['kind']: p for p in entry['parts']}
+    # The invite: original bytes beside the text we read from it.
+    invite = by_kind['calendar_invite']
+    assert invite['stored']
+    head, raw = store.get('user-a', 'm1', invite['part_key'])
+    assert raw == ICS
+    assert 'Soccer practice' in head['transcript']
+    # The picture: fetched once by the build, never again by capture.
+    pic = by_kind['image']
+    assert pic['stored']
+    assert store.get('user-a', 'm1', pic['part_key'])[1] == PNG
+    assert client.service.attachment_calls.count('att-png') == 1
+    # A type the letter does not read is listed, with its reason, unread.
+    other = by_kind['other']
+    assert not other['stored']
+    assert other['reason'] == 'type_not_read_by_letter'
+    assert 'att-zip' not in client.service.attachment_calls
+    assert any(c['reason'] == 'type_not_read_by_letter' for c in build.cuts)
+
+
+def test_real_client_without_collector_is_unchanged(monkeypatch):
+    plain = _client(monkeypatch)._get_email_details('m1')
+    client = _client(monkeypatch)
+    client._source_capture = source_capture.Build(
+        'user-a', store=source_capture.CaptureStore(
+            db=Database(os.path.join(os.environ.get('TMPDIR', '/tmp'),
+                                     'cap-unchanged.db'))))
+    captured = client._get_email_details('m1')
+    assert plain == captured
+
+
+# ---------------------------------------------------------------------------
+# The gather: no silent cut
+# ---------------------------------------------------------------------------
+
+class _ListService:
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def users(self):
+        return self
+
+    def messages(self):
+        return self
+
+    def list(self, **kw):
+        token = kw.get('pageToken')
+        self.calls.append((token, kw.get('maxResults')))
+        return _Exec(self.pages[token])
+
+
+class _FakeGmail:
+    def __init__(self, pages, roundup=()):
+        self.service = _ListService(pages)
+        self.roundup = set(roundup)
+
+    def _get_email_details(self, mid):
+        return {'id': mid, 'threadId': 't', 'sender': 'school@x.org',
+                'subject': ('Your AI summary' if mid in self.roundup
+                            else 'Note ' + mid),
+                'body': 'body ' + mid, 'raw_html': ''}
+
+
+def _pages():
+    return {
+        None: {'messages': [{'id': 'a'}, {'id': 'b'}, {'id': 'c'}],
+               'nextPageToken': 'p2'},
+        'p2': {'messages': [{'id': 'd'}, {'id': 'e'}],
+               'nextPageToken': 'p3'},
+        'p3': {'messages': [{'id': 'f'}]},
+    }
+
+
+def test_capped_gather_records_every_message_it_did_not_read(store):
+    gmail = _FakeGmail(_pages())
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        emails = oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=2, gmail_client=gmail)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert [e['gmail_id'] for e in emails] == ['a', 'b']
+    found = set(build.sources)
+    assert found == {'a', 'b', 'c', 'd', 'e', 'f'}
+    not_read = {c['source_id'] for c in build.cuts
+                if c['reason'] in ('listed_not_read_window_cap',
+                                   'beyond_window_cap')}
+    assert not_read == {'c', 'd', 'e', 'f'}
+    assert any(c['reason'] == 'window_cap_reached_pages_remain'
+               for c in build.cuts)
+    # Every result page was reached, so nothing is left unlisted.
+    q = build.queries[0]
+    assert q['pages_remaining'] is False
+    # Every found source is accounted for by status or a cut.
+    for sid, entry in build.sources.items():
+        assert entry['status'] in ('read', 'not_read'), sid
+
+
+def test_listing_bound_is_reported_not_silent(store, monkeypatch):
+    monkeypatch.setattr(source_capture, 'EXTRA_LIST_PAGES', 1)
+    gmail = _FakeGmail(_pages())
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=2, gmail_client=gmail)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert build.queries[0]['pages_remaining'] is True
+    assert any(c['reason'] == 'listing_bound_reached' for c in build.cuts)
+    assert build.summary()['complete'] is False
+
+
+def test_roundup_exclusion_is_a_recorded_cut(store):
+    gmail = _FakeGmail({None: {'messages': [{'id': 'a'}, {'id': 'r'}]}},
+                       roundup={'r'})
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=10, gmail_client=gmail,
+            exclude_email=lambda em: em['gmail_id'] == 'r')
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert {'source_id': 'r', 'stage': 'gather',
+            'reason': 'excluded_roundup'} in build.cuts
+
+
+def test_failed_read_is_recorded(store):
+    class Broken(_FakeGmail):
+        def _get_email_details(self, mid):
+            if mid == 'b':
+                raise RuntimeError('gmail down')
+            return super()._get_email_details(mid)
+
+    gmail = Broken({None: {'messages': [{'id': 'a'}, {'id': 'b'}]}})
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        with pytest.raises(RuntimeError):
+            oneshot_digest._fetch_window_emails(
+                'user-a', 2, cap=10, gmail_client=gmail)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert build.sources['b']['status'] == 'failed'
+    assert any(f['source_id'] == 'b' and f['reason'] == 'source_read_failed'
+               for f in build.failures)
+    assert build.summary()['complete'] is False
+
+
+def test_writer_plan_drops_and_shortening_are_recorded(store):
+    build = source_capture.Build('user-a', store=store)
+    emails = [{'gmail_id': f'm{i}', 'subject': f'S{i}', 'sender': 'x@y.org',
+               'body': 'word ' * 4000} for i in range(30)]
+    token = source_capture._ACTIVE.set(build)
+    try:
+        kept, bounds = oneshot_digest.plan_writer_chunks(
+            emails, 10, max_chunks=1, budget=30_000, caller='test')
+    finally:
+        source_capture._ACTIVE.reset(token)
+    kept_ids = {e['gmail_id'] for e in kept}
+    dropped = {c['source_id'] for c in build.cuts
+               if c['reason'] == 'dropped_for_relevance'}
+    assert dropped == {e['gmail_id'] for e in emails} - kept_ids
+    assert dropped, 'the plan should have had to leave emails out'
+
+
+def test_brief_cap_drops_are_recorded(store):
+    build = source_capture.Build('user-a', store=store)
+    emails = [{'gmail_id': f'm{i}', 'subject': 's', 'body': 'b'}
+              for i in range(12)]
+    token = source_capture._ACTIVE.set(build)
+    try:
+        kept = oneshot_digest.cap_brief_emails(emails, [], 5, caller='t',
+                                               max_chunks=1)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert len(kept) == 5
+    assert len([c for c in build.cuts if c['stage'] == 'brief_cap']) == 7
+
+
+def test_chunk_workers_see_the_active_build(store):
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        seen = oneshot_digest.run_brief_chunks(
+            [1, 2, 3], lambda _k: source_capture.active() is build,
+            workers=3)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert seen == [True, True, True]
+
+
+# ---------------------------------------------------------------------------
+# Switch OFF: the same letter
+# ---------------------------------------------------------------------------
+
+def test_flag_off_engine_is_a_straight_call(monkeypatch):
+    calls = []
+
+    def impl(db, user_id, *a, **k):
+        calls.append((user_id, a, k))
+        return {'sentinel': True}
+
+    class NoDb:
+        def get_user(self, _uid):  # must not be asked
+            raise AssertionError('capture asked for the user while off')
+
+    monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl', impl)
+    out = oneshot_digest.run_oneshot_digest(NoDb(), 'u1', days=2,
+                                            persist=True)
+    assert out == {'sentinel': True}
+    assert calls == [('u1', (), {'days': 2, 'persist': True})]
+
+
+def test_flag_off_gather_identical_and_writes_nothing(db, store):
+    plain = oneshot_digest._fetch_window_emails(
+        'user-a', 2, cap=2, gmail_client=_FakeGmail(_pages()))
+    gmail = _FakeGmail(_pages())
+    assert source_capture.active() is None
+    again = oneshot_digest._fetch_window_emails(
+        'user-a', 2, cap=2, gmail_client=gmail)
+    assert plain == again
+    # Off: only the window's own list calls, no extra listing.
+    assert [c[0] for c in gmail.service.calls] == [None]
+    assert _rows(db, 'source_captures') == []
+
+
+def test_flag_on_gather_returns_the_same_emails(store):
+    plain = oneshot_digest._fetch_window_emails(
+        'user-a', 2, cap=2, gmail_client=_FakeGmail(_pages()))
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        captured = oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=2, gmail_client=_FakeGmail(_pages()))
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert plain == captured
+
+
+def test_flag_on_writes_one_inventory_per_build(db, monkeypatch):
+    monkeypatch.setenv('SOURCE_CAPTURE_ENABLED', '1')
+    uid = db.create_user('fam@example.com', 'google-fam')
+    if isinstance(uid, dict):
+        uid = uid.get('id')
+
+    def impl(_db, user_id, *a, **k):
+        oneshot_digest._fetch_window_emails(
+            user_id, 2, cap=10,
+            gmail_client=_FakeGmail({None: {'messages': [{'id': 'a'}]}}))
+        return {'events': []}
+
+    monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl', impl)
+    out = oneshot_digest.run_oneshot_digest(db, uid, persist=True,
+                                            caller_prefix='live')
+    assert out == {'events': []}
+    store = source_capture.CaptureStore(db=db)
+    builds = store.list_inventories(uid)
+    assert len(builds) == 1 and builds[0]['outcome'] == 'letter_built'
+    inv = store.get_inventory(uid, builds[0]['build_id'])
+    assert inv['context']['caller'] == 'live'
+    assert inv['context']['persist'] is True
+    assert 'a' in inv['sources']
+    assert inv['not_yet_captured']
+
+
+def test_strict_shadow_is_never_captured(monkeypatch):
+    monkeypatch.setenv('SOURCE_CAPTURE_ENABLED', '1')
+    monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl',
+                        lambda *a, **k: {'ok': 1})
+
+    class NoDb:
+        def get_user(self, _uid):
+            raise AssertionError('a strict shadow must not start capture')
+
+    assert oneshot_digest.run_oneshot_digest(
+        NoDb(), 'u', strict_shadow=True) == {'ok': 1}
+
+
+def test_accounts_list_only_narrows(monkeypatch):
+    assert not source_capture.enabled_for('a@x.com')
+    monkeypatch.setenv('SOURCE_CAPTURE_ACCOUNTS', 'a@x.com')
+    assert not source_capture.enabled_for('a@x.com')   # switch still off
+    monkeypatch.setenv('SOURCE_CAPTURE_ENABLED', '1')
+    assert source_capture.enabled_for('A@x.com')
+    assert not source_capture.enabled_for('b@x.com')
+

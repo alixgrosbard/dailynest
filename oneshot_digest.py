@@ -5381,9 +5381,12 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             finally:
                 if capture is not None:
                     detail_gmail._source_capture = None
-            if capture is not None and details is None:
-                capture.mark(mid, 'failed')
-                capture.failure(mid, 'gmail_fetch', 'details_unavailable')
+            if capture is not None:
+                if details is None:
+                    capture.mark(mid, 'failed')
+                    capture.failure(mid, 'gmail_fetch', 'details_unavailable')
+                else:
+                    capture.mark(mid, 'read')
         else:
             if checkpoint_context is not None:
                 # A valid source record is authoritative. Repair status left
@@ -5510,9 +5513,10 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         # Every listed message the window did not read is a cut with its
         # reason, and the result pages still left are listed (ids only) so
         # the inventory names what the cap left behind. Never silent.
-        for message in messages[processed:]:
+        for message in messages:
             mid = str(message.get('id') or '')
-            if mid:
+            entry = capture.sources.get(mid) if mid else None
+            if entry is not None and entry.get('status') == 'found':
                 capture.mark(mid, 'not_read')
                 capture.cut(mid, 'gather', 'listed_not_read_window_cap')
         if page_token:
@@ -14898,7 +14902,7 @@ def run_oneshot_digest(db, user_id, *args, **kwargs):
             'family_today': _family_today_iso(user, as_of=kwargs.get('as_of')),
             'max_body_chars': MAX_BODY_CHARS,
             'max_emails': MAX_EMAILS,
-        })
+        }, store=source_capture.CaptureStore(db=db))
     except Exception as e:  # noqa: BLE001 - capture never blocks a letter
         print(f'[source-capture] not started (non-fatal): {type(e).__name__}')
         build = token = None
