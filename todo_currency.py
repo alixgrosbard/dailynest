@@ -1149,7 +1149,13 @@ def _is_later(email, source, row):
 def _source_sentence(row, emails, children):
     quote = _clean(row.get('source_quote') or '')
     bound = _source_email(row, emails)
-    pool = [bound] if bound is not None else list(emails or [])
+    wanted = _row_source_id(row)
+    # Wording restoration must read this row's source. A saved task's
+    # original may be outside today's window; token overlap with another
+    # email is not permission to replace its task while retaining its id.
+    if bound is None or (wanted and _email_id(bound) != wanted):
+        return ''
+    pool = [bound]
     if quote:
         for email in pool:
             if email is None:
