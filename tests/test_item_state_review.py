@@ -78,7 +78,7 @@ def test_change_words_in_the_newsletter_subject_never_move_an_item():
 # --- second review round (2026-10-20) ---
 def test_a_signup_confirmed_swallowed():
     s=build(U,[task('Sign up for chess club',sent_at='2026-10-01T09:00',message_id='a'),
-               task('Sign-up confirmed for chess club',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
+               task('Your sign-up is confirmed for chess club',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
     assert [r.status for r in s.records.values()]==[DONE]
 def test_a2_rsvp_received():
     s=build(U,[task("RSVP to Lila's birthday party",sent_at='2026-10-01T09:00',message_id='a'),
@@ -188,7 +188,7 @@ def test_a_parent_set_kid_on_the_confirmation_counts():
                   task('Register for winter swim', kid='Mira',
                        message_id='a', sent_at='2026-10-01T09:00'),
                   task('Winter swim', kid='Mira', kid_source='parent',
-                       text='Registration complete.', message_id='b',
+                       text='Your registration is complete.', message_id='b',
                        sent_at='2026-10-05T09:00')], kids=KIDS3)
     assert {r.kid: r.status for r in s.records.values()} == {
         'Jack': OPEN, 'Mira': DONE}
@@ -546,3 +546,63 @@ def test_dont_need_to_sign_for_one_grade_never_closes_an_undated_form():
                message_id='b', sent_at='2026-10-05T09:00'))
     orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
     assert orig.status == OPEN
+
+
+# --- seventh review round: independent review of 5bae656 (2026-10-20) ---
+
+@pytest.mark.parametrize('first, later, kid', [
+    ('PS 9: Picture Day', 'Picture Day', ''),
+    ('ECFS Homecoming', 'ECFS Homecoming 2026', ''),
+    ("RSVP to Lily's birthday party", "RSVP for Lily's party", ''),
+    ("Sign Maya's permission slip",
+     'Sign the field trip permission slip for Maya', 'Maya'),
+])
+def test_a_reworded_row_from_the_same_email_is_one_item(first, later, kid):
+    kind = 'task' if first.split()[0] in ('RSVP', 'Sign') else 'event'
+    mk = task if kind == 'task' else ev
+    s = build(U, [mk(first, '2026-10-24', kid=kid, message_id='m1',
+                     sent_at='2026-10-01T09:00'),
+                  mk(later, '2026-10-24', kid=kid, message_id='m1',
+                     sent_at='2026-10-01T09:00', legacy_id='x:later')],
+              kids=('Maya', 'Theo'))
+    assert len(s.records) == 1
+
+
+def test_the_same_reworded_pair_from_two_emails_stays_two():
+    s = build(U, [ev('Fall festival', '2026-10-24', message_id='m1',
+                     sent_at='2026-10-01T09:00'),
+                  ev('Fall festival bake sale', '2026-10-24',
+                     message_id='m2', sent_at='2026-10-02T09:00')],
+              kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_a_same_email_pair_on_different_days_stays_two():
+    s = build(U, [ev('Picture Day', '2026-10-24', message_id='m1',
+                     sent_at='2026-10-01T09:00'),
+                  ev('PS 9: Picture Day', '2026-11-07', message_id='m1',
+                     sent_at='2026-10-01T09:00')], kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_a_sign_up_period_ending_is_not_her_registration():
+    s = build(U, [task('Register for fall soccer', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Fall soccer',
+               text='Fall soccer registration is complete. Teams will be '
+                    'posted Friday.', message_id='b',
+               sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+@pytest.mark.parametrize('kid', ['', 'Theo'])
+def test_a_clean_receipt_that_matches_nothing_is_not_a_todo(kid):
+    s = build(U, [task('Register for fall soccer', kid='Mira',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Snack day', kid=kid,
+                       text="You're registered for snack day on Oct 27.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    assert len(s.records) == 1
+    assert s.unresolved[-1]['why'] == 'receipt_matches_nothing'

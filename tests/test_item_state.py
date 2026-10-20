@@ -345,7 +345,7 @@ def test_a_confirmation_naming_no_kid_with_two_siblings_closes_nothing():
              sent_at='2026-10-01'),
         task('Register for winter swim', kid='Theo', message_id='m1',
              sent_at='2026-10-01'),
-        task('Winter swim', text='Registration complete. Confirmed.',
+        task('Winter swim', text='Your registration is complete.',
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     assert all(r.status == OPEN for r in s.records.values())

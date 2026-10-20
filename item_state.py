@@ -211,12 +211,15 @@ _CONDITIONAL_RE = re.compile(
     r"students who|those who)\b")
 # The ONLY wordings that can close a task, one ask type each.
 _RECEIPT_FORMS = (
+    # Sign-ups need SECOND-PERSON proof: "Fall soccer registration is
+    # complete" means the sign-up period ended, not that she registered.
     (TASK_SIGNUP, re.compile(
         r"\b(you(?:'| a)re (?:all )?(?:registered|signed up|enrolled|booked)|"
-        r"registration (?:is )?(?:complete|confirmed)|thanks? (?:you )?for "
-        r"(?:registering|signing up|enrolling|booking)|successfully "
-        r"(?:registered|signed up|enrolled|booked)|(?:sign-?up|signup|"
-        r"enrollment|booking|reservation|spot) (?:is |has been )?confirmed)\b")),
+        r"you(?:'ve| have) (?:been |successfully )?(?:registered|signed up|"
+        r"enrolled|booked)|your (?:registration|sign-?up|signup|enrollment|"
+        r"booking|reservation|spot) (?:is |has been )?(?:complete|confirmed)|"
+        r"thanks? (?:you )?for (?:registering|signing up|enrolling|"
+        r"booking))\b")),
     (TASK_RSVP, re.compile(
         r"\b(thanks? (?:you )?for your rsvp|rsvp (?:received|recorded|"
         r"confirmed))\b")),
@@ -230,6 +233,9 @@ _RECEIPT_FORMS = (
         r"\b(we(?:'ve| have)? received your (?:form|submission|permission "
         r"slip)|form (?:received|submitted))\b")),
 )
+_KID_SPOT_RE = re.compile(
+    r"\b([a-z]+)'s (?:registration|spot|sign-?up|signup|enrollment) "
+    r"(?:is |has been )?(?:complete|confirmed)\b")
 # Anything here anywhere in the receipt and it closes nothing.
 _RECEIPT_DENY_RE = re.compile(
     r"\b(still (?:due|owed|outstanding|open|needed)|outstanding|owed|owing|"
@@ -397,6 +403,21 @@ def stated_days(text, sent_at='') -> set:
         except (ValueError, KeyError):
             continue
     return out
+
+
+_SCHOOL_PREFIX_RE = re.compile(r'^\s*[^:]{1,25}:\s*')
+_BARE_YEAR_RE = re.compile(r'\b(?:19|20)\d{2}\b')
+
+
+def presentation_free_identity(title, kids=()) -> frozenset:
+    """Identity with presentation set aside: a short prefix before a colon
+    ("PS 9: Picture Day") and a bare year ("ECFS Homecoming 2026"). The
+    prefix's own words stay when the title has nothing after it."""
+    t = str(title or '')
+    rest = _SCHOOL_PREFIX_RE.sub('', t, count=1)
+    if identity_words(rest, kids):
+        t = rest
+    return core_identity(_BARE_YEAR_RE.sub(' ', t), kids)
 
 
 def kind_nouns(title) -> frozenset:
@@ -867,9 +888,10 @@ class ItemState:
                 continue
             if m.kind == 'task' and rec.ask_type != ttype:
                 continue
-            if not identities_match(core_identity(rec.title, self.kids),
-                                    core_identity(m.title,
-                                                  self._kid_words(m))):
+            same_words = identities_match(
+                core_identity(rec.title, self.kids),
+                core_identity(m.title, self._kid_words(m)))
+            if not same_words and not self._source_proven(rec, m):
                 continue
             persons = persons_in(m.title, self.kids)
             if rec.persons and persons and rec.persons != persons:
@@ -882,6 +904,27 @@ class ItemState:
                 continue
             out.append((len(rec.identity & ident), rec))
         return out, ident
+
+    def _source_proven(self, rec, m) -> bool:
+        """The same item reworded, proven by its SOURCE: the same email or
+        thread, the same day (both stated and equal, or both unstated), the
+        same kid and the same kind. Then one title's words may sit inside
+        the other's, with a school prefix ("PS 9:") and a bare year set
+        aside. Without a shared source, only the same words match."""
+        shared = bool((m.message_id and m.message_id in rec.message_ids)
+                      or (m.thread_id and f'thread:{m.thread_id}'
+                          in rec.source_keys))
+        if not shared or rec.kind != m.kind:
+            return False
+        if (rec.day() or '') != (m.date or ''):
+            return False
+        if kid_names(rec.kid) != kid_names(m.kid):
+            return False
+        a = presentation_free_identity(rec.title, self.kids)
+        b = presentation_free_identity(m.title, self._kid_words(m))
+        if not a or not b or _siblings_conflict(a, b):
+            return False
+        return a <= b or b <= a
 
     def _schedule_agrees(self, rec, m) -> bool:
         """Every schedule fact both state agrees."""
@@ -1058,6 +1101,10 @@ class ItemState:
             return None
         title = plain(m.title)
         forms = {t for t, pat in _RECEIPT_FORMS if pat.search(ev)}
+        # A registered kid's own spot: "Theo's spot is confirmed".
+        kids_lower = {plain(k) for k in self.kids}
+        if any(x.group(1) in kids_lower for x in _KID_SPOT_RE.finditer(ev)):
+            forms.add(TASK_SIGNUP)
         no_action = bool(_NO_ACTION_RE.search(ev))
         if not forms and not no_action:
             return None
@@ -1066,21 +1113,22 @@ class ItemState:
                 or _NO_ACTION_RE.search(title)):
             return None                    # an ask that mentions a receipt
 
-        def refuse(why):
-            # Logged, and the message goes on as an ordinary mention: a
-            # real to-do with receipt words in it ("registration complete,
-            # payment pending") is kept, never swallowed.
+        def refuse(why, keep=False):
+            # Logged. A message refused for unsettled or conditional wording
+            # goes on as an ordinary mention, so a real to-do with receipt
+            # words in it ("registration complete, payment pending") is
+            # kept. A clean receipt that matches no task is not a to-do.
             self.unresolved.append({'title': m.title, 'message_id':
                                     m.message_id, 'why': why})
-            return None
+            return None if keep else ''
         rest = _NO_ACTION_RE.sub(' ', ev)   # "No action needed" is the form
         if '?' in ev or _UNSETTLED_RE.search(rest) or \
                 _RECEIPT_DENY_RE.search(rest):
-            return refuse('receipt_not_unconditional')
+            return refuse('receipt_not_unconditional', keep=True)
         if no_action and _CONDITIONAL_RE.search(rest):
-            return refuse('no_action_conditional')
+            return refuse('no_action_conditional', keep=True)
         if no_action and forms or len(forms) > 1:
-            return refuse('receipt_ambiguous_type')
+            return refuse('receipt_ambiguous_type', keep=True)
         status = NO_ACTION if no_action else DONE
         rtype = next(iter(forms)) if forms else ''
         conf_words = f'{m.title} {m.text}'
