@@ -382,6 +382,10 @@ def facts(ev: Mapping[str, Any], problems: List[Mapping[str, Any]], links: Mappi
                                                  if isinstance(trends, Mapping) else None),
             "letters_meeting_every_rule": standard.get("passing") if isinstance(standard, Mapping) else None,
             "letters_graded_on_rules": standard.get("graded") if isinstance(standard, Mapping) else None,
+            # Four newer rules, report-only (not in the score): for each,
+            # how many letters were checked, how many could NOT be checked
+            # and why, and what was found. An unchecked letter is never clean.
+            "report_only_rules": _report_only_facts(standard),
         },
         "see_email_buttons": dict(links),
         "families_who_never_got_a_letter": list(never_received or [])[:10],
@@ -397,6 +401,29 @@ def facts(ev: Mapping[str, Any], problems: List[Mapping[str, Any]], links: Mappi
         "business": business,
         "editor_headline": _text((ev.get("editor") or {}).get("headline")),
     }
+
+
+def _report_only_facts(standard: Any) -> Any:
+    summary = standard.get("report_only") if isinstance(standard, Mapping) else None
+    if not isinstance(summary, Mapping):
+        return None
+    try:
+        import letter_standard_report as lsr
+        labels = lsr._LABELS
+    except Exception:  # noqa: BLE001
+        labels = {}
+    out = {}
+    for rule, s in summary.items():
+        if not isinstance(s, Mapping):
+            continue
+        out[labels.get(rule, rule)] = {
+            "letters_checked": s.get("checked"),
+            "letters_not_checked": s.get("not_checked"),
+            "letters_with_a_finding": s.get("letters_with_findings"),
+            "findings": s.get("findings"),
+            "why_not_checked": dict(s.get("not_checked_reasons") or {}),
+        }
+    return out
 
 
 WRITER_SYSTEM = (

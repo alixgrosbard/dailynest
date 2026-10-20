@@ -273,3 +273,89 @@ def test_report_only_rules_never_touch_the_score():
     graded = ls.grade(html, '', KIDS, sent_at=SENT)
     assert not ({f['rule'] for f in graded['findings']} & set(lsr.RULE_IDS))
     assert not (set(lsr.RULE_IDS) & set(ls.RULES))
+
+
+# ------------------------------------------------- nightly and morning wiring
+
+def _seed_letter(db, tmp_path, monkeypatch, html, capture=None):
+    import grader_capture
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dn.db'))
+    uid = db.create_user(email='parent@example.com', google_id='g-parent')
+    db.add_child(uid, 'Theo', school='Maple Grove Elementary')
+    hid = db.log_digest(1, 1, '<html>stored</html>', user_id=uid,
+                        resend_message_id='r1', subject='s')
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET sent_at = ? WHERE id = ?",
+                     ('2026-10-19 11:02:00', hid))
+        conn.execute("UPDATE users SET timezone = 'America/New_York' "
+                     "WHERE id = ?", (uid,))
+        conn.commit()
+    if capture is not None:
+        import json
+        import os
+        folder = os.path.join(grader_capture.capture_root(), str(uid))
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, '2026-10-19T080000Z_abc123.json'),
+                  'w') as fh:
+            json.dump(dict(capture, built_at='2026-10-19T08:00:00+00:00'), fh)
+    return uid
+
+
+def test_nightly_records_report_only_rules_beside_the_score(
+        temp_db, tmp_path, monkeypatch):
+    import letter_standard_nightly as lsn
+    html = _letter(
+        _row('Chess club', 'Tue, Oct 20', time='3:00 PM',
+             detail='Moved to 4:15 PM.'),
+        _row('Fall picture day', 'Thu, Oct 22', kid='Theo', rid='p'))
+    _seed_letter(temp_db, tmp_path, monkeypatch, html, capture={
+        'emails': [_email('Please return the aquarium field trip permission '
+                          'slip by Oct 23 so Theo can attend.')],
+        'writer_plan': {'dropped': 0, 'shortened': 0}})
+    s = lsn.run(temp_db, report_day=date(2026, 10, 19),
+                fetch=lambda rid: (html, 'Your daily briefing'))
+    ro = s['report_only']
+    assert ro['latest_time_only']['findings'] == 1
+    assert ro['nothing_missed']['checked'] == 1
+    assert ro['nothing_missed']['findings'] == 1
+    lines = lsn.report_lines(s)
+    assert any(ln.startswith('Missed asks: 1 found in 1 of 1 letters checked')
+               for ln in lines)
+
+
+def test_nightly_without_a_capture_says_not_checked(
+        temp_db, tmp_path, monkeypatch):
+    import letter_standard_nightly as lsn
+    html = _letter(_row('Fall picture day', 'Thu, Oct 22', kid='Theo'))
+    _seed_letter(temp_db, tmp_path, monkeypatch, html)
+    s = lsn.run(temp_db, report_day=date(2026, 10, 19),
+                fetch=lambda rid: (html, 'Your daily briefing'))
+    m = s['report_only']['nothing_missed']
+    assert (m['checked'], m['not_checked']) == (0, 1)
+    assert any('Missed asks: no letter could be checked' in ln
+               for ln in lsn.report_lines(s))
+
+
+def test_morning_note_facts_carry_checked_and_not_checked():
+    import morning_note
+    standard = {'passing': 1, 'graded': 2, 'report_only': lsr.summarize([
+        _grade(_letter(_row('Chess club', 'Tue, Oct 20', time='3:00 PM',
+                            detail='Moved to 4:15 PM.')))])}
+    facts = morning_note._report_only_facts(standard)
+    t = facts['Old times shown after a change']
+    assert (t['letters_checked'], t['letters_not_checked'], t['findings']) == (1, 0, 1)
+    m = facts['Missed asks']
+    assert m['letters_checked'] == 0 and m['letters_not_checked'] == 1
+    assert m['why_not_checked']
+
+
+def test_bare_clock_in_the_detail_still_counts():
+    # A saved-letter shape: "a 3:30 start rather than 10:30", row at 10:30.
+    html = _letter(_row('Craft studio: birthday party', 'Sat, Oct 24',
+                        time='10:30 AM',
+                        detail='Host confirmed a 3:30 start rather than 10:30.'))
+    assert len(_grade(html)['latest_time_only']['findings']) == 1
+    ok = _letter(_row('Craft studio: birthday party', 'Sat, Oct 24',
+                      time='3:30 PM',
+                      detail='Host confirmed a 3:30 start rather than 10:30.'))
+    assert _grade(ok)['latest_time_only']['findings'] == []

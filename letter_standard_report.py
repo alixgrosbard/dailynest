@@ -232,10 +232,22 @@ _TITLE_STATUS_RE = re.compile(
     r'closed)\b', re.I)
 
 
-def _clock_at(text, pos=0):
-    """(hour24, minute) of the clock starting at `pos`, or None."""
+_BARE_CLOCK_RE = re.compile(r'(\d{1,2}):(\d{2})\b(?!\s*[ap]\.?\s*m)', re.I)
+
+
+def _clock_at(text, pos=0, loose=False):
+    """(hour24, minute) of the clock starting at `pos`, or None. With
+    `loose`, a bare "10:30" (no AM/PM, colon required) reads as
+    (hour % 12, minute, None): compared on the 12-hour dial only."""
     seg = text[pos:pos + 30]
     rm = _RANGE_RE.match(seg)
+    if not rm and not _CLOCK_RE.match(seg) and loose:
+        bm = _BARE_CLOCK_RE.match(seg)
+        if bm:
+            h, mnt = int(bm.group(1)), int(bm.group(2))
+            if 1 <= h <= 12 and mnt <= 59:
+                return (h % 12, mnt, None)
+        return None
     if rm:
         ap = (rm.group(3) or rm.group(4)).lower()
         h, mnt = int(rm.group(1)), int(rm.group(2) or 0)
@@ -261,8 +273,18 @@ def _first_clock(text):
     return _clock_at(text, cm.start()) if cm else None
 
 
+def _same_clock(a, b):
+    if a is None or b is None:
+        return False
+    if len(a) == 3 or len(b) == 3:
+        return (a[0] % 12, a[1]) == (b[0] % 12, b[1])
+    return a == b
+
+
 def _fmt(clock):
-    h, m = clock
+    h, m = clock[0], clock[1]
+    if len(clock) == 3:
+        return '%d:%02d' % (h or 12, m)
     return '%d:%02d %s' % (((h - 1) % 12) + 1, m, 'PM' if h >= 12 else 'AM')
 
 
@@ -279,8 +301,8 @@ def check_latest_time_only(letter, raw_html=None) -> dict:
         detail = r.get('description') or ''
         flagged = False
         for m in _NEW_TIME_RE.finditer(detail):
-            new = _clock_at(detail, m.end())
-            if new and new != printed:
+            new = _clock_at(detail, m.end(), loose=True)
+            if new and not _same_clock(new, printed):
                 findings.append(_finding(
                     'latest_time_only',
                     "%r prints %s but its own detail says the time is now %s"
@@ -291,8 +313,8 @@ def check_latest_time_only(letter, raw_html=None) -> dict:
         if flagged:
             continue
         for m in _OLD_TIME_RE.finditer(detail):
-            old = _clock_at(detail, m.end())
-            if old and old == printed:
+            old = _clock_at(detail, m.end(), loose=True)
+            if old and _same_clock(old, printed):
                 findings.append(_finding(
                     'latest_time_only',
                     "%r prints %s, the time its own detail says was replaced"
@@ -616,7 +638,8 @@ def summarize(results: Iterable[dict]) -> dict:
             s = out[rule]
             if not isinstance(r, dict):
                 s['not_checked'] += 1
-                why = 'graded before this check existed'
+                why = ((res or {}).get('error')
+                       or 'graded before this check existed')
                 s['not_checked_reasons'][why] = s['not_checked_reasons'].get(
                     why, 0) + 1
                 continue
@@ -663,3 +686,40 @@ def report_lines(summary: Optional[dict]) -> List[str]:
                                        s.get('letters_with_findings', 0),
                                        checked, nc))
     return lines
+
+
+def measure_answer_key(path=None) -> dict:
+    """Run the four rules over the saved answer-key letters (rows only, no
+    markup, no source emails). A measurement on saved letters, not a
+    fleet rate."""
+    import json
+    import os
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                'tests', 'fixtures', 'letter_answer_key',
+                                'letters.json')
+    with open(path, encoding='utf-8') as fh:
+        letters = json.load(fh)['letters']
+    results, found = [], []
+    for item in letters:
+        letter = letter_from_rows(item.get('rows') or [],
+                                  item.get('letter_day'))
+        roster = list(item.get('kid_names') or [])
+        res = grade_letter(letter, raw_html=None, roster=roster or None)
+        results.append(res)
+        for rule, r in res.items():
+            for f in r.get('findings') or []:
+                found.append((item.get('label'), rule, f['detail']))
+    return {'letters': len(letters), 'summary': summarize(results),
+            'findings': found}
+
+
+if __name__ == '__main__':  # python letter_standard_report.py
+    out = measure_answer_key()
+    print('answer-key letters:', out['letters'])
+    for rule, s in out['summary'].items():
+        print('%-18s checked=%d not_checked=%d letters_with_findings=%d '
+              'findings=%d %s' % (rule, s['checked'], s['not_checked'],
+                                  s['letters_with_findings'], s['findings'],
+                                  s['not_checked_reasons']))
+    for label, rule, detail in out['findings']:
+        print('  %s | %s | %s' % (label, rule, detail))
