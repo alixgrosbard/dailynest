@@ -559,6 +559,7 @@ class GmailClient:
                     linked_pages=sum(1 for o in link_outcomes
                                      if o.get('chars')) if linked_text else 0,
                     linked_outcomes=link_outcomes,
+                    linked_text_chars=len(linked_text or ''),
                     extraction={
                         'status': result.get('attachment_extraction_status'),
                         'pdf_failed': bool(result.get('pdf_extraction_failed')),

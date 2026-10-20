@@ -619,6 +619,7 @@ class Build:
                         owner_id: Optional[str] = None,
                         linked_pages: int = 0,
                         linked_outcomes: Optional[List[Dict[str, Any]]] = None,
+                        linked_text_chars: Optional[int] = None,
                         extraction: Optional[Dict[str, Any]] = None,
                         extractor_versions: Optional[Dict[str, str]] = None
                         ) -> None:
@@ -637,8 +638,11 @@ class Build:
         # attempt that takes this email from its checkpoint (where the
         # reader's 'empty' and 'partial' still count as finished) cannot
         # read as complete.
+        passed_on = (bool(linked_pages) if linked_text_chars is None
+                     else int(linked_text_chars) > 0)
         gaps = (_extraction_gaps(extraction or {})
-                + _link_gaps(linked_outcomes, owner == self.user_id))
+                + _link_gaps(linked_outcomes, owner == self.user_id,
+                             passed_on))
         with self._lock:
             # Reads already reported on this build (an image read that
             # failed); carried into the part list, not recorded twice.
@@ -652,9 +656,8 @@ class Build:
             if gap.get('from_note'):
                 continue
             detail = {k: v for k, v in gap.items() if k != 'reason'}
-            stage = ('link' if gap['reason'] == 'linked_page_unread'
-                     else 'attachment')
-            self.failure(mid, stage, gap['reason'], **detail)
+            self.failure(mid, _gap_stage(gap['reason']), gap['reason'],
+                         **detail)
         try:
             self._capture_message(mid, message or {}, body or '',
                                   raw_html or '', transcripts or {}, owner,
@@ -1027,8 +1030,8 @@ class Build:
                                 from_checkpoint=True)
             for gap in manifest.get('extraction_gaps') or []:
                 detail = {k: v for k, v in gap.items() if k != 'reason'}
-                self.failure(sid, 'attachment',
-                             gap.get('reason') or 'transcription_incomplete',
+                reason = gap.get('reason') or 'transcription_incomplete'
+                self.failure(sid, _gap_stage(reason), reason,
                              from_checkpoint=True, **detail)
             parts = [dict(p) for p in manifest.get('parts') or []]
             entry['parts'] = parts
@@ -1074,6 +1077,11 @@ class Build:
         return inv
 
 
+def _gap_stage(reason: str) -> str:
+    """One stage per gap kind, the same on a fresh build and a resume."""
+    return 'link' if reason == 'linked_page_unread' else 'attachment'
+
+
 def part_ref(part) -> str:
     """A MIME part's id (never its file name): partId, else attachment id."""
     if isinstance(part, dict):
@@ -1082,15 +1090,20 @@ def part_ref(part) -> str:
     return str(part or '')
 
 
-def _link_gaps(outcomes, own: bool) -> List[Dict[str, Any]]:
-    """Every link the reader tried and got nothing from. The page's host
-    is kept for this account's own mail only."""
+def _link_gaps(outcomes, own: bool,
+               passed_on: bool = True) -> List[Dict[str, Any]]:
+    """Every link the reader tried and got nothing from. Judged by what
+    the reader actually passed on to the letter, not its own char count:
+    when it passed on nothing, every link it tried went unread (a thin
+    relay page reports chars and still gives the letter nothing). The
+    page's host is kept for this account's own mail only."""
     from urllib.parse import urlparse
     gaps: List[Dict[str, Any]] = []
     for index, outcome in enumerate(outcomes or []):
         if not isinstance(outcome, dict) or not outcome.get('url'):
             continue
-        if outcome.get('chars'):
+        if passed_on and (outcome.get('chars')
+                          or outcome.get('reason') == 'duplicate'):
             continue
         gap = {'reason': 'linked_page_unread', 'link': index,
                'reason_detail': str(outcome.get('reason') or '')}

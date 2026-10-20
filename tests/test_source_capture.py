@@ -1398,3 +1398,53 @@ def test_missing_reader_library_is_a_gap(store, monkeypatch):
     assert any(f.get('kind') == 'docx'
                and f.get('status') == 'reader_missing'
                for f in build.failures)
+
+
+# ---------------------------------------------------------------------------
+# Review of d02894e (written to fail on that commit)
+# ---------------------------------------------------------------------------
+
+def test_thin_relay_page_that_gave_the_letter_nothing_is_unread(
+        store, monkeypatch):
+    """The reader reports chars for a thin relay page but passes nothing on
+    to the letter: that link went unread."""
+    import link_fetcher
+    client = _client(monkeypatch)
+    monkeypatch.setattr(link_fetcher, '_camp_link_fetch_enabled',
+                        lambda: True)
+    monkeypatch.setattr(
+        link_fetcher, 'fetch_linked_camp_content',
+        lambda *a, **k: ('', [{'url': 'https://camp.example.org/news',
+                               'reason': 'relay_page_thin', 'chars': 120}]))
+    monkeypatch.setattr(client, '_extract_raw_html',
+                        lambda payload: '<a href="x">x</a>', raising=False)
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    client._source_capture = build
+    client._get_email_details('m1')
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'linked_page_unread' for f in inv['failures'])
+
+
+def test_link_gap_has_the_same_stage_on_resume(store, monkeypatch):
+    import link_fetcher
+    client = _client(monkeypatch)
+    monkeypatch.setattr(link_fetcher, '_camp_link_fetch_enabled',
+                        lambda: True)
+    monkeypatch.setattr(
+        link_fetcher, 'fetch_linked_camp_content',
+        lambda *a, **k: ('', [{'url': 'https://camp.example.org/guide',
+                               'reason': 'fetch_error', 'chars': 0}]))
+    monkeypatch.setattr(client, '_extract_raw_html',
+                        lambda payload: '<a href="x">x</a>', raising=False)
+    first = source_capture.Build('user-a', store=store)
+    client._source_capture = first
+    body = client._get_email_details('m1')['_source_archive_body']
+    client._source_capture = None
+    fresh = next(f for f in first.failures
+                 if f['reason'] == 'linked_page_unread')
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    resumed = next(f for f in inv['failures']
+                   if f['reason'] == 'linked_page_unread')
+    assert resumed['stage'] == fresh['stage'] == 'link'
