@@ -1748,6 +1748,28 @@ def _start_scheduler():
         )
         print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
 
+        # Stored letter sources and build inventories (source_capture.py)
+        # age out after RETENTION_DAYS. Harmless while capture is off.
+        def _source_capture_cleanup_tick():
+            try:
+                import source_capture as _sc
+                _sc.run_cleanup()
+            except Exception as _e:
+                print(f"[Scheduler] source capture cleanup failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_source_capture_cleanup_tick,
+                           'source_capture_cleanup'),
+            trigger=CronTrigger(
+                hour=3, minute=40,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='source_capture_cleanup',
+            name='Nightly stored letter-source TTL purge',
+            replace_existing=True,
+        )
+        print("[Scheduler] source capture cleanup started (daily 3:40am America/New_York)")
+
         # BOARD SWEEP (2026-09-21): after a deploy, make Cursor Tasks and
         # the Production Log say what is actually live, so nobody has to
         # remember to sweep them by hand. Deploys are batched and can land
@@ -34486,6 +34508,52 @@ def _inspect_email_light(db, user_id, user_email, gmail_id):
         return _err(f'exception:{type(e).__name__}', 502)
 
 
+@app.route('/admin/source-inventory')
+def admin_source_inventory():
+    """READ-ONLY: one letter build's input inventory for one named family.
+
+    What the build found in Gmail, page by page; every source it read,
+    every attachment and invite (stored or not, and why); every failed or
+    partial read; every cut with its reason; and the send-time context.
+    Bodies and attachment bytes are never shown here, only sizes and
+    checksums. No Gmail call, no model call, no write.
+
+      /admin/source-inventory?key=...&user=<email|user_id>
+          lists that family's recent builds (newest first)
+      /admin/source-inventory?key=...&user=...&build=<build_id>
+          that one build's full inventory (only if it is this family's)
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+    db = Database()
+    user = (db.get_user_by_email_ci(user_arg) if '@' in user_arg
+            else db.get_user(user_arg))
+    if not user:
+        return {'error': 'user_not_found'}, 404
+    import source_capture
+    store = source_capture.CaptureStore(db=db)
+    build_id = (request.args.get('build') or '').strip()
+    flags = {'enabled': source_capture.capture_enabled(),
+             'in_scope': source_capture.enabled_for(user.get('email') or '')}
+    try:
+        if not build_id:
+            try:
+                limit = max(1, min(100, int(request.args.get('limit') or 20)))
+            except ValueError:
+                limit = 20
+            return {'user_id': user['id'], 'capture': flags,
+                    'builds': store.list_inventories(user['id'], limit)}
+        inventory = store.get_inventory(user['id'], build_id)
+    except Exception as e:  # noqa: BLE001
+        return {'error': f'inventory_unreadable:{type(e).__name__}'}, 502
+    if inventory is None:
+        return {'error': 'build_not_found_for_this_family'}, 404
+    return {'user_id': user['id'], 'capture': flags, 'inventory': inventory}
+
+
 @app.route('/admin/inspect-email-body')
 def admin_inspect_email_body():
     """READ-ONLY diagnostic: fetch and return the RAW BODY TEXT of one Gmail
@@ -44940,6 +45008,14 @@ _KNOWN_FLAGS = (
     ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None),
     ('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv',
      'ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'),
+    # Complete source capture (source_capture.py, letter-accuracy slice 1):
+    # every email body, attachment's original bytes beside its text, and
+    # invite a letter build reads, plus one input inventory per build.
+    # Default OFF pending the founder's storage/retention/privacy decision.
+    # SUNSET: unconditional once slice 2 reads spans from it fleet-wide;
+    # deleted with its tables if the privacy decision is no.
+    ('SOURCE_CAPTURE_ENABLED', 'bool', None),
+    ('SOURCE_CAPTURE_ACCOUNTS', 'csv', 'SOURCE_CAPTURE_ENABLED'),
     # WRITER_PROMPT_CACHE_PREFIX (AI-cost plan Step D): the writer rulebook
     # rides as a cacheable system prefix. Default OFF. SUNSET: make
     # unconditional and delete the flag after two clean fleet weeks.

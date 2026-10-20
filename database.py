@@ -4828,6 +4828,14 @@ class Database:
             cursor.execute(_att_schema)
             cursor.execute(_att_index)
 
+            # source_captures + source_inventories — complete source capture
+            # for a letter build (source_capture.py, letter-accuracy slice 1).
+            # Immutable, per-account encrypted. Default OFF; schema always
+            # present so the cleanup and the admin page never fail on boot.
+            from source_capture import ALL_SCHEMA_SQL as _capture_schema
+            for _stmt in _capture_schema:
+                cursor.execute(_stmt)
+
             # code_test_sends — durable exactly-once claims for the
             # code-queued founder/test-bed validation sends
             # (code_test_sends.py). One row per processed send_key.
@@ -5924,6 +5932,10 @@ class Database:
         # attachments, encrypted; leaves with the account.
         'attachment_transcripts',
         'gmail_renewal_cycles',
+        # Complete source capture (0070). Encrypted per account; both the
+        # stored sources and each build's inventory leave with the account.
+        'source_captures',
+        'source_inventories',
     ]
 
     def delete_user(self, user_id: str) -> bool:

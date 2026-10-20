@@ -25,6 +25,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 `client` and `emails` stay injectable for offline tests.
 """
 
+import contextvars
 import hashlib
 import json
 import os
@@ -1264,7 +1265,34 @@ def cap_brief_emails(emails, children, chunk_size, caller='',
     kept = [emails[i] for i in keep_idx]
     if log:
         _log_brief_capped(caller, len(emails), len(kept), chunk_size)
+        _capture = _source_capture_active()
+        if _capture is not None:
+            _capture.note_window('brief_cap', emails, kept,
+                                 'dropped_for_relevance')
     return kept
+
+
+def _note_capture_plan(window_in, emails, caller, cap, attach_cap):
+    """Record the writer plan in the build's source inventory. A no-op
+    unless capture is on; an error here can never change the plan."""
+    capture = _source_capture_active()
+    if capture is None:
+        return
+    try:
+        capture.note_writer_plan(window_in, emails, caller, cap, attach_cap)
+    except Exception as e:  # noqa: BLE001
+        capture.failure('', 'writer_plan', 'plan_unrecorded',
+                        error_type=type(e).__name__)
+
+
+def _source_capture_active():
+    """The build being captured on this context, or None (the default:
+    SOURCE_CAPTURE_ENABLED is off). Never raises."""
+    try:
+        import source_capture
+        return source_capture.active()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _log_brief_capped(caller, total, kept, chunk_size, chunks=None):
@@ -1293,7 +1321,10 @@ def run_brief_chunks(keys, fn, caller='', require_all=False, workers=None):
     else:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(workers, len(keys))) as pool:
-            futures = {pos: pool.submit(fn, key)
+            # Each chunk runs in a copy of this context, so a build's source
+            # inventory (contextvar) is still seen inside the worker.
+            futures = {pos: pool.submit(contextvars.copy_context().run,
+                                        fn, key)
                        for pos, key in enumerate(keys)}
             for pos, fut in futures.items():
                 try:
@@ -1583,6 +1614,7 @@ def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
     budget = int(budget or _writer_chunk_chars())
     limit = max(1, int(max_chunks or _max_brief_chunks()))
     total = len(emails)
+    window_in = emails
     try:
         for cap, attach_cap in _WRITER_CAP_STEPS:
             sizes = [_writer_email_chars(em, cap, attach_cap) for em in emails]
@@ -1595,6 +1627,7 @@ def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
         emails = _stamp_writer_caps(emails, cap, attach_cap)
         _note_writer_plan(**_writer_plan_fields(
             emails, total, caller, cap, attach_cap, bounds, sizes))
+        _note_capture_plan(window_in, emails, caller, cap, attach_cap)
         if (len(bounds) > -(-total // n) or cap < MAX_BODY_CHARS
                 or len(emails) < total):
             print(f'[oneshot] writer chunks caller={caller} '
@@ -1622,6 +1655,7 @@ def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
         _note_writer_plan(**_writer_plan_fields(
             kept, total, caller, cap, attach_cap, bounds, sizes,
             fallback='floor'))
+        _note_capture_plan(window_in, kept, caller, cap, attach_cap)
         return kept, bounds
 
 
@@ -5248,6 +5282,23 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     page_token = manifest.get('next_page_token')
     complete = bool(manifest.get('complete'))
     seen_ids = {str(item.get('id')) for item in messages if item.get('id')}
+    # Complete source capture (source_capture.py, default OFF). None unless a
+    # live build for an in-scope family turned it on; every use is guarded.
+    import source_capture
+    capture = source_capture.active()
+    capture_q = None
+    if capture is not None:
+        capture.query({
+            'query': query, 'days': int(days), 'cap': int(cap),
+            'before_days': manifest_inputs['before_days'],
+            'extra_query': manifest_inputs['extra_query'],
+            'allow_social': bool(allow_social),
+            'resumed_from_checkpoint': bool(messages),
+            'pages': [], 'pages_remaining': False})
+        capture_q = len(capture.queries) - 1
+        for item in messages:
+            if item.get('id'):
+                capture.found(str(item['id']), query_index=capture_q)
     emails = []
     excluded = 0
     processed = 0
@@ -5289,6 +5340,8 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # the whole source, while successfully completed siblings remain.
             detail_gmail = _detail_gmail()
             detail_gmail._briefing_checkpoint_context = checkpoint_context
+            if capture is not None:
+                detail_gmail._source_capture = capture
             status_stage = f'gmail-source-status:{mid}'
             if checkpoint_context is not None:
                 checkpoint_context.save(
@@ -5320,14 +5373,33 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                         status_stage, source_inputs,
                         {'status': 'failed',
                          'error_type': type(exc).__name__})
+                if capture is not None:
+                    capture.mark(mid, 'failed')
+                    capture.failure(mid, 'gmail_fetch', 'source_read_failed',
+                                    error_type=type(exc).__name__)
                 raise
-        elif checkpoint_context is not None:
-            # A valid source record is authoritative. Repair status left by an
-            # older non-atomic writer without repeating the provider call.
-            checkpoint_context.save(
-                f'gmail-source-status:{mid}', source_inputs,
-                {'status': 'complete'})
-        return _window_email_from_details(mid, details)
+            finally:
+                if capture is not None:
+                    detail_gmail._source_capture = None
+            if capture is not None and details is None:
+                capture.mark(mid, 'failed')
+                capture.failure(mid, 'gmail_fetch', 'details_unavailable')
+        else:
+            if checkpoint_context is not None:
+                # A valid source record is authoritative. Repair status left
+                # by an older non-atomic writer without repeating the
+                # provider call.
+                checkpoint_context.save(
+                    f'gmail-source-status:{mid}', source_inputs,
+                    {'status': 'complete'})
+            if capture is not None:
+                # Read (and captured, if capture was on) by an earlier attempt
+                # of this same build; nothing is fetched again here.
+                capture.mark(mid, 'from_checkpoint')
+        row = _window_email_from_details(mid, details)
+        if capture is not None and details and row is None:
+            capture.cut(mid, 'gather', 'dailynest_generated')
+        return row
 
     def _process_known():
         nonlocal processed, excluded, scanned
@@ -5347,6 +5419,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                     continue
                 if exclude_email is not None and exclude_email(email):
                     excluded += 1
+                    if capture is not None:
+                        capture.cut(email.get('gmail_id'), 'gather',
+                                    'excluded_roundup')
                     continue
                 emails.append(email)
             return
@@ -5378,6 +5453,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                     continue
                 if exclude_email is not None and exclude_email(email):
                     excluded += 1
+                    if capture is not None:
+                        capture.cut(email.get('gmail_id'), 'gather',
+                                    'excluded_roundup')
                     continue
                 emails.append(email)
 
@@ -5399,6 +5477,13 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                 seen_ids.add(mid)
         page_token = resp.get('nextPageToken')
         complete = not bool(page_token)
+        if capture is not None:
+            listed = resp.get('messages') or []
+            capture.queries[capture_q]['pages'].append({
+                'results': len(listed), 'has_next_page': bool(page_token)})
+            for message in listed:
+                if message.get('id'):
+                    capture.found(str(message['id']), query_index=capture_q)
         if checkpoint_context is not None:
             # IDs and the cursor commit together, so a restart never advances
             # beyond a page whose source identities were not made durable.
@@ -5409,6 +5494,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         _process_known()
         if (max_scanned is not None and scanned >= int(max_scanned)
                 and page_token and len(emails) < cap):
+            if capture is not None:
+                capture.failure('', 'gmail_list', 'scan_cap_reached',
+                                query_index=capture_q, scanned=scanned)
             raise RuntimeError('email candidate scan cap reached')
         if exclude_email is None and len(messages) >= cap:
             complete = True
@@ -5418,6 +5506,22 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             'gmail-page-manifest', manifest_inputs,
             {'messages': messages, 'next_page_token': page_token,
              'complete': True, 'query': query}, schema_version=1)
+    if capture is not None:
+        # Every listed message the window did not read is a cut with its
+        # reason, and the result pages still left are listed (ids only) so
+        # the inventory names what the cap left behind. Never silent.
+        for message in messages[processed:]:
+            mid = str(message.get('id') or '')
+            if mid:
+                capture.mark(mid, 'not_read')
+                capture.cut(mid, 'gather', 'listed_not_read_window_cap')
+        if page_token:
+            capture.queries[capture_q]['pages_remaining'] = True
+            capture.cut('', 'gmail_list', 'window_cap_reached_pages_remain',
+                        query_index=capture_q, cap=int(cap))
+            source_capture.list_remaining(
+                gmail, query, page_token, capture, capture_q,
+                execute=_execute_read)
     if excluded:
         print(f'[one-brain] excluded {excluded} machine roundup '
               f'email(s) while filling the writer window')
@@ -14771,7 +14875,45 @@ def _account_isolation_refusal(parsed):
             and 'action_items' not in parsed)
 
 
-def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
+def run_oneshot_digest(db, user_id, *args, **kwargs):
+    """Digest 2.0 engine; see `_run_oneshot_digest_impl` for the contract.
+
+    This wrapper only adds complete source capture (source_capture.py,
+    SOURCE_CAPTURE_ENABLED, default OFF): one input inventory per build
+    for an in-scope family, never for a strict shadow. Switch off, it is a
+    straight call, so the letter is the same bytes."""
+    import source_capture
+    if not source_capture.capture_enabled() or kwargs.get('strict_shadow'):
+        return _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+    build = token = None
+    try:
+        user = db.get_user(user_id) or {}
+        build, token = source_capture.begin(dict(user, id=user_id), context={
+            'caller': kwargs.get('caller_prefix') or 'oneshot_digest',
+            'persist': bool(kwargs.get('persist')),
+            'emails_injected': kwargs.get('emails') is not None,
+            'pre_graded': kwargs.get('parsed') is not None,
+            'may1_first': bool(kwargs.get('may1_first')),
+            'as_of': kwargs.get('as_of') or '',
+            'family_today': _family_today_iso(user, as_of=kwargs.get('as_of')),
+            'max_body_chars': MAX_BODY_CHARS,
+            'max_emails': MAX_EMAILS,
+        })
+    except Exception as e:  # noqa: BLE001 - capture never blocks a letter
+        print(f'[source-capture] not started (non-fatal): {type(e).__name__}')
+        build = token = None
+    outcome = 'error'
+    try:
+        result = _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+        if isinstance(result, dict):
+            outcome = ('error' if result.get('error')
+                       else 'letter_built')
+        return result
+    finally:
+        source_capture.end(build, token, outcome)
+
+
+def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
                        first_double_check=False, parsed=None,
@@ -15043,8 +15185,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # round-ups are removed, so a dropped source is visible.
         gathered_inventory = list(emails or [])
         emails = _writer_source_emails(emails, user_email, one_brain)
+        _capture = _source_capture_active()
+        if _capture is not None:
+            _capture.note_window('writer_source', gathered_inventory, emails,
+                                 'generated_or_roundup')
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
+            if _capture is not None:
+                _capture.note_window('writer_source', emails,
+                                     emails[:MAX_EMAILS], 'max_emails_cap')
             emails = emails[:MAX_EMAILS]
         if one_brain and not emails_injected:
             try:
@@ -15885,6 +16034,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _release_may1_lookback(
                 db, user_id, one_brain=one_brain)
 
+
+
+
+# The wrapper's own signature names the engine's real parameters, so
+# callers and tests that inspect it still see `days=2` and the rest.
+import inspect as _inspect  # noqa: E402
+run_oneshot_digest.__signature__ = _inspect.signature(_run_oneshot_digest_impl)
 
 def _shadow_banner_html(source_email, model=None):
     tag = _shadow_model_tag(model)

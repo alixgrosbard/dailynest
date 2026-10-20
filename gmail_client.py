@@ -545,6 +545,15 @@ class GmailClient:
                     }
                 result['source_body'] = email_body
                 result['source_parts'] = parts
+            # Complete source capture (source_capture.py, default OFF): only a
+            # build that bound a collector on this client stores anything.
+            capture = getattr(self, '_source_capture', None)
+            if capture is not None:
+                capture.capture_message(
+                    message_id, message, body=email_body, raw_html=raw_html,
+                    transcripts={'pdf': pdf_text, 'ics': ics_text,
+                                 'docx': docx_text, 'xlsx': xlsx_text,
+                                 'image': image_text})
             return result
 
         except HttpError as error:
@@ -964,6 +973,8 @@ class GmailClient:
                 f'gmail-attachment:{message_id}:{attachment_id}', inputs)
             if (isinstance(saved, dict) and saved.get('status') == 'completed'
                     and saved.get('data')):
+                self._remember_capture_bytes(
+                    message_id, attachment_id, saved.get('data'))
                 return saved.get('data')
         last_exc = None
         for attempt in range(self._PDF_FETCH_MAX_ATTEMPTS):
@@ -979,12 +990,20 @@ class GmailClient:
                     checkpoint.save(
                         f'gmail-attachment:{message_id}:{attachment_id}',
                         inputs, {'status': 'completed', 'data': data})
+                self._remember_capture_bytes(message_id, attachment_id, data)
                 return data or None
             except Exception as e:
                 last_exc = e
                 if attempt < self._PDF_FETCH_MAX_ATTEMPTS - 1:
                     self._pdf_fetch_sleep(0.5 * (attempt + 1))
         raise last_exc
+
+    def _remember_capture_bytes(self, message_id, attachment_id, data):
+        """Hand the bytes this build just fetched to source capture, so it
+        never fetches them a second time. No collector bound: no-op."""
+        capture = getattr(self, '_source_capture', None)
+        if capture is not None and data:
+            capture.remember_bytes(message_id, attachment_id, data)
 
     def _fetch_part_attachment_data(self, message_id, attachment_id, part):
         """Include MIME metadata in live checkpoint identity."""
