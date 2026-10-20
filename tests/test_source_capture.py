@@ -1591,3 +1591,83 @@ def test_saved_forward_that_cannot_be_read_is_named(store):
     assert any(f.get('source_id') == 'fwd-1' for f in inv['failures'])
     gone = _date_check_on_forward(store, _ForwardDb(None))
     assert any(c.get('source_id') == 'fwd-1' for c in gone.cuts)
+
+
+# --- Review of 1375b14: a partner's forward stays the partner's; the reads
+# capture does not store yet are named. --------------------------------------
+
+def test_partner_forward_is_stored_under_the_partner(store):
+    forward = {'user_id': 'user-a', 'source_id': 'fwd-1',
+               'submitting_user_id': 'partner',
+               'source_kind': 'forwarded_email',
+               'body': 'The field trip is October 30.'}
+    build = _date_check_on_forward(store, _ForwardDb(forward))
+    assert store.list_parts('user-a', 'fwd-1') == []
+    assert store.list_parts('partner', 'fwd-1') != []
+    assert build.sources['fwd-1']['mailbox_user_id'] == 'partner'
+    # The partner leaving (account deleted) takes the copy with them.
+    store.delete_user('partner')
+    assert store.list_parts('partner', 'fwd-1') == []
+    assert store.list_parts('user-a', 'fwd-1') == []
+
+
+def test_own_forward_is_stored_under_the_family(store):
+    forward = {'user_id': 'user-a', 'source_id': 'fwd-1',
+               'submitting_user_id': 'user-a', 'body': 'Trip Oct 30.'}
+    _date_check_on_forward(store, _ForwardDb(forward))
+    assert store.list_parts('user-a', 'fwd-1') != []
+
+
+def test_partner_forward_is_unreadable_under_the_primary_key(store, monkeypatch):
+    """Per-account keys: the primary's key cannot open the partner's copy."""
+    forward = {'user_id': 'user-a', 'source_id': 'fwd-1',
+               'submitting_user_id': 'partner', 'body': 'Trip Oct 30.'}
+    _date_check_on_forward(store, _ForwardDb(forward))
+    (key, digest), = [(p['part_key'], p['content_sha256'])
+                      for p in store.list_parts('partner', 'fwd-1')]
+    assert store.get('user-a', 'fwd-1', key, digest) is None
+    assert store.get('partner', 'fwd-1', key, digest) is not None
+
+
+def test_reminder_memory_gmail_reads_are_named(store, monkeypatch):
+    import sys
+    import types
+    import reminder_memory
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {'messages': [{'id': 'm9'}]}
+
+    monkeypatch.setitem(sys.modules, 'requests', types.SimpleNamespace(
+        get=lambda *a, **k: _Resp()))
+    gmail = reminder_memory._Gmail('user-a')
+    gmail._token = 'tok'
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        gmail.search('in:sent RSVP', 5)
+        gmail.full('m9')
+    finally:
+        source_capture._ACTIVE.reset(token)
+    paths = [u['path'] for u in build.uncaptured_ran]
+    assert paths and set(paths) == {'reminder_memory_gmail'}
+    assert any(u.get('source_id') == 'm9' for u in build.uncaptured_ran)
+    # The search words are hers; they never reach the inventory.
+    assert 'RSVP' not in str(build.uncaptured_ran)
+    assert build.finish('letter_built')['summary']['complete'] is False
+
+
+def test_memory_highlight_refetch_is_named(store, monkeypatch):
+    import auth
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda *a, **k: None)
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        with pytest.raises(Exception):
+            oneshot_digest._refetch_native_source_snapshot('user-a', 'g7')
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert any(u['path'] == 'original_by_id' and u['source_id'] == 'g7'
+               for u in build.uncaptured_ran)

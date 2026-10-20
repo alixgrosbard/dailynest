@@ -14143,6 +14143,14 @@ class _NativeSourceArchiveError(RuntimeError):
 
 def _refetch_native_source_snapshot(mailbox_user_id, source_id):
     """Fetch one already-selected Gmail message by exact ID, without search."""
+    try:
+        # Source capture does not store originals fetched by id yet.
+        import source_capture
+        source_capture.note_uncaptured('original_by_id', source_id,
+                                       mailbox_user_id=str(mailbox_user_id),
+                                       step='memory_highlight')
+    except Exception:
+        pass
     from auth import get_user_credentials
     from gmail_client import GmailClient
     try:

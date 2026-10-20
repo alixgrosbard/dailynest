@@ -125,7 +125,10 @@ ALL_SCHEMA_SQL = (CAPTURE_SCHEMA_SQL, CAPTURE_INDEX_SQL,
 # a complete one. Remove a line only with the code that covers it.
 NOT_YET_CAPTURED = (
     'original emails fetched by exact id for store-carried rows (date '
-    'check, amendment reconciliation): the build names each one and is '
+    'check, amendment reconciliation, restored memory highlights): the '
+    'build names each one and is never complete when one ran',
+    'Gmail searches and reads by the reminder memory (asked again / looks '
+    'done): the build names each read, never its search words, and is '
     'never complete when one ran',
     'pages followed from links inside an email (link reader): neither the '
     'page nor its text is stored (the stored body is the email\'s own, '
@@ -1216,9 +1219,15 @@ def capture_submitted(owner_id, source_id: str, read) -> Any:
         raise
     try:
         if isinstance(source, dict):
+            # The forward belongs to whoever sent it in. A partner's forward
+            # is stored under the PARTNER's own users.id and key, so it
+            # leaves with the partner (household exit, account deletion)
+            # and the primary's key never opens it.
+            owner = build._owner(source.get('submitting_user_id') or owner_id)
             body = json.dumps(source, sort_keys=True, default=str)
-            entry = build.found(sid, source_kind='submitted_source')
-            stored = build._put(sid, owner_id, source_kind='submitted_source',
+            entry = build.found(sid, source_kind='submitted_source',
+                                mailbox_user_id=owner)
+            stored = build._put(sid, owner, source_kind='submitted_source',
                                 part_key='content',
                                 mime_type='application/json',
                                 payload=body.encode('utf-8'))

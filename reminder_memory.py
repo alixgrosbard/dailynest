@@ -615,6 +615,18 @@ class _Gmail:
             if not self._token or self._left() < 1:
                 return None
             self.calls += 1
+            try:
+                # Source capture does not store these reads yet; a build
+                # that makes one is never called complete. Ids only, never
+                # the search words.
+                import source_capture
+                source_capture.note_uncaptured(
+                    'reminder_memory_gmail',
+                    path.split('/', 1)[1] if '/' in path else '',
+                    mailbox_user_id=self.mailbox,
+                    kind=str((params or {}).get('format') or 'search'))
+            except Exception:
+                pass
             response = requests.get(
                 'https://gmail.googleapis.com/gmail/v1/users/me/' + path,
                 params=params,
