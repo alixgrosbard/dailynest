@@ -462,6 +462,38 @@ def occurrence_markers(text) -> frozenset:
     return frozenset(out)
 
 
+_PER_HEAD_RE = re.compile(
+    r"\b(per|each|a)\s+(child|kid|student|person|player|camper|family "
+    r"member|attendee|ticket|head)\b|\beach\b")
+
+
+def _paid_in_full(task, words, amounts) -> bool:
+    """A payment closes only when the receipt says the ASK's own amount was
+    paid ("paid $40", "$40 received", "payment of $40") and states no other
+    positive amount ("$20 of $40", "$10. Fee $40" never close), no zero
+    amount, and the ask is not per child (two kids may owe it)."""
+    if len(task.amounts) != 1:
+        return False
+    if _PER_HEAD_RE.search(plain(f'{task.title} {task.for_title}')):
+        return False
+    ask = _money(next(iter(task.amounts)))
+    if ask <= 0:
+        return False
+    if any(_money(a) != ask for a in amounts):
+        return False
+    s = plain(words)
+    for m in _AMOUNT_RE.finditer(s):
+        if _money(m.group(1)) != ask:
+            continue
+        before, after = s[max(0, m.start() - 25):m.start()], s[m.end():m.end() + 15]
+        if re.search(r'(paid|payment of|payment received:?|received:?|'
+                     r'charged|thank you for your payment of)\s*$', before) \
+                or re.match(r'\s*(paid|received|has been paid|was paid)\b',
+                            after):
+            return True
+    return False
+
+
 def _money(value) -> float:
     try:
         return float(str(value).replace(',', ''))
@@ -999,6 +1031,8 @@ class ItemState:
                 continue
             if rec.role_words != roles:
                 continue
+            if occurrence_markers(rec.title) != occurrence_markers(m.title):
+                continue                   # 2:00 pm and 3:00 pm slots
             if rec.kind_nouns != knouns and (
                     (rec.kind_nouns and knouns)
                     or (rec.kind_nouns ^ knouns) & _ATTACHED_NOUNS):
@@ -1292,7 +1326,17 @@ class ItemState:
             x for x in sentences
             if x and not _ASK_OPENING_RE.match(re.sub(r'^please\s+', '', x)))
         conf_days = stated_days(receipt_words, m.sent_at)
-        conf_slots = occurrence_markers(receipt_words)
+        # Session / week / slot numbers from the receipt's own words; a
+        # clock time only from a receipt sentence itself ("Doors open at
+        # 5 pm" elsewhere is not the occurrence).
+        form_sentences = ' . '.join(
+            x for x in sentences
+            if x and any(pat.search(x) for _, pat in _RECEIPT_FORMS))
+        conf_slots = frozenset(
+            k for k in occurrence_markers(receipt_words)
+            if not k.startswith('time:')) | frozenset(
+            k for k in occurrence_markers(form_sentences)
+            if k.startswith('time:'))
         named = (kid_names(m.kid) if m.kid_source == 'parent'
                  else frozenset()) | kids_named_in(conf_words, self.kids)
         self._link_tasks()
@@ -1338,9 +1382,7 @@ class ItemState:
             if r.ask_type == TASK_PAYMENT:
                 # A payment closes only on a positive paid amount equal to
                 # the ask. Zero, partial or no amount never closes it.
-                paid = {a for a in conf_amounts if _money(a) > 0}
-                if not r.amounts or not (r.amounts <= paid) \
-                        or any(_money(a) <= 0 for a in conf_amounts):
+                if not _paid_in_full(r, conf_words, conf_amounts):
                     return False
             return True
         # A separate ask in the same row ("Bring shin guards to the first

@@ -588,18 +588,35 @@ def rollback_family(conn, user_id, household_id=None, stamp=None):
 
 
 def rollback_all(conn, stamp=None, households=None):
-    """Whole-table rollback: mirror every family's parent actions, then
-    set the tables aside under a dated name. Nothing is dropped.
-    ``households`` maps user_id -> household_id for partner rows."""
+    """Whole-table rollback, family by family. Each family's parent actions
+    are copied back; a family with a tap that has no old row to go back to
+    is HALTED (nothing written for that family) and reported, while every
+    other family proceeds. The tables are set aside under a dated name only
+    when no family is halted, so a halted family's taps are never set aside
+    with them. Nothing is dropped. ``households`` maps user_id ->
+    household_id for partner rows."""
     stamp = stamp or datetime.utcnow().strftime('%Y%m%d%H%M%S')
     households = households or {}
-    counts = _mirror_all(conn, _record_actions(conn),
-                         lambda uid: households.get(uid), stamp)
-    mirrored = counts.get('mirrored', 0)
+    by_family = {}
+    for a in _record_actions(conn):
+        by_family.setdefault(str(a['user_id']), []).append(a)
+    mirrored, halted = 0, {}
+    for user_id, acts in sorted(by_family.items()):
+        try:
+            counts = _mirror_all(conn, acts,
+                                 lambda uid: households.get(uid), stamp)
+        except RollbackIncomplete as exc:
+            halted[user_id] = str(exc)
+            continue
+        mirrored += counts.get('mirrored', 0)
+    if halted:
+        return {'mirrored_parent_actions': mirrored, 'renamed_suffix': '',
+                'halted_families': halted}
     # Index names do not follow a renamed table on every engine; drop them
     # (no data in an index) so a later apply_schema indexes fresh tables.
     for name in INDEXES:
         conn.execute(f'DROP INDEX IF EXISTS {name}')
     for table in TABLES:
         conn.execute(f'ALTER TABLE {table} RENAME TO {table}_rolled_back_{stamp}')
-    return {'mirrored_parent_actions': mirrored, 'renamed_suffix': stamp}
+    return {'mirrored_parent_actions': mirrored, 'renamed_suffix': stamp,
+            'halted_families': {}}

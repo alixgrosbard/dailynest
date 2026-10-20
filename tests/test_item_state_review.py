@@ -901,3 +901,58 @@ def test_the_full_paid_amount_closes_the_payment():
               kids=KIDS)
     orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
     assert orig.status == DONE
+
+
+# --- independent check of 72d5b43 (2026-10-20) ---
+
+@pytest.mark.parametrize('text', [
+    'payment received, $20 of $40',
+    'payment received: $20 for the $40 fee',
+    'Payment received: $10. Fee $40.',
+    'Payment received. The fee is $40.',
+])
+def test_a_partial_or_unattached_amount_never_closes_the_fee(text):
+    s = build(U, [task('Pay field trip fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee', text=text, message_id='b',
+               sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_per_child_ask_never_closes_on_one_receipt():
+    s = build(U, [task('Pay field trip fee per child', text='$20',
+                       message_id='a', sent_at='2026-10-01T09:00')],
+              kids=KIDS)
+    s.add(task('Field trip fee per child', text='Payment received: $20.',
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_paid_verb_next_to_the_full_amount_closes_the_fee():
+    s = build(U, [task('Pay field trip fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee', text='Payment received: $40.',
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == DONE
+
+
+def test_a_stray_time_outside_the_receipt_sentence_does_not_block():
+    s = build(U, [task('Sign up for snack day', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Snack day', text="You're registered for snack day. "
+               'Doors open at 5 pm.', message_id='b',
+               sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == DONE
+
+
+def test_two_conference_slots_at_two_times_stay_two_tasks():
+    s = build(U, [task('Sign up for the 2:00 pm conference', '2026-10-24',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Sign up for the 3:00 pm conference', '2026-10-24',
+                       message_id='b', sent_at='2026-10-02T09:00')],
+              kids=KIDS)
+    assert len(s.records) == 2

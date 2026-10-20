@@ -389,18 +389,21 @@ def test_a_hide_survives_rollback_when_the_mappings_were_rewritten():
     assert db.get_pending_event('e2')['dismissed_at'] == '2026-10-21T08:00:00'
 
 
-def test_rollback_all_never_sets_a_lost_tap_aside():
-    import pytest
-    from item_state_migration import RollbackIncomplete
+def test_rollback_all_halts_only_the_family_with_a_lost_tap():
     db = _db()
+    db.ev('o1', 'Other family fair', '2026-11-07', '2026-10-01 09:00:00',
+          user_id='other')
     apply_schema(db._conn)
     record_parent_action(db._conn, U, 'hide', legacy_ref='event:gone',
                          at='2026-10-21T08:00:00')
-    with pytest.raises(RollbackIncomplete):
-        rollback_all(db._conn, stamp='x')
+    record_parent_action(db._conn, 'other', 'hide', legacy_ref='event:o1',
+                         at='2026-10-21T08:00:00')
+    out = rollback_all(db._conn, stamp='x')
+    assert list(out['halted_families']) == [U]
+    assert db.get_pending_event('o1')['dismissed_at'] == '2026-10-21T08:00:00'
     names = {r[0] for r in db._conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert 'family_items' in names
+    assert 'family_items' in names              # not set aside: U is halted
 
 
 def test_every_parent_action_is_kept_in_order_through_rollback():
