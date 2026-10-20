@@ -8,7 +8,7 @@ import calendar
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
-from email.utils import getaddresses
+from email.utils import getaddresses, parsedate_to_datetime
 
 from gmail_client import GmailClient, _execute_read
 from token_manager import TokenManager
@@ -142,8 +142,43 @@ def parse_verified_notice(message, account_email, today=None):
     return expiry.isoformat()
 
 
-def scan_account(db, user):
+
+def _notice_received_at(message, now):
+    """Return a recent timestamp, None for stale, or '' for unusable metadata.
+
+    Only the exact recent Gmail query and an authenticated account-matched
+    notice may use the unknown-date result. Never invent a received date.
+    """
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    earliest, latest = now - timedelta(days=45), now + timedelta(days=1)
+    plausible_outside_window = False
+    try:
+        received = datetime.fromtimestamp(int(message.get('internalDate')) / 1000, timezone.utc)
+        if earliest <= received <= latest:
+            return received
+        plausible_outside_window = 2004 <= received.year <= now.year + 1
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    headers = {h['name'].lower(): h['value'] for h in message.get('payload', {}).get('headers', [])}
+    try:
+        received = parsedate_to_datetime(headers.get('date', ''))
+        if received.tzinfo is None:
+            received = received.replace(tzinfo=timezone.utc)
+        received = received.astimezone(timezone.utc)
+        if earliest <= received <= latest:
+            return received
+        plausible_outside_window |= 2004 <= received.year <= now.year + 1
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None if plausible_outside_window else ''
+
+
+def scan_account(db, user, *, now=None):
     """Inspect only likely Google notices for one connected parent."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     credentials = TokenManager(db).get_credentials(user['id'])
     if not credentials:
         return 0
@@ -158,15 +193,15 @@ def scan_account(db, user):
         for ref in response.get('messages', []):
             message = _execute_read(service.users().messages().get(
                 userId='me', id=ref['id'], format='full'))
-            expiry = parse_verified_notice(message, user['email'])
+            expiry = parse_verified_notice(message, user['email'], now.date())
             if expiry:
-                received_ms = int(message.get('internalDate', '0') or '0')
-                received = datetime.fromtimestamp(received_ms / 1000, timezone.utc)
-                now = datetime.now(timezone.utc)
-                if not now - timedelta(days=45) <= received <= now + timedelta(days=1):
+                received = _notice_received_at(message, now)
+                if received is None:
                     continue
                 if db.upsert_gmail_renewal_notice(
-                        user['id'], expiry, message['id'], received.isoformat()):
+                        user['id'], expiry, message['id'],
+                        received.isoformat() if received else '',
+                        detected_at=now.isoformat()):
                     found += 1
         page = response.get('nextPageToken')
         if not page:
