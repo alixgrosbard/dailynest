@@ -582,6 +582,9 @@ SHADOW_ALLOWLIST = frozenset({
     'savannahdboyd@gmail.com',
     'grace.b.ormond@gmail.com',
     'jkorver79@gmail.com',
+    # 2026-10-20: Alix's 5-family letter test (simple AI vs today's letter).
+    'rachel.senio@gmail.com',
+    'allisonrothbart@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not
