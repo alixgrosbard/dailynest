@@ -677,7 +677,7 @@ def _has(want: str, text: str) -> bool:
     # A value's number never runs into a longer one; words keep their stems
     # ("cancel" is in "cancelled").
     pre = r'(?<![0-9])' if w[0].isdigit() else ''
-    post = r'(?![0-9])' if w[-1].isdigit() else (r'(?![0-9a-z])' if re.search(r'\d', w) else '')
+    post = r'(?![0-9a-z])' if w[-1].isdigit() or re.search(r'\d', w) else ''      # "Room 1" is not "Room 1A"
     return bool(re.search(pre + re.escape(w) + post, t))
 
 

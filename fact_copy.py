@@ -1504,7 +1504,7 @@ _MESSAGE_CHANGE_RE = re.compile(
 # connector, never another noun ("Book fair setup" is another item).
 _AFTER_NAME_RE = re.compile(
     r"^(?:\s*$|\s*[:,(–—-]|\s+(?:is|are|was|were|will|be|on|at|in|starts?|begins?|"
-    r"opens?|runs?|takes?|for|this|next|due|has|have|meets?|returns?|leaves?|from|by|back|home|to|with|"
+    r"opens?|runs?|takes?|for|this|next|due|has|have|meets?|returns?|leaves?|from|by|back|home|to|with|now|"
     r"costs?|tickets?|day|days)\b|\s*\n|\s+(?:" + _WEEKDAY_ALT + r"|" + _MONTH_ALT + r")\b|\s+\d)", re.I)
 
 
@@ -1659,7 +1659,8 @@ _ITEM_CHANGE_REF_RE = re.compile(
 _ITEM_CHANGE_RE = re.compile(
     r"\b(?:mov(?:e|ed|es|ing)|postpon\w*|reschedul\w*|pushed|delay\w*|shift\w*|correct\w*|"
     r"wrong|mistake|typo|chang\w*|originally|previously|formerly|was set for|instead be|"
-    r"new (?:date|day|time|location|place|room)|now (?:on|at|in|be)|is now|are now)\b", re.I)
+    r"new (?:date|day|time|location|place|room)|now (?:on|at|in|be|opens?|starts?|begins?|ends?|closes?|"
+    r"due|meets?|runs?|costs?)|is now|are now)\b", re.I)
 
 
 def changed_for_item(sources: Dict[str, dict], src_id: str, label: str) -> bool:
@@ -1829,18 +1830,24 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             entry['alone'] = not why_not_alone
             if why_not_alone:
                 entry['not_alone'] = why_not_alone
-                if why_not_alone == 'newer_message_differs':
-                    # A newer email gives this item another value: never
-                    # the old one on its own word, and the row says so.
-                    row['_status_unproven'] = row.get('_status_unproven') or 'moved'
-                    row['_newer_differs'] = True
+                # (a newer email's other value is flagged in ``_alone``)
                 _counter(counts, 'needs_second_reader')
         row['_facts'].append(entry)
 
     def _alone(field, r, value_pos=None, value=None):
+        # The newer-email check runs for EVERY fact, whatever the quote
+        # check says: a date-only quote is still the old day when a newer
+        # email names the item with another one.
+        conflict = value_conflict(field, value, label, sources, r['span'])
+        if conflict == 'newer_message_differs':
+            row['_status_unproven'] = row.get('_status_unproven') or 'moved'
+            row['_newer_differs'] = True
+            row.setdefault('_newer_fields', [])
+            if field not in row['_newer_fields']:
+                row['_newer_fields'].append(field)
         return (alone(field, r['span']['text'], label, others,
                       _message_text(sources, r['span']['source']), value_pos)
-                or value_conflict(field, value, label, sources, r['span']))
+                or conflict)
 
     def _keep(field, copied, r, end_copied=''):
         if writer_agrees(field, copied, r.get('value'), end_copied, r.get('end_value')):

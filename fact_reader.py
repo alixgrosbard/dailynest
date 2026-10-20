@@ -742,8 +742,10 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
         entry['date_status'] = 'stated'
         if ds == 'changed':
             q = quotes.get('date_status') or quotes.get('date')
-            if _locate(text, q, lo, hi) is not None:
+            qloc = _locate(text, q, lo, hi)
+            if qloc is not None:
                 entry['date_status'] = 'changed'
+                entry['_locs']['date_status'] = qloc
         alts = []
         for a in e.get('alternates') or []:
             if not isinstance(a, dict):
@@ -1099,59 +1101,142 @@ def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_name
                     counts['reader_withdrawal_flagged'] = int(counts.get('reader_withdrawal_flagged', 0)) + 1
 
 
+_NEWER_FIELDS = {'date': 'date', 'time': 'start_time', 'amount': 'amount', 'location': 'place'}
+
+
+def _row_value(row: dict, field: str) -> str:
+    if field == 'date':
+        return str(row.get('deadline' if row.get('_fact_copy_kind') == 'action' else 'date') or '')[:10]
+    if field == 'amount':
+        return next((str(f.get('value')) for f in row.get('_facts') or []
+                     if f['field'] == 'amount' and not f.get('blanked')), '')
+    return str(row.get(field) or '')
+
+
+def _differs(field: str, mine: str, theirs: str) -> bool:
+    import fact_copy as fc
+    if not theirs:
+        return False
+    if not mine:
+        return False
+    if field == 'date':
+        return mine[:10] != theirs[:10]
+    if field == 'time':
+        return not fc._same_clock(mine, theirs)
+    if field == 'amount':
+        return _norm(fc.copy_amount(mine)[0]) != _norm(fc.copy_amount(theirs)[0])
+    return _place_key(mine) != _place_key(theirs)
+
+
 def _newer_moves(rows: List[dict], by_message: List[tuple], sources: Dict[str, dict],
                  counts: dict, kid_names) -> None:
     """A newer email names this item (by the reader's own words for it)
-    with another day. When the reader read that as a change, with its
-    quote, the new day prints, copied from that quote. Otherwise the day is
-    blank and the row says it may have moved. Never the old day."""
+    with another day, clock, amount or place. Each changed fact is handled
+    on its own. It is replaced only when the reader read the change and its
+    new value sits inside the reader's own words for the item AND inside
+    the reader's quote of the change ("The book fair is now Friday, October
+    30"); the new value is then copied from that quote. Otherwise that fact
+    is blank and the row says it may have moved. Never the old value."""
     import fact_copy as fc
     for row in rows:
-        if not row.get('_newer_differs'):
-            continue
         a = row.get('_anchor') or {}
+        if 'start' not in a:
+            continue
         mine = a.get('source', '').split('#')[0]
         here = fc.sent_at(sources.get(a.get('source')) or {}, a.get('start', 0))
-        dkey = 'deadline' if row.get('_fact_copy_kind') == 'action' else 'date'
-        best = None
+        if not here:
+            continue
+        newest = None
         for mid, _d, entries, sids, offsets, prefixes in by_message:
             if mid == mine:
                 continue
             for e in entries:
-                if e.get('_quoted') or not e.get('_sent') or not here or e['_sent'] <= here:
+                if e.get('_quoted') or not e.get('_sent') or e['_sent'] <= here:
                     continue
                 if not identity_holds(row, e, kid_names, prefixes):
                     continue
-                if e.get('date_status') == 'changed' and e.get('date') and e['_locs'].get('date'):
-                    if best is None or e['_sent'] > best[0]['_sent']:
-                        best = (e, sids, offsets)
-        facts = row.get('_facts') or []
-        if best is not None:
-            e, sids, offsets = best
-            loc = e['_locs']['date']
-            sid = max((x for x in sids if offsets[x] <= loc[0]), key=lambda x: offsets[x])
-            st, en = loc[0] - offsets[sid], loc[1] - offsets[sid]
-            text = sources[sid]['text']
-            for f in facts:
-                if f['field'] == 'date':
-                    f['blanked'] = True
-            facts.append({'field': 'date', 'value': e['date'][:10], 'role': 'newer_change',
-                          'source': sid, 'start': st, 'end': en, 'quote': text[st:en],
-                          'series': False, 'tie': [st, en], 'writer_value': e['date'][:10],
-                          'writer_end_value': None, 'reader_agreed': True,
-                          'reader_value': e['date'][:10], 'alone': True})
-            row[dkey] = e['date'][:10]
-            row['end_date'] = ''
-            row.pop('_status_unproven', None)
-            desc = [p for p in str(row.get('description') or '').split('; ') if p and p != NOTE['moved']]
-            row['description'] = '; '.join(desc)
-            counts['reader_newer_change_applied'] = int(counts.get('reader_newer_change_applied', 0)) + 1
-        else:
-            if any(f['field'] == 'date' and not f.get('blanked') for f in facts):
-                blank_field(row, 'date', 'newer_message_differs', counts)
-            desc = str(row.get('description') or '')
+                if newest is None or e['_sent'] > newest[0]['_sent']:
+                    newest = (e, sids, offsets)
+        flagged = list(row.get('_newer_fields') or [])
+        fields = set(flagged)
+        if newest is not None:
+            e = newest[0]
+            for field, key in _NEWER_FIELDS.items():
+                if _differs(field, _row_value(row, field), str(e.get(key) or '')):
+                    fields.add(field)
+        if not fields:
+            continue
+        changed_any = False
+        for field in sorted(fields):
+            done = newest is not None and _replace(row, field, newest, sources, counts)
+            if not done:
+                if any(f['field'] == field and not f.get('blanked') for f in row.get('_facts') or []):
+                    blank_field(row, field, 'newer_message_differs', counts)
+                changed_any = True
+        desc = [p for p in str(row.get('description') or '').split('; ') if p]
+        if changed_any:
             if NOTE['moved'] not in desc:
-                row['description'] = (desc + '; ' if desc else '') + NOTE['moved']
+                desc.append(NOTE['moved'])
+        else:
+            row.pop('_status_unproven', None)
+            desc = [p for p in desc if p != NOTE['moved']]
+        row['description'] = '; '.join(desc)
+
+
+def _replace(row: dict, field: str, newest: tuple, sources: Dict[str, dict], counts: dict) -> bool:
+    """Copy one changed fact from the reader's verified change, or False."""
+    import fact_copy as fc
+    e, sids, offsets = newest
+    key = _NEWER_FIELDS[field]
+    loc, sloc = e['_locs'].get(key), e['_locs'].get('date_status')
+    if e.get('date_status') != 'changed' or not e.get(key) or not loc or not sloc:
+        return False
+    if not (e['_loc'][0] <= loc[0] and loc[1] <= e['_loc'][1] and sloc[0] <= loc[0] and loc[1] <= sloc[1]):
+        return False
+    sid = max((x for x in sids if offsets[x] <= loc[0]), key=lambda x: offsets[x])
+    st, en = loc[0] - offsets[sid], loc[1] - offsets[sid]
+    wst, wen = e['_loc'][0] - offsets[sid], e['_loc'][1] - offsets[sid]
+    text = sources[sid]['text']
+    if not fc._ITEM_CHANGE_RE.search(text[max(0, wst):wen]):
+        return False
+    piece = text[st:en]
+    if field == 'date':
+        v, end, _single, _why = fc.quote_value('date', piece, fc.sent_at(sources[sid], st), False, e[key])
+        if not v or v != str(e[key])[:10]:
+            return False
+    elif field == 'time':
+        v = fc.quote_value('time', piece, None, writer_value=e[key])[0]
+        if not v or not fc._same_clock(v, e[key]):
+            return False
+        v = fc._with_zone(v, {'span': {'source': sid, 'start': st, 'end': en, 'text': piece}}, sources)
+    elif field == 'amount':
+        v = fc.copy_amount(piece)[0]
+        if not v or _norm(v) != _norm(fc.copy_amount(str(e[key]))[0]):
+            return False
+    else:
+        v = fc.copy_place({'source': sid, 'start': st, 'end': en, 'text': piece}, sources)[0]
+        if not v or _place_key(v) != _place_key(e[key]):
+            return False
+    facts = row.setdefault('_facts', [])
+    for f in facts:
+        if f['field'] == field and not f.get('blanked'):
+            f['blanked'] = True
+            if field == 'amount':
+                row['description'] = '; '.join(p for p in str(row.get('description') or '').split('; ')
+                                               if p and p != f.get('value'))
+    facts.append({'field': field, 'value': v, 'role': 'newer_change', 'source': sid, 'start': st, 'end': en,
+                  'quote': piece, 'series': False, 'tie': [st, en], 'writer_value': e[key] if field != 'location' else None,
+                  'writer_end_value': None, 'reader_agreed': True, 'reader_value': v, 'alone': True})
+    if field == 'date':
+        row['deadline' if row.get('_fact_copy_kind') == 'action' else 'date'] = v
+        row['end_date'] = ''
+    elif field == 'amount':
+        desc = [p for p in str(row.get('description') or '').split('; ') if p]
+        row['description'] = '; '.join([v] + desc)
+    else:
+        row[field] = v
+    counts[f'reader_newer_{field}_applied'] = int(counts.get(f'reader_newer_{field}_applied', 0)) + 1
+    return True
 
 
 def no_reader(rows: List[dict], counts: dict) -> None:

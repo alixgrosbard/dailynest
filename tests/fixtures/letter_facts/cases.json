@@ -19596,6 +19596,823 @@
      "school": "Hillcrest Elementary"
     }
    ]
+  },
+  {
+   "id": "fact_copy_r13_narrow_quote_newer_move_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: a date-only writer quote still meets the newer-email check; the reader's verified change prints the new day.",
+   "emails": [
+    {
+     "id": "r13-o",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r13-n",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is now Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r13-o",
+        "quote": "The book fair"
+       },
+       {
+        "role": "event_day",
+        "source": "r13-o",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the new day",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "item": "Book fair",
+      "what": "The book fair is now Friday, October 30",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is now Friday, October 30",
+       "date": "Friday, October 30",
+       "date_status": "now Friday, October 30"
+      },
+      "date": "2026-10-30",
+      "date_status": "changed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r13_narrow_quote_newer_move_reader_off",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: reader off: blank and the check line, even for a date-only quote.",
+   "emails": [
+    {
+     "id": "r13-o",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r13-n",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is now Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r13-o",
+        "quote": "The book fair"
+       },
+       {
+        "role": "event_day",
+        "source": "r13-o",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never the old day; flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have moved"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r13_newer_due_day_reader_off",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: a newer due day blanks the old one, reader off.",
+   "emails": [
+    {
+     "id": "r13-fo",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r13-fn",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nThe field trip fee is now due Friday, November 6.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r13-fo",
+        "quote": "Please pay the $20 field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r13-fo",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       },
+       {
+        "role": "amount",
+        "source": "r13-fo",
+        "quote": "$20",
+        "value": "$20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never Oct 30; flagged",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date_not": "2026-10-30",
+     "text_has": "check: may have moved"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r13_newer_due_day_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: reader on: the verified newer due day prints.",
+   "emails": [
+    {
+     "id": "r13-fo",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r13-fn",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nThe field trip fee is now due Friday, November 6.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r13-fo",
+        "quote": "Please pay the $20 field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r13-fo",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       },
+       {
+        "role": "amount",
+        "source": "r13-fo",
+        "quote": "$20",
+        "value": "$20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Nov 6",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-11-06"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee by Friday, October 30",
+       "date": "Friday, October 30",
+       "amount": "$20"
+      },
+      "asked": true,
+      "date": "2026-10-30",
+      "amount": "$20"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee is now due Friday, November 6",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "The field trip fee is now due Friday, November 6",
+       "date": "Friday, November 6",
+       "date_status": "now due Friday, November 6"
+      },
+      "asked": true,
+      "date": "2026-11-06",
+      "date_status": "changed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r13_newer_amount_reader_off",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: a newer amount blanks the old one, reader off.",
+   "emails": [
+    {
+     "id": "r13-fo",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r13-fa",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nThe field trip fee is now $25.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r13-fo",
+        "quote": "Please pay the $20 field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r13-fo",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       },
+       {
+        "role": "amount",
+        "source": "r13-fo",
+        "quote": "$20",
+        "value": "$20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never $20; flagged",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "text_lacks": "$20",
+     "text_has": "check: may have moved"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r13_newer_amount_reader_on",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: reader on: the verified newer amount prints.",
+   "emails": [
+    {
+     "id": "r13-fo",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nPlease pay the $20 field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r13-fa",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nThe field trip fee is now $25.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r13-fo",
+        "quote": "Please pay the $20 field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r13-fo",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       },
+       {
+        "role": "amount",
+        "source": "r13-fo",
+        "quote": "$20",
+        "value": "$20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "$25, never $20",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "text_has": "$25",
+     "text_lacks": "$20"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the $20 field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the $20 field trip fee by Friday, October 30",
+       "date": "Friday, October 30",
+       "amount": "$20"
+      },
+      "asked": true,
+      "date": "2026-10-30",
+      "amount": "$20"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee is now $25",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "The field trip fee is now $25",
+       "amount": "$25",
+       "date_status": "is now $25"
+      },
+      "asked": true,
+      "amount": "$25",
+      "date_status": "changed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r13_newer_clock_only_reader_on",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: only the fact that changed is replaced.",
+   "emails": [
+    {
+     "id": "r13-to",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair opens Friday, October 23 at 3:00 PM.\n\nThe PTO"
+    },
+    {
+     "id": "r13-tn",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair now opens at 4:00 PM.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r13-to",
+        "quote": "The book fair opens Friday, October 23 at 3:00 PM",
+        "value": "2026-10-23",
+        "time_value": "3:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the day stays, the new clock prints",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "time_has": "4:00",
+     "time_lacks": "3:00"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair opens Friday, October 23 at 3:00 PM",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair opens Friday, October 23 at 3:00 PM",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM"
+      },
+      "date": "2026-10-23",
+      "start_time": "3:00 PM"
+     },
+     {
+      "item": "Book fair",
+      "what": "The book fair now opens at 4:00 PM",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair now opens at 4:00 PM",
+       "start_time": "4:00 PM",
+       "date_status": "now opens at 4:00 PM"
+      },
+      "start_time": "4:00 PM",
+      "date_status": "changed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r13_newer_clock_only_reader_off",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: reader off: the old clock is blanked and flagged.",
+   "emails": [
+    {
+     "id": "r13-to",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair opens Friday, October 23 at 3:00 PM.\n\nThe PTO"
+    },
+    {
+     "id": "r13-tn",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair now opens at 4:00 PM.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r13-to",
+        "quote": "The book fair opens Friday, October 23 at 3:00 PM",
+        "value": "2026-10-23",
+        "time_value": "3:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never 3:00; flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "text_has": "check: may have moved"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r13_a_new_value_must_be_the_items_own",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: the replacement day must sit inside the change words that name the item.",
+   "emails": [
+    {
+     "id": "r13-o",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r13-su",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is now Friday, October 30, and setup is Thursday, October 29.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r13-o",
+        "quote": "The book fair"
+       },
+       {
+        "role": "event_day",
+        "source": "r13-o",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never setup's day; flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date_not": [
+      "2026-10-29",
+      "2026-10-23"
+     ],
+     "text_has": "check: may have moved"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "item": "Book fair",
+      "what": "The book fair is now Friday, October 30, and setup is Thursday, October 29",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is now Friday, October 30, and setup is Thursday, October 29",
+       "date": "Thursday, October 29",
+       "date_status": "now Friday, October 30"
+      },
+      "date": "2026-10-29",
+      "date_status": "changed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r13_a_new_value_inside_the_change_words_prints",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: control.",
+   "emails": [
+    {
+     "id": "r13-o",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r13-su",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is now Friday, October 30, and setup is Thursday, October 29.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r13-o",
+        "quote": "The book fair"
+       },
+       {
+        "role": "event_day",
+        "source": "r13-o",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Oct 30",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "item": "Book fair",
+      "what": "The book fair is now Friday, October 30",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is now Friday, October 30",
+       "date": "Friday, October 30",
+       "date_status": "now Friday, October 30"
+      },
+      "date": "2026-10-30",
+      "date_status": "changed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r13_a_same_value_reminder_changes_nothing",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 13 of PR 689: control: a newer reminder with the same day changes nothing.",
+   "emails": [
+    {
+     "id": "r13-o2",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23.\n\nThe PTO"
+    },
+    {
+     "id": "r13-r2",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair",
+     "body": "Hi families,\n\nReminder: the book fair is Friday, October 23.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r13-o2",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Oct 23, no flag",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "text_lacks": "check:"
+    }
+   ]
   }
  ]
 }

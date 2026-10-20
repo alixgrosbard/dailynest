@@ -279,4 +279,5 @@ def test_expected_values_match_whole_values_only():
     assert lfe._has('$20', 'Zoo trip $20; due Friday')
     assert not lfe._has('1:00 PM', '11:00 PM')
     assert not lfe._has('Room 1', 'Room 12')
+    assert not lfe._has('Room 1', 'Room 1A')
     assert lfe._has('Room 12', 'in Room 12')
