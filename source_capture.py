@@ -538,9 +538,13 @@ class Build:
 
     def failure(self, source_id: str, stage: str, reason: str,
                 **detail) -> None:
+        record = dict(detail, source_id=str(source_id or ''), stage=stage,
+                      reason=reason)
         with self._lock:
-            self.failures.append(dict(detail, source_id=str(source_id or ''),
-                                      stage=stage, reason=reason))
+            # The same failure seen twice (one email fetched twice in a
+            # build) is one failure.
+            if record not in self.failures:
+                self.failures.append(record)
 
     def uncaptured(self, path: str, source_id: str = '', **detail) -> None:
         """A path this capture does not store yet actually ran in this
@@ -978,15 +982,27 @@ class Build:
                 stored = {(p['part_key'], p['content_sha256'])
                           for p in self.store.list_parts(owner, sid)}
                 manifest = None
+                gaps: List[Dict[str, Any]] = []
+                linked = 0
                 for key, digest in sorted(stored):
                     if key != 'parts_manifest':
                         continue
                     got = self.store.get(owner, sid, key, digest)
                     doc = json.loads(got[1].decode('utf-8')) if got else None
-                    if (isinstance(doc, dict)
+                    if not (isinstance(doc, dict)
                             and doc.get('body_sha256') == want):
+                        continue
+                    # Every earlier attempt's report on this exact version
+                    # counts, not just whichever part list sorts first.
+                    if manifest is None:
                         manifest = doc
-                        break
+                    linked = max(linked, int(doc.get('linked_pages') or 0))
+                    for gap in doc.get('extraction_gaps') or []:
+                        if gap not in gaps:
+                            gaps.append(gap)
+                if manifest is not None:
+                    manifest = dict(manifest, linked_pages=linked,
+                                    extraction_gaps=gaps)
             except Exception as e:                          # noqa: BLE001
                 self.failure(sid, 'capture', 'store_read_failed',
                              error_type=type(e).__name__)

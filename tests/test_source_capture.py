@@ -1250,3 +1250,61 @@ def test_typed_cover_plus_scanned_page_is_partial(monkeypatch):
     out = client._extract_pdf_text_with_status(payload, 'm1')
     assert 'Cover letter text' in out['text']
     assert out['partial'] == 1
+
+
+# ---------------------------------------------------------------------------
+# Review of 5914e53 (written to fail on that commit)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('kind,mime,name', [
+    ('docx', 'application/vnd.openxmlformats-officedocument.'
+             'wordprocessingml.document', 'packing.docx'),
+    ('xlsx', 'application/vnd.openxmlformats-officedocument.'
+             'spreadsheetml.sheet', 'roster.xlsx'),
+])
+def test_attachment_that_will_not_parse_is_never_complete(
+        store, monkeypatch, kind, mime, name):
+    """With no checkpoint, a corrupt Word or Excel file used to read as
+    complete. A part we could not read is a capture failure."""
+    pytest.importorskip('docx' if kind == 'docx' else 'openpyxl')
+    client = _client(monkeypatch)
+    message = _message()
+    message['payload']['parts'].append(
+        {'partId': '9', 'mimeType': mime, 'filename': name,
+         'body': {'data': b64(b'not really a zip file'), 'size': 21}})
+    client.service = _Service({'m1': message},
+                              {'att-png': PNG, 'att-zip': b'zipzip'})
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=10, gmail_client=client)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'transcription_incomplete'
+               and f.get('kind') == kind for f in inv['failures'])
+
+
+def test_resume_merges_gaps_from_every_earlier_part_list(store):
+    import json as _json
+    body = 'body'
+    sha = hashlib.sha256(body.encode()).hexdigest()
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=body.encode())
+    for gaps in ([], [{'reason': 'transcription_incomplete',
+                       'kind': 'pdf', 'status': 'no_text'}]):
+        store.put('user-a', source_kind='gmail', source_id='m1',
+                  part_key='parts_manifest', payload=_json.dumps(
+                      {'body_sha256': sha, 'parts': [],
+                       'extraction_gaps': gaps}).encode())
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    assert inv['summary']['complete'] is False
+
+
+def test_same_failure_twice_is_counted_once(store):
+    build = source_capture.Build('user-a', store=store)
+    build.note_extraction('m1', 'image', 'failed', 'timeout')
+    build.note_extraction('m1', 'image', 'failed', 'timeout')
+    assert len(build.failures) == 1

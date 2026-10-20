@@ -1362,6 +1362,12 @@ class GmailClient:
                     chunks.append(f'[{filename}]\n{prose}')
             except Exception as e:
                 print(f"[Gmail] .ics extraction failed for one part: {e}")
+                # Source capture (off by default): a part we could not read
+                # is never a complete read, checkpoint or not.
+                if getattr(self, '_source_capture', None) is not None:
+                    import source_capture
+                    source_capture.note_extraction(
+                        self, message_id, 'calendar_invite', 'failed', type(e).__name__)
                 continue
 
         if not chunks:
@@ -1407,6 +1413,10 @@ class GmailClient:
                     chunks.append(f"[{filename}]\n" + '\n'.join(paragraphs))
             except Exception as e:
                 print(f"[Gmail] .docx extraction failed for one part: {e}")
+                if getattr(self, '_source_capture', None) is not None:
+                    import source_capture
+                    source_capture.note_extraction(
+                        self, message_id, 'docx', 'failed', type(e).__name__)
                 if _raise_errors:
                     raise
                 continue
@@ -1473,6 +1483,10 @@ class GmailClient:
                     chunks.append(f"[{filename}]\n" + '\n\n'.join(sheet_chunks))
             except Exception as e:
                 print(f"[Gmail] .xlsx extraction failed for one part: {e}")
+                if getattr(self, '_source_capture', None) is not None:
+                    import source_capture
+                    source_capture.note_extraction(
+                        self, message_id, 'xlsx', 'failed', type(e).__name__)
                 if _raise_errors:
                     raise
                 continue
