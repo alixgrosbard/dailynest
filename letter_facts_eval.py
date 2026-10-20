@@ -206,7 +206,8 @@ def _make_family(db, email: str, name: str, kids: List[dict], timezone: str) -> 
     uid = db.create_user(email, f'google-{email}', display_name=name)
     db.update_user(uid, timezone=timezone, is_active=1, digest_time='07:00')
     for k in kids:
-        db.add_child(uid, k['name'], school=k.get('school'), grade=k.get('grade'))
+        db.add_child(uid, k['name'], school=k.get('school'), grade=k.get('grade'),
+                     class_identifier=k.get('class_identifier'))
     return uid
 
 

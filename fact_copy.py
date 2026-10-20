@@ -72,6 +72,9 @@ DEADLINE_UNCLEAR = 'deadline unclear'
 # A newer email changed this item: the old fact is blanked and the row
 # says where to look. In this shadow a change never prints a new value.
 NEWER_CHANGE_NOTE = 'check: may have changed (see {} email)'
+# A newer cancellation never hides the row (hiding contract): the day is
+# blanked and the row says so.
+NEWER_CANCEL_NOTE = 'check: may be cancelled (see {} email)'
 # An event whose condition could not be confirmed is never printed as if
 # it were for everyone.
 CONDITION_CHECK = 'check: may be only for some families'
@@ -1612,19 +1615,14 @@ def _values_in(field: str, text: str, sent):
     return set()
 
 
-# Words that pick out one group or one occasion. A newer email about
-# another group's or another year's item never changes this row's.
-SCOPE_WORD_RE = re.compile(
-    r"\b(?:\d{1,2}(?:st|nd|rd|th)\s+(?i:grade)|(?i:grade)\s+\d{1,2}|(?i:kindergarten|pre-?k)|"
-    r"(?i:mr|mrs|ms|dr)\.?\s+[A-Z][a-z]+(?:'s)?|(?i:class|room\s+\d+)|20\d\d|"
-    r"(?i:last|next|this)\s+(?i:year)(?:'s)?|[A-Z][a-z]+\s+(?:Elementary|Middle|High)(?:\s+School)?|"
-    r"(?:elementary|middle|high)\s+school|zoo|museum|farm|aquarium|[A-Z][a-z]+'s)\b")
 # A newer sentence that says this item changed. A condition ("if it
 # rains ...") is never a change.
 _NEWER_CHANGE_RE = re.compile(
     r"\b(?:mov(?:e|ed|es|ing)|now|reschedul\w*|postpon\w*|pushed|delay\w*|no longer|chang\w*|"
     r"new (?:date|day|time|location|place|room)|tbd|tba|to be (?:determined|announced)|shift\w*|"
-    r"originally|was set for|instead)\b", re.I)
+    r"originally|was set for|instead|cancel+ed|cancel+ation|called off|not happening|will not (?:be held|take place))\b", re.I)
+_NEWER_CANCEL_RE = re.compile(
+    r"\b(?:cancel+ed|cancel+ation|called off|not happening|will not (?:be held|take place))\b", re.I)
 _CHANGE_CONDITION_RE = re.compile(
     r"\b(?:if|unless|in case|in the event|weather permitting|should it)\b", re.I)
 _BARE_CLOCK_RE = re.compile(r"\b(?:to|at|until|till|from)\s+\d{1,2}(?::\d{2})?\b(?!\s*(?:st|nd|rd|th|/|,?\s*20\d\d))", re.I)
@@ -1633,8 +1631,44 @@ _PLACE_HINT_RE = re.compile(
     r"school|campus|church|studio|court|pool)\b|\b(?:moved|relocated)\s+to\s+the\b", re.I)
 
 
-def scope_words(text: str) -> set:
-    return {m.group(0).casefold() for m in SCOPE_WORD_RE.finditer(text or '')}
+_SCHOOL_NAME_RE = re.compile(r"\b((?:[A-Z][A-Za-z.'-]+\s+){1,3})(?:Elementary|Middle|High|Primary|Academy)(?:\s+School)?\b|"
+                             r"\b((?:[A-Z][A-Za-z.'-]+\s+){1,3})School\b")
+_TEACHER_CLASS_RE = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+([A-Z][A-Za-z'-]+?)(?:'s)?\s+(?:class|room|homeroom)\b")
+_OTHER_YEAR_RE = re.compile(r"\b(?:next|last)\s+year(?:'s)?\b|\b(?:next|last)\s+year's\b", re.I)
+
+
+def excludes_family(sentence: str, children) -> bool:
+    """A newer sentence is about another item only when its scope provably
+    excludes EVERY kid in the family, by the roster: a grade none of them
+    is in, a school none attends, a teacher none has, or next or last
+    year's. Anything else (a possessive, a bare year, a room or venue,
+    "this year's", "every class", "per Dr. Smith"), no roster, or anything
+    unsure: not excluded, so the change blanks the fact."""
+    kids = [c for c in children or [] if c.get('name')]
+    if _OTHER_YEAR_RE.search(sentence or ''):
+        return True
+    if not kids:
+        return False
+    grades = _grades_in(sentence)
+    if grades:
+        theirs = [_grade_of(c) for c in kids]
+        if all(g is not None for g in theirs) and not any(g in grades for g in theirs):
+            return True
+    generic = {'school', 'elementary', 'middle', 'high', 'primary', 'academy', 'the', 'of'}
+    for m in _SCHOOL_NAME_RE.finditer(sentence or ''):
+        words = {w.casefold() for w in re.findall(r"[A-Za-z]+", m.group(1) or m.group(2) or '')} - generic
+        if not words:
+            continue
+        schools = [str(c.get('school') or '') for c in kids]
+        if all(schools) and not any(words & ({w.casefold() for w in re.findall(r"[A-Za-z]+", sc)} - generic)
+                                    for sc in schools):
+            return True
+    for m in _TEACHER_CLASS_RE.finditer(sentence or ''):
+        name = m.group(1).casefold()
+        classes = [str(c.get('class_identifier') or c.get('teacher') or '') for c in kids]
+        if all(classes) and not any(name in cl.casefold() for cl in classes):
+            return True
+    return False
 
 
 def _change_kinds(sentence: str, sent) -> set:
@@ -1655,7 +1689,7 @@ def _change_kinds(sentence: str, sent) -> set:
 
 
 def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict,
-                   own_scope=None):
+                   own_scope=None, children=None):
     """``(why, newer_day, condition)``: why this fact cannot print, or ''.
 
     - A fact never comes from a quoted or forwarded part.
@@ -1679,7 +1713,6 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
     elif field == 'amount':
         mine = _norm_ws(copy_amount(mine)[0]).casefold() if mine else ''
     here = sent_at(src, span['start'])
-    scope = set(own_scope or ())
     for sid, part in sorted(sources.items()):
         if not part.get('text') or part.get('foreign'):
             continue
@@ -1694,8 +1727,8 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
             sentence = text[lo:hi]
             if not _name_in(sentence, label):
                 continue
-            if not same_message and scope_words(sentence) - scope:
-                continue      # another group's or another year's item
+            if not same_message and excludes_family(sentence, children):
+                continue      # provably another group's or another year's item
             if field in ('date', 'time', 'amount') and mine:
                 if field == 'amount':
                     vals = {_norm_ws(copy_amount(a.group(0) + text[lo + a.end():hi])[0]).casefold()
@@ -1714,7 +1747,7 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
                     return '', None, (sid, lo, hi)
                 continue
             if differs or (_NEWER_CHANGE_RE.search(sentence) and field in _change_kinds(sentence, there)):
-                return 'newer_change', there, None
+                return ('newer_cancel' if _NEWER_CANCEL_RE.search(sentence) else 'newer_change'), there, None
     return '', None, None
 
 
@@ -1881,8 +1914,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         c_lo = c_hi = 0
     anchor_text = anchor['span']['text'] if anchor else ''
 
-    own_scope = scope_words(' '.join([label] + [r['span']['text'] for r in resolved]))
-
     def _src_text(r):
         return (sources.get(r['span']['source']) or {}).get('text') or ''
 
@@ -1910,7 +1941,11 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         # The newer-email check runs for EVERY fact, whatever the quote
         # check says: a date-only quote is still the old day when a newer
         # email names the item with another one.
-        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'], own_scope)
+        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'],
+                                                        children=children)
+        if conflict == 'newer_cancel':
+            row['_newer_cancel'] = True
+            conflict = 'newer_change'
         if conflict == 'newer_change':
             row.setdefault('_newer_fields', [])
             if field not in row['_newer_fields']:
@@ -2088,7 +2123,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         place = '' if 'location' in newer else place
         amount = '' if 'amount' in newer else amount
         nd = row.get('_newer_day')
-        row['_newer_note'] = NEWER_CHANGE_NOTE.format(f'{nd:%b} {nd.day}' if nd else 'a newer')
+        row['_newer_note'] = (NEWER_CANCEL_NOTE if row.get('_newer_cancel') else NEWER_CHANGE_NOTE).format(
+            f'{nd:%b} {nd.day}' if nd else 'a newer')
     desc_parts = []
     if amount:
         desc_parts.append(amount)
