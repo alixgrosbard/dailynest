@@ -1478,14 +1478,14 @@
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-12",
-   "note": "The relative day is computed from the email's own send date, not the letter's.",
+   "note": "The relative day is computed from the email's own send date, not the letter's. Restored Oct 20 to the ORIGINAL email (Astra's review of PR 689): the source email is never rewritten to suit the copier.",
    "emails": [
     {
      "id": "fc-pic",
      "sent": "Thu, 08 Oct 2026 14:30:00 -0400",
      "sender": "Hillcrest Office <office@hillcrest-elem.example>",
      "subject": "Picture day reminder",
-     "body": "Dear families,\n\nPicture day is next Wednesday, and students should wear school colors.\n\nHillcrest Office"
+     "body": "Dear families,\n\nPicture day is next Wednesday. Students should wear school colors.\n\nHillcrest Office"
     }
    ],
    "fact_writer": {
@@ -1497,11 +1497,6 @@
       "status": "open",
       "facts": [
        {
-        "role": "item",
-        "source": "fc-pic",
-        "quote": "Picture day is next Wednesday, and students should wear school colors"
-       },
-       {
         "role": "event_day",
         "source": "fc-pic",
         "quote": "Picture day is next Wednesday",
@@ -1510,7 +1505,7 @@
        {
         "role": "condition",
         "source": "fc-pic",
-        "quote": "students should wear school colors"
+        "quote": "Students should wear school colors"
        }
       ]
      }
@@ -2127,7 +2122,7 @@
    "type": "wrong_todo",
    "path": "fact_copy",
    "letter_day": "2026-10-16",
-   "note": "An amount is a copy of the span, in the same sentence as the ask; the writer's own '$12' in the label is stripped.",
+   "note": "An amount is a copy of the span; the writer's own '$12' in the label is stripped. Restored Oct 20 to the ORIGINAL email (Astra's review of PR 689): the source email is never rewritten to suit the copier.",
    "emails": [
     {
      "id": "fc-trunk1",
@@ -2141,7 +2136,7 @@
      "sent": "Wed, 14 Oct 2026 09:00:00 -0400",
      "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
      "subject": "Correction: Trunk or Treat ticket prices",
-     "body": "Hi families,\n\nA correction to last week's note: please buy tickets online by October 28; they are $15 per family and $7 for extra trunk spots.\n\nThe PTO"
+     "body": "Hi families,\n\nA correction to last week's note: tickets are $15 per family and $7 for extra trunk spots. Buy online by October 28.\n\nThe PTO"
     }
    ],
    "fact_writer": {
@@ -2155,7 +2150,7 @@
        {
         "role": "ask",
         "source": "fc-trunk2",
-        "quote": "please buy tickets online by October 28"
+        "quote": "Buy online by October 28"
        },
        {
         "role": "deadline",
@@ -2166,7 +2161,7 @@
        {
         "role": "amount",
         "source": "fc-trunk2",
-        "quote": "$15 per family and $7 for extra trunk spots",
+        "quote": "tickets are $15 per family and $7 for extra trunk spots",
         "value": "$15 per family and $7 for extra trunk spots"
        }
       ]

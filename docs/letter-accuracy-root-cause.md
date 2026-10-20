@@ -392,3 +392,45 @@ Reading the rendered row only, with no help from the draft, one case that used t
 ### Still open, kept visible
 
 Who labels the answer set (an independent reviewer from the checker's house is proposed; provider identity alone does not make a reviewer correct, so labels are made before any generated letter is seen, the held-back subset stays out of development, and consequential disputes are resolved independently). The storage cost of keeping original attachment bytes per account. Whether the live-writer run can be afforded nightly or three times a week. The pilot families, which Alix picks.
+
+## Slice 2 design: what a fact keeps, and the independent reader (Oct 20)
+
+Written before the next round of fact fixes, at Astra's request (her review of PR 689 at 993485d: request changes, design first). It binds the shadow path (`fact_copy.py`, `fact_reader.py`); no send path imports either.
+
+### What every item keeps
+
+Every event and every obligation in a letter is one **item**. Each item carries, and every fact on it keeps, all of these. A fact that cannot keep one of them is blank, and the row stays.
+
+| Field | What it is | Where it comes from |
+| --- | --- | --- |
+| Source | Message id, the part of the message (the email's own words, or one forwarded or quoted part), and the start and end of the words. An attachment's text is its own source. | The writer points; code finds the words. Words not in the source are not a fact. |
+| Meaning (role) | Event day, deadline, booking day, sent day, changed day, place, amount, condition, ask, kid, status. Only an event day dates an event and only a deadline dates a to-do. | The writer labels; code refuses a role the words cannot carry. |
+| Item and occurrence | Which item the fact belongs to, and which occurrence (this Tuesday's practice, not next Tuesday's; the sign-up deadline, not the event). Two items in one sentence each keep their own facts. | Code ties every fact to the item's own words: the same sentence or field block, and the nearest one of its kind to the item's own words. A label not named in that sentence dates nothing. |
+| Child or group | Registered kids, a grade range, Family, or nobody. | The words name the kid or the grade; the writer's claim must match. |
+| Condition | "Only if payment is outstanding", "for the U8 team only", a color to wear. Printed in the email's own words. | The item's sentence or its one-item paragraph. A condition never moves to another item. |
+| Timezone | The zone written for that clock, or a zone line in the same email part. | The same part only: a zone from another forwarded email never applies. |
+| State | Open, cancelled, postponed, moved, tentative, done, no action needed, expired. | Stated words only, and only for this item. A change or a "done" needs the independent reader to agree, or the row stays open with a "check:" line. |
+
+### Hard rules (code, never a model)
+
+1. A row citing another account's message stops the build. It is never hidden.
+2. A row leaves the active letter only when two readers agree it is completed, cancelled or past (history kept). A failed, absent or unsure reader keeps the row open with a neutral "check:" line, and never keeps the stronger claim (never "canceled", never "done").
+3. "Done" closes only the same obligation: a registration confirmation never closes a payment, and a confirmation for one child never closes a sibling's task.
+4. An obligation stated plainly is a to-do. One stated with a condition stays a to-do and keeps its condition. One stated as optional, negated ("do not pay again") or as a question is never a to-do; it is a neutral note in the email's own words.
+5. Missing evidence has three visible states, applied after every reader has run: a confirmed ask with no proven deadline says "deadline unclear"; an unproven obligation is a neutral note; blanked facts are counted.
+6. No silent input cut. Any limit on what a reader is shown is recorded, and an item whose source would be cut is not checked against a partial text: it agrees with nothing and the cut is counted.
+7. The pre-send check rebuilds every printed field (date, last day, clock, place, kid, amount, description) from the facts that passed, so text no fact supports never prints.
+
+### The independent reader's contract
+
+The reader is a model from another vendor than the writer (the letter checker's house), proven from the two models actually used. It is shown one whole email part, with that part's own send date, never the writer's chosen words.
+
+- **Its own inventory first.** It lists every event and obligation the part supports, each with its role, occurrence, child or group, condition, amount, ask, state and zone, every value with a quote that code checks states that value. Built from the email, not from the writer's rows, so it can find a task the writer left out.
+- **Then the match.** For each writer row (by label only) it names the inventory entry it is, or none.
+- **Agreement.** A copied fact prints only when the matched entry reads the same value. A row with no matching entry agrees with nothing. An inventory entry no row matches is reported as "the reader found, the writer left out". The shadow path reports it and never adds a row on its own.
+- **Relationships, not just values.** Which event, payment, child and occurrence each fact belongs to, the amounts and what each is for, the conditions, whether the parent is asked, whether it is done or no action is needed.
+- **Failure.** A failed, skipped, cut or unreadable answer agrees with nothing. Its cost, calls, failures and limits are recorded per letter.
+
+### What this design does not claim
+
+Canned reader answers prove the plumbing, not the reader's accuracy. Accuracy is measured only by a live run graded by hand against the original emails: per-field agreement, false "check:" lines, reader failure rate, deliberately mis-anchored rows, and real tokens, dollars, calls and minutes per family.
