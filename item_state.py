@@ -754,6 +754,8 @@ class ItemState:
         self.records: dict = {}
         self.unresolved: list = []
         self._legacy: dict = {}
+        self._legacy_all: dict = {}
+        self.unattached_actions: list = []
 
     # ---- lookups
     def resolve_legacy(self, legacy_id: str) -> str:
@@ -836,9 +838,21 @@ class ItemState:
             if target == 'ambiguous':
                 self.unresolved.append({'title': m.title, 'message_id':
                                         m.message_id,
-                                        'why': 'ambiguous_match'})
-                out.append('')
+                                        'why': 'ambiguous_match',
+                                        'legacy_id': m.legacy_id})
+                if m.legacy_id:
+                    # A stored row a parent can tap is never dropped: it
+                    # stays its own record, so its taps have a home.
+                    out.append(self._create(m))
+                else:
+                    out.append('')
                 continue
+            if (target is not None and m.batch
+                    and target.created_batch == m.batch
+                    and kid_names(target.kid) != kid_names(m.kid)):
+                # Same build, one row tagged and one not: the writer wrote
+                # two rows, so they stay two.
+                target = None
             if target is not None:
                 self._update(target, m, ev)
                 out.append(target.item_id)
@@ -926,7 +940,10 @@ class ItemState:
             rec.message_ids.append(m.message_id)
         if m.legacy_id:
             rec.legacy_ids.add(m.legacy_id)
-            self._legacy[m.legacy_id] = rec.item_id
+            self._legacy.setdefault(m.legacy_id, rec.item_id)
+            ids = self._legacy_all.setdefault(m.legacy_id, [])
+            if rec.item_id not in ids:
+                ids.append(rec.item_id)
         if m.batch:
             rec.batches.add(m.batch)
 
@@ -1056,6 +1073,12 @@ class ItemState:
                 return False
             return True
         agreeing = [(s, r) for s, r in cands if agrees(s, r)]
+        if len(agreeing) > 1:
+            # An exact kid match (blank = blank too) breaks a tie.
+            exact = [(s, r) for s, r in agreeing
+                     if kid_names(r.kid) == kid_names(m.kid)]
+            if len(exact) == 1:
+                return exact[0][1]
         if agreeing:
             return self._pick(agreeing)
         # A stated change may move an item off its old day or time.
@@ -1286,7 +1309,15 @@ class ItemState:
             self._note(rec, m, 'status_refused', rec.status, status,
                        'confirmation not newer than the ask')
             return rec.item_id
-        self._attach_keys(rec, m)
+        if asks:
+            # The stored row is the ask's row now: its Done / Hide / Undo
+            # belong to the split-off to-do, not to the task this closed.
+            closer = Mention(kind=m.kind, title=m.title,
+                             message_id=m.message_id, thread_id=m.thread_id,
+                             sent_at=m.sent_at, batch=m.batch)
+            self._attach_keys(rec, closer)
+        else:
+            self._attach_keys(rec, m)
         self._status(rec, m, status)
         self._keep_asks(m, asks)
         return rec.item_id
@@ -1308,14 +1339,30 @@ class ItemState:
             else:
                 self._update(target, ask, _evidence(ask))
                 out = target.item_id
+            if m.legacy_id:
+                # The receipt row's own taps follow its asks.
+                self._attach_keys(self.records[out],
+                                  Mention(kind='task', title='',
+                                          legacy_id=m.legacy_id))
         return out
 
     # ---- parent
     def parent(self, a: ParentAction):
-        item_id = a.item_id or self.resolve_legacy(a.legacy_id)
-        rec = self.records.get(item_id)
-        if rec is None:
+        """Apply a parent's tap to every record its row became (a receipt
+        row whose separate asks were split off carries the tap to each).
+        A tap on a row no record holds is reported, never dropped."""
+        ids = ([a.item_id] if a.item_id
+               else list(self._legacy_all.get(str(a.legacy_id or ''), [])))
+        recs = [self.records[i] for i in ids if i in self.records]
+        if not recs:
+            self.unattached_actions.append({
+                'action': a.action, 'legacy_id': a.legacy_id,
+                'item_id': a.item_id, 'at': a.at})
             return
+        for rec in recs:
+            self._parent_one(rec, a)
+
+    def _parent_one(self, rec, a: ParentAction):
         entry = {'at': a.at, 'message_id': '', 'change': f'parent:{a.action}',
                  'old': '', 'new': a.value, 'note': a.role}
         if a.action == 'done':

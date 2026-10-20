@@ -683,3 +683,66 @@ def test_a_receipt_that_closes_a_task_keeps_its_separate_ask():
     assert by_title['Register for fall soccer'].status == DONE
     ask = by_title['Please upload the medical form by Oct 30']
     assert ask.status == OPEN and ask.day() == '2026-10-30'
+
+
+# --- ninth review round: independent check of b120d51 (2026-10-20) ---
+
+def test_a_split_off_ask_carries_the_parents_taps():
+    s = build(U, [task('Register for fall soccer', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Fall soccer registration',
+                       text="You're registered for fall soccer. Please upload "
+                            "the medical form by Oct 30.", message_id='b',
+                       sent_at='2026-10-05T09:00', legacy_id='action:9')],
+              [ParentAction('done', at='2026-10-06T09:00',
+                            legacy_id='action:9')], kids=KIDS)
+    by_title = {r.title: r for r in s.records.values()}
+    ask = by_title['Please upload the medical form by Oct 30']
+    assert ask.parent_done_at == '2026-10-06T09:00'
+    assert s.why_closed(ask, '2026-10-07') == 'parent_done'
+    assert by_title['Register for fall soccer'].parent_done_at == ''
+    s.parent(ParentAction('undo', at='2026-10-07T09:00',
+                          legacy_id='action:9'))
+    assert s.why_closed(ask, '2026-10-07') == ''
+    s.parent(ParentAction('hide', at='2026-10-08T09:00',
+                          legacy_id='action:9'))
+    assert s.why_closed(ask, '2026-10-09') == 'parent_hid'
+
+
+def test_an_exact_kid_match_breaks_a_tie_and_keeps_the_tap():
+    s = build(U, [ev('Picture day', '2026-10-24', kid='Mira', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:1',
+                     batch='build-1'),
+                  ev('Picture day', '2026-10-24', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:2',
+                     batch='build-1'),
+                  ev('Picture day', '2026-10-24', message_id='b',
+                     sent_at='2026-10-02T09:00', legacy_id='event:3',
+                     batch='build-2')],
+              [ParentAction('done', at='2026-10-03T09:00',
+                            legacy_id='event:3')], kids=KIDS)
+    assert len(s.records) == 2
+    blank = [r for r in s.records.values() if not r.kid][0]
+    mira = [r for r in s.records.values() if r.kid == 'Mira'][0]
+    assert 'event:3' in blank.legacy_ids
+    assert blank.parent_done_at and not mira.parent_done_at
+    assert s.unattached_actions == []
+
+
+def test_a_still_ambiguous_stored_row_stays_its_own_record():
+    s = build(U, [ev('Picture day', '2026-10-24', kid='Mira', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:1'),
+                  ev('Picture day', '2026-10-24', kid='Theo', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:2'),
+                  ev('Picture day', '2026-10-24', message_id='b',
+                     sent_at='2026-10-02T09:00', legacy_id='event:3')],
+              [ParentAction('done', at='2026-10-03T09:00',
+                            legacy_id='event:3')], kids=KIDS)
+    assert len(s.records) == 3
+    assert s.unattached_actions == []
+
+
+def test_a_tap_on_a_row_no_record_holds_is_reported():
+    s = build(U, [], [ParentAction('done', at='2026-10-03T09:00',
+                                   legacy_id='event:404')], kids=KIDS)
+    assert s.unattached_actions[0]['legacy_id'] == 'event:404'

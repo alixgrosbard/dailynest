@@ -47,8 +47,9 @@ STORE_NOTE = (
     'are not: the date check, an admin date correction, our own title '
     'rewrites and kid relabels change the stored row in place with no '
     'history, so an earlier night may read the row as it is today. Rows '
-    'carry no build id: the hour a row was stored stands in, and rows of one '
-    'build are never folded together by reworded matching.')
+    'carry no build id: saves within 10 minutes of each other count as one '
+    'build, and rows of one build are never folded together by reworded '
+    'matching.')
 
 
 def _rows(db, table, user_id, since_iso, strict=False):
@@ -81,11 +82,32 @@ def _stamp(value) -> str:
     return s[:19]
 
 
-def _batch(row) -> str:
-    """Which build wrote a stored row. Rows carry no build id, so the hour
-    they were stored stands in: rows one letter build wrote share it."""
-    stamp = _stamp(row.get('created_at'))
-    return stamp[:13] if len(stamp) >= 13 else ''
+BUILD_GAP_MINUTES = 10
+
+
+def build_batches(events, actions, gap_minutes=BUILD_GAP_MINUTES) -> dict:
+    """{legacy_id: build key}. Stored rows carry no build or job id, so a
+    build is inferred: saves no more than ``gap_minutes`` apart are one
+    build, however a clock hour falls (09:59:59 and 10:00:01 are one
+    build). Never a clock bucket. A row with no readable save time is its
+    own build."""
+    stamped = []
+    for kind, rows, key in (('event', events, 'event_id'),
+                            ('action', actions, 'item_id')):
+        for row in rows:
+            stamped.append((item_state.as_time(row.get('created_at')),
+                            f"{kind}:{_s(row.get(key))}"))
+    out, last, current = {}, None, ''
+    for when, legacy in sorted(stamped, key=lambda p: (
+            p[0] is None, p[0] or datetime.min, p[1])):
+        if when is None:
+            out[legacy] = f'solo:{legacy}'
+            continue
+        if last is None or (when - last).total_seconds() > gap_minutes * 60:
+            current = f'build:{when.isoformat()}'
+        out[legacy] = current
+        last = when
+    return out
 
 
 def mention_from_event(row) -> Mention:
@@ -103,8 +125,7 @@ def mention_from_event(row) -> Mention:
         # sender's subject is shared by every row from one email.
         text=_s(row.get('description')),
         context=_s(row.get('source_subject')),
-        legacy_id=f"event:{_s(row.get('event_id'))}",
-        batch=_batch(row))
+        legacy_id=f"event:{_s(row.get('event_id'))}")
 
 
 def mention_from_action(row) -> Mention:
@@ -114,8 +135,7 @@ def mention_from_action(row) -> Mention:
         sent_at=_stamp(row.get('source_received_at') or row.get('created_at')),
         date=_s(row.get('deadline'))[:10], kid=_s(row.get('child_name')),
         context=_s(row.get('source_subject')),
-        legacy_id=f"action:{_s(row.get('item_id'))}",
-        batch=_batch(row))
+        legacy_id=f"action:{_s(row.get('item_id'))}")
 
 
 def parent_actions_from(row, kind):
@@ -192,6 +212,7 @@ def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=(),
         kind = _s(row.get('item_kind'))
         by_row.setdefault(f"{kind}:{_s(row.get('item_id'))}", []).append(row)
     mentions, acts, unknown = [], [], 0
+    batches = build_batches(events, actions)
     for kind, rows, make in (('event', events, mention_from_event),
                              ('action', actions, mention_from_action)):
         for row in rows:
@@ -200,6 +221,7 @@ def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=(),
             m = make(row)
             if not m.title:
                 continue
+            m.batch = batches.get(m.legacy_id, '')
             legacy = m.legacy_id
             if not final:
                 later = sorted(
@@ -394,6 +416,7 @@ def run(db, user_id, days=7, household_id=None, kids=None, now=None):
                       'active_records': len(state.active(sent_b[:10])),
                       'unresolved': len(state.unresolved),
                       'unknown_parent_actions': state.unknown_parent_actions,
+                      'unattached_parent_actions': state.unattached_actions,
                       'conflicts': [
                           dict(c, item_id=r.item_id, title=r.title)
                           for r in state.records.values()

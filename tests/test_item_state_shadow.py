@@ -287,3 +287,22 @@ def test_letter_times_compare_as_times():
     assert not shadow._at_or_before('2026-10-10 12:00:00',
                                     '2026-10-10T11:30:00+00:00')
     assert not shadow._at_or_before('', '2026-10-10')
+
+
+def test_one_build_across_an_hour_boundary_is_one_build():
+    events = [{'event_id': 'e1', 'created_at': '2026-10-01 09:59:59'},
+              {'event_id': 'e2', 'created_at': '2026-10-01 10:00:01'},
+              {'event_id': 'e3', 'created_at': '2026-10-01 10:30:00'}]
+    b = shadow.build_batches(events, [])
+    assert b['event:e1'] == b['event:e2'] != b['event:e3']
+
+
+def test_a_newsletter_pair_saved_across_the_hour_stays_two():
+    db = FakeDb()
+    db.ev('e1', 'Book fair', '2026-10-24', '2026-10-01 09:59:59',
+          source_email_id='news')
+    db.ev('e2', 'Book fair volunteer shift', '2026-10-24',
+          '2026-10-01 10:00:01', source_email_id='news')
+    state = shadow.build_as_of(
+        U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999')
+    assert len(state.records) == 2
