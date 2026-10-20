@@ -45,9 +45,11 @@ STORE_NOTE = (
     'stored, so identity falls back to the words rule.')
 
 
-def _rows(db, table, user_id, since_iso):
+def _rows(db, table, user_id, since_iso, strict=False):
     """Every row of ``table`` for this family created on or after
-    ``since_iso``. Plain portable SELECT, read-only."""
+    ``since_iso``. Plain portable SELECT, read-only. ``strict`` raises
+    instead of returning nothing (a migration must never read an error
+    as an empty family)."""
     sql = (f'SELECT * FROM {table} WHERE user_id = ? AND created_at >= ? '
            'ORDER BY created_at')
     try:
@@ -57,6 +59,8 @@ def _rows(db, table, user_id, since_iso):
             cols = [d[0] for d in (cur.description or [])]
             return [dict(zip(cols, tuple(r))) for r in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
+        if strict:
+            raise
         print(f'[item-state-shadow] {table} read failed (non-fatal): {exc}')
         return []
 
@@ -82,8 +86,10 @@ def mention_from_event(row) -> Mention:
         sent_at=_stamp(row.get('source_received_at') or row.get('created_at')),
         date=start[:10], end_date=_s(row.get('end_time'))[:10], time=clock,
         kid=_s(row.get('child_name')),
-        text=' '.join(x for x in (_s(row.get('description')),
-                                  _s(row.get('source_subject'))) if x),
+        # Only the row's own words can state a change or a status. The
+        # sender's subject is shared by every row from one email.
+        text=_s(row.get('description')),
+        context=_s(row.get('source_subject')),
         legacy_id=f"event:{_s(row.get('event_id'))}")
 
 
@@ -93,7 +99,7 @@ def mention_from_action(row) -> Mention:
         message_id=_s(row.get('source_email_id')),
         sent_at=_stamp(row.get('source_received_at') or row.get('created_at')),
         date=_s(row.get('deadline'))[:10], kid=_s(row.get('child_name')),
-        text=_s(row.get('source_subject')),
+        context=_s(row.get('source_subject')),
         legacy_id=f"action:{_s(row.get('item_id'))}")
 
 
@@ -117,7 +123,34 @@ def parent_actions_from(row, kind):
     return out
 
 
-def build_as_of(user_id, events, actions, cutoff, kids=()):
+def parent_decisions(db, user_id):
+    """Fix It decisions the parent made (a kid, a date, a stop), read-only.
+    Each row: dict with item_kind, item_id, decision_action, new_child,
+    new_date, created_at, undone_at."""
+    return _rows(db, 'parent_item_decisions', user_id, '1970-01-01')
+
+
+def actions_from_decision(row):
+    kind = _s(row.get('item_kind'))
+    if kind not in ('event', 'action'):
+        return []
+    legacy = f"{kind}:{_s(row.get('item_id'))}"
+    at = _stamp(row.get('created_at'))
+    if _s(row.get('decision_action')) == 'stop':
+        return [ParentAction('hide', at=at, legacy_id=legacy)]
+    out = []
+    if _s(row.get('new_child')):
+        out.append(ParentAction('correct', at=at, legacy_id=legacy,
+                                role='kid', value=_s(row.get('new_child'))))
+    if _s(row.get('new_date'))[:10]:
+        out.append(ParentAction(
+            'correct', at=at, legacy_id=legacy,
+            role=item_state.EVENT_DAY if kind == 'event'
+            else item_state.DEADLINE, value=_s(row.get('new_date'))[:10]))
+    return out
+
+
+def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=()):
     """The records as they stood at ``cutoff`` (ISO): only rows stored
     before it and only parent actions taken before it."""
     mentions, acts = [], []
@@ -132,6 +165,12 @@ def build_as_of(user_id, events, actions, cutoff, kids=()):
             mentions.append(m)
             acts.extend(a for a in parent_actions_from(row, kind)
                         if not a.at or a.at <= cutoff)
+    for row in decisions or ():
+        undone = _stamp(row.get('undone_at'))
+        if undone and undone <= cutoff:
+            continue                       # the parent took it back
+        acts.extend(a for a in actions_from_decision(row)
+                    if not a.at or a.at <= cutoff)
     return item_state.build(user_id, mentions, acts, kids=kids)
 
 
@@ -265,6 +304,7 @@ def run(db, user_id, days=7, household_id=None, kids=None, now=None):
                     == _s(household_id)):
                 continue
             (events if kind == 'event' else actions).append(row)
+    decisions = parent_decisions(db, user_id)
     rows_by_legacy = {f"event:{r.get('event_id')}": r for r in events}
     rows_by_legacy.update({f"action:{r.get('item_id')}": r for r in actions})
 
@@ -272,7 +312,8 @@ def run(db, user_id, days=7, household_id=None, kids=None, now=None):
     totals = {'held_open': 0, 'vanished_open': 0, 'returned_wrong': 0,
               'closed_since': 0}
     for (sent_a, html_a), (sent_b, html_b) in zip(letters, letters[1:]):
-        state = build_as_of(user_id, events, actions, sent_b, kids=kids)
+        state = build_as_of(user_id, events, actions, sent_b, kids=kids,
+                            decisions=decisions)
         night = compare_night(state, sent_b[:10], _letter_ids(html_a),
                               _letter_ids(html_b), rows_by_legacy)
         night.update({'from': sent_a, 'to': sent_b,

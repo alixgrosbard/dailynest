@@ -1,0 +1,75 @@
+"""Adversarial review cases (2026-10-20): each was a real break before the fix. Invented data."""
+
+from item_state import (CANCELLED, DONE, NO_ACTION, OPEN, DEADLINE, EVENT_DAY,
+    START_TIME, Mention, ParentAction, build, reference_of)
+U='fam'; KIDS=('Mira','Theo')
+def ev(t,d,**k): return Mention(kind='event',title=t,date=d,**k)
+def task(t,d='',**k): return Mention(kind='task',title=t,date=d,**k)
+
+def test_p1_concert_and_rehearsal_merge():
+    s=build(U,[ev('Spring concert','2026-11-05',message_id='a',sent_at='2026-10-01T09:00'),
+               ev('Spring concert dress rehearsal','2026-11-05',time='15:00',message_id='b',sent_at='2026-10-02T09:00')],kids=KIDS)
+    assert len(s.records)==2
+
+def test_p1b_game_vs_practice_merge():
+    s=build(U,[ev('Soccer practice','2026-11-05',message_id='a',sent_at='2026-10-01T09:00'),
+               ev('Soccer game','2026-11-05',message_id='b',sent_at='2026-10-02T09:00')],kids=KIDS)
+    assert len(s.records)==2
+
+def test_p2_cancellation_policy_cancels():
+    s=build(U,[ev('Fall camp','2026-11-05',text='Cancellation policy: full refund until Oct 30',message_id='a',sent_at='2026-10-01T09:00')],kids=KIDS)
+    assert list(s.records.values())[0].status==OPEN
+
+def test_p3_no_action_event_dropped():
+    s=build(U,[ev('Picture day','2026-11-05',text='No action needed, photos taken in class',message_id='a',sent_at='2026-10-01T09:00')],kids=KIDS)
+    assert len(s.records)==1
+
+def test_p4_new_task_with_receipt_word_dropped():
+    s=build(U,[task('Bring your receipt to the book fair refund table','2026-11-05',message_id='a',sent_at='2026-10-01T09:00')],kids=KIDS)
+    assert len(s.records)==1
+
+def test_p5_paid_program_signup_closes_payment():
+    s=build(U,[task('Pay lunch program fee','2026-10-20',message_id='a',sent_at='2026-10-01T09:00'),
+               task('Sign up for the paid lunch program','2026-10-25',message_id='b',sent_at='2026-10-02T09:00')],kids=KIDS)
+    pay=[r for r in s.records.values() if r.ask_type=='payment'][0]
+    assert pay.status==OPEN and len(s.records)==2
+
+def test_p6_confirmation_kid_in_text_closes_sibling():
+    s=build(U,[task('Register for fall soccer','2026-10-20',kid='Mira',message_id='a',sent_at='2026-10-01T09:00'),
+               task('Thanks for registering Theo for fall soccer',message_id='b',sent_at='2026-10-02T09:00')],kids=KIDS)
+    r=[r for r in s.records.values()][0]
+    assert r.status==OPEN
+
+def test_p7_time_change_other_week_absorbs():
+    s=build(U,[ev('Mira: pottery class','2026-10-06',kid='Mira',time='16:00',message_id='a',sent_at='2026-10-01T09:00'),
+               ev('Mira: pottery class','2026-10-13',kid='Mira',time='17:00',text='New time this week',message_id='b',sent_at='2026-10-08T09:00')],kids=KIDS)
+    assert len(s.records)==2
+
+def test_p8_instead_of_moves_other_week():
+    s=build(U,[ev('Mira: gym class','2026-10-06',kid='Mira',message_id='a',sent_at='2026-10-01T09:00'),
+               ev('Mira: gym class','2026-10-13',kid='Mira',text='Wear sneakers instead of boots',message_id='b',sent_at='2026-10-08T09:00')],kids=KIDS)
+    assert len(s.records)==2
+
+def test_p9_reference_ber():
+    assert reference_of('Your order number is 12345') == '12345'
+    assert reference_of('Bring your order number for pickup') == ''
+
+def test_p10_subject_change_words_leak(): # subject of newsletter
+    s=build(U,[ev('Book fair','2026-10-20',message_id='a',sent_at='2026-10-01T09:00'),
+               ev('Book fair','2026-10-27',text='Weekly news: picture day rescheduled',message_id='b',sent_at='2026-10-08T09:00')],kids=KIDS)
+    assert len(s.records)==2
+
+def test_p11_is_off_false_positive():
+    s=build(U,[ev('Science fair','2026-11-05',text='The season is off to a great start',message_id='a',sent_at='2026-10-01T09:00')],kids=KIDS)
+    assert list(s.records.values())[0].status==OPEN
+
+def test_p12_please_complete_after_registration():
+    s=build(U,[task('Complete soccer medical form','2026-10-20',message_id='b',sent_at='2026-10-02T09:00',
+                    text="You're registered! Next step: complete the medical form")],kids=KIDS)
+    assert len(s.records)==1 and list(s.records.values())[0].status==OPEN
+
+
+def test_change_words_in_the_newsletter_subject_never_move_an_item():
+    s=build(U,[ev('Book fair','2026-10-20',message_id='a',sent_at='2026-10-01T09:00'),
+               ev('Book fair','2026-10-27',context='Weekly news: picture day rescheduled to Oct 27',message_id='b',sent_at='2026-10-08T09:00')],kids=KIDS)
+    assert len(s.records)==2

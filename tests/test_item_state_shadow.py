@@ -170,3 +170,28 @@ def test_no_send_path_imports_the_shadow_modules():
         text = (root / name).read_text()
         assert 'import item_state' not in text, name
         assert 'from item_state' not in text, name
+
+
+def test_a_fix_it_date_correction_wins_and_an_undone_one_does_not():
+    db = FakeDb()
+    db._conn.execute("""CREATE TABLE parent_item_decisions (decision_id TEXT,
+        user_id TEXT, item_kind TEXT, item_id TEXT, decision_action TEXT,
+        new_child TEXT, new_date TEXT, created_at TEXT, undone_at TEXT)""")
+    db.ev('e1', 'Book fair', '2026-10-14', '2026-10-01 09:00:00')
+    db.ev('e2', 'Book fair moved to Oct 21', '2026-10-21',
+          '2026-10-08 09:00:00')
+    db._conn.execute(
+        "INSERT INTO parent_item_decisions VALUES ('d1', ?, 'event', 'e1', "
+        "'correct', NULL, '2026-10-15', '2026-10-02 09:00:00', NULL)", (U,))
+    state = shadow.build_as_of(
+        U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
+        decisions=shadow.parent_decisions(db, U))
+    (rec,) = state.records.values()
+    assert rec.day() == '2026-10-15'
+    db._conn.execute("UPDATE parent_item_decisions SET undone_at = "
+                     "'2026-10-03 09:00:00'")
+    state = shadow.build_as_of(
+        U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
+        decisions=shadow.parent_decisions(db, U))
+    (rec,) = state.records.values()
+    assert rec.day() == '2026-10-21'

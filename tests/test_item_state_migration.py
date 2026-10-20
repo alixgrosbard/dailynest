@@ -126,3 +126,41 @@ def test_schema_is_text_only_portable_ddl():
     for bad in ('AUTOINCREMENT', 'INSERT OR', 'PRAGMA', 'DATETIME(',
                 'WITHOUT ROWID'):
         assert bad not in text
+
+
+def test_a_done_on_a_record_built_from_two_rows_closes_both_on_rollback():
+    db = _db()                                  # e1 + e2 are one fair
+    backfill(db, U, conn=db._conn, execute=True, now='t')
+    item_id = db._conn.execute(
+        "SELECT item_id FROM family_item_sources WHERE source_key = "
+        "'event:e1'").fetchone()[0]
+    db._conn.execute(
+        "INSERT INTO family_item_parent_actions (action_id, user_id, item_id, "
+        "legacy_ref, action, at, origin) VALUES ('p1', ?, ?, 'event:e1', "
+        "'done', '2026-10-21T08:00:00', ?)", (U, item_id, RECORD))
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] == '2026-10-21T08:00:00'
+    assert db.get_pending_event('e2')['dismissed_at'] == '2026-10-21T08:00:00'
+
+
+def test_a_day_correction_on_rollback_keeps_the_clock():
+    db = FakeDb()
+    db.ev('e1', 'Book fair', '2026-10-14 09:30:00', '2026-10-01 09:00:00')
+    apply_schema(db._conn)
+    db._conn.execute(
+        "INSERT INTO family_item_parent_actions (action_id, user_id, "
+        "legacy_ref, action, role, value, at, origin) VALUES ('p1', ?, "
+        "'event:e1', 'correct', 'event_day', '2026-10-15', 't', ?)",
+        (U, RECORD))
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['start_time'] == '2026-10-15 09:30:00'
+
+
+def test_a_read_error_never_looks_like_an_empty_family():
+    import pytest
+
+    class Broken(FakeDb):
+        def _connection(self):
+            raise RuntimeError('database is down')
+    with pytest.raises(RuntimeError):
+        plan_backfill(Broken(), U)

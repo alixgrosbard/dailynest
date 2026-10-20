@@ -116,8 +116,11 @@ def _hid(*parts) -> str:
 
 
 def _family_rows(db, user_id):
-    events = item_state_shadow._rows(db, 'pending_events', user_id, '0000')
-    actions = item_state_shadow._rows(db, 'action_items', user_id, '0000')
+    since = '1970-01-01'      # a real timestamp on both engines
+    events = item_state_shadow._rows(db, 'pending_events', user_id, since,
+                                     strict=True)
+    actions = item_state_shadow._rows(db, 'action_items', user_id, since,
+                                      strict=True)
     return events, actions
 
 
@@ -166,8 +169,20 @@ def _write_plan(user_id, state, now):
     return out
 
 
-def _parent_plan(user_id, state, events, actions):
+def _parent_plan(user_id, state, events, actions, decisions=()):
     out = []
+    for row in decisions:
+        if row.get('undone_at'):
+            continue
+        for a in item_state_shadow.actions_from_decision(row):
+            out.append(('family_item_parent_actions', {
+                'action_id': _hid(user_id, 'decision',
+                                  row.get('decision_id'), a.role, a.action),
+                'user_id': user_id,
+                'item_id': state.resolve_legacy(a.legacy_id),
+                'legacy_ref': a.legacy_id, 'action': a.action,
+                'role': a.role, 'value': a.value, 'at': a.at,
+                'origin': DERIVED}))
     for kind, rows in (('event', events), ('action', actions)):
         for row in rows:
             for a in item_state_shadow.parent_actions_from(row, kind):
@@ -184,11 +199,13 @@ def _parent_plan(user_id, state, events, actions):
 def plan_backfill(db, user_id, now=None):
     """Dry run for one family. Reads only; writes nothing anywhere."""
     events, actions = _family_rows(db, user_id)
+    decisions = item_state_shadow.parent_decisions(db, user_id)
     state = item_state_shadow.build_as_of(
-        user_id, events, actions, '9999', kids=_kids(db, user_id))
+        user_id, events, actions, '9999', kids=_kids(db, user_id),
+        decisions=decisions)
     now = now or datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S')
     rows = (_write_plan(str(user_id), state, now)
-            + _parent_plan(str(user_id), state, events, actions))
+            + _parent_plan(str(user_id), state, events, actions, decisions))
     counts = {}
     for table, _ in rows:
         counts[table] = counts.get(table, 0) + 1
@@ -237,9 +254,9 @@ def backfill(db, user_id, conn=None, execute=False, now=None):
     return plan
 
 
-def _mirror(conn, user_id, a):
-    """Copy one parent action back onto its legacy row."""
-    kind, _, legacy_id = (a.get('legacy_ref') or '').partition(':')
+def _mirror_one(conn, user_id, legacy_ref, a):
+    """Copy one parent action onto one legacy row. Returns rows changed."""
+    kind, _, legacy_id = (legacy_ref or '').partition(':')
     if not legacy_id or kind not in ('event', 'action'):
         return 0
     table, key = (('pending_events', 'event_id') if kind == 'event'
@@ -248,7 +265,9 @@ def _mirror(conn, user_id, a):
     if action == 'done' and kind == 'action':
         sql, args = (f'UPDATE {table} SET done = 1, done_at = ? '
                      f'WHERE {key} = ? AND user_id = ?', (at, legacy_id))
-    elif action == 'hide':
+    elif action == 'hide' or (action == 'done' and kind == 'event'):
+        # An event has no done column; Done on an event is "gone from my
+        # letter", the same as a parent dismiss.
         sql, args = (f'UPDATE {table} SET dismissed_at = ? '
                      f'WHERE {key} = ? AND user_id = ?', (at, legacy_id))
     elif action == 'undo':
@@ -259,9 +278,16 @@ def _mirror(conn, user_id, a):
         sql, args = (f'UPDATE {table} SET child_name = ? '
                      f'WHERE {key} = ? AND user_id = ?',
                      (a.get('value'), legacy_id))
-    elif action == 'correct' and a.get('role') in ('event_day', 'deadline'):
-        col = 'start_time' if kind == 'event' else 'deadline'
-        sql, args = (f'UPDATE {table} SET {col} = ? '
+    elif action == 'correct' and a.get('role') == 'event_day' \
+            and kind == 'event':
+        # Keep the clock: replace only the date part of start_time.
+        sql, args = (f"UPDATE {table} SET start_time = ? || "
+                     f"COALESCE(substr(start_time, 11), '') "
+                     f'WHERE {key} = ? AND user_id = ?',
+                     (str(a.get('value') or '')[:10], legacy_id))
+    elif action == 'correct' and a.get('role') == 'deadline' \
+            and kind == 'action':
+        sql, args = (f'UPDATE {table} SET deadline = ? '
                      f'WHERE {key} = ? AND user_id = ?',
                      (a.get('value'), legacy_id))
     else:
@@ -269,9 +295,36 @@ def _mirror(conn, user_id, a):
     return conn.execute(sql, args + (user_id,)).rowcount or 0
 
 
+def _legacy_refs(conn, user_id, a):
+    """Every stored row the action's record was built from, so a Done on a
+    record that gathered two rows closes both."""
+    refs = [a.get('legacy_ref')] if a.get('legacy_ref') else []
+    item_id = a.get('item_id')
+    if item_id:
+        try:
+            cur = conn.execute(
+                'SELECT source_key FROM family_item_sources WHERE user_id = ? '
+                "AND item_id = ? AND source_kind = 'legacy'",
+                (user_id, item_id))
+            refs += [r[0] for r in cur.fetchall()]
+        except Exception:  # noqa: BLE001
+            pass
+    seen, out = set(), []
+    for r in refs:
+        if r and r not in seen:
+            seen.add(r)
+            out.append(r)
+    return out
+
+
+def _mirror(conn, user_id, a):
+    return sum(_mirror_one(conn, user_id, ref, a)
+               for ref in _legacy_refs(conn, user_id, a))
+
+
 def _record_actions(conn, user_id=None):
-    sql = ('SELECT action_id, user_id, legacy_ref, action, role, value, at '
-           'FROM family_item_parent_actions WHERE origin = ?')
+    sql = ('SELECT action_id, user_id, item_id, legacy_ref, action, role, '
+           'value, at FROM family_item_parent_actions WHERE origin = ?')
     args = (RECORD,)
     if user_id is not None:
         sql += ' AND user_id = ?'

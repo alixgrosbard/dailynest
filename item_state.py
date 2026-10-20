@@ -130,47 +130,79 @@ _PAID_CLOSES = {TASK_PAYMENT, TASK_PURCHASE}
 # --- explicit change words ---------------------------------------------------
 # Only these let a newer message change a stated fact or a status.
 
+# A date or clock token the change words must sit next to. "Wear sneakers
+# instead of boots" or "picture day rescheduled" in a newsletter subject is
+# not a stated change to THIS item's day.
+_DAY_TOKEN = (r'(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)'
+              r'[a-z]*\.?\s*\d{1,2}|\d{1,2}/\d{1,2}|\d{4}-\d{2}-\d{2}|'
+              r'(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)'
+              r'(?:day)?|tomorrow|next week)')
+_CLOCK_TOKEN = r'(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}|noon)'
+
 _CANCEL_RE = re.compile(
-    r"\b(cancel+ed|cancel+ation|called off|will not be held|"
-    r"will not take place|is off\b|has been scrapped)")
+    r"\b(cancel+ed|called off|will not be held|will not take place|"
+    r"has been scrapped)\b")
+_NOT_CANCELLED_RE = re.compile(
+    r"\b(not|never|no longer) (been |be )?cancel+ed\b|"
+    r"\bcancel+ed (classes|sessions) (will be|are) (made up|rescheduled)")
 _POSTPONE_RE = re.compile(r'\b(postponed|delayed until further notice)\b')
 _DATE_CHANGE_RE = re.compile(
-    r"\b(moved|rescheduled|postponed|new date|new day|changed to|"
-    r"date change|now (on|being held on|scheduled for)|instead of|"
-    r"pushed (back|to)|will now be|has been changed)\b")
+    r"\b(?:moved|rescheduled|postponed|pushed back|pushed|changed|"
+    r"new date(?: is)?|now (?:on|being held on|scheduled for))"
+    r"\W+(?:\w+\W+){0,3}?(?:to|until|for|on)?\W*" + _DAY_TOKEN)
 _TIME_CHANGE_RE = re.compile(
-    r"\b(new time|time change|now (at|starts at|begins at)|"
-    r"moved to \d|starts? later|starts? earlier|rescheduled|"
-    r"changed to \d|will now (start|begin))\b")
+    r"\b(?:new time(?: is)?|now (?:starts? |begins? )?at|"
+    r"(?:moved|rescheduled|changed) (?:to|for)|"
+    r"will now (?:start|begin) at|(?:starts?|begins?) (?:later|earlier),? at)"
+    r"\W*(?:\w+\W+){0,2}?" + _CLOCK_TOKEN)
 _PLACE_CHANGE_RE = re.compile(
-    r"\b(new location|location change|moved to the|now (at|in) the|"
-    r"will now be (held )?(at|in))\b")
+    r"\b(new location|location change|moved to the|now (held )?(at|in) the|"
+    r"will now be (held )?(at|in) the)\b")
 _DEADLINE_CHANGE_RE = re.compile(
-    r"\b(extended|new deadline|deadline (has been )?(moved|changed)|"
-    r"now due|due date (has been )?(moved|changed))\b")
+    r"\b(?:extended|new deadline(?: is)?|now due|"
+    r"(?:deadline|due date) (?:has been )?(?:moved|changed))"
+    r"\W+(?:\w+\W+){0,3}?(?:to|until|by|on)?\W*" + _DAY_TOKEN)
 _CONFIRM_RE = re.compile(
-    r"\b(confirmed|you(?:'| a)re (all )?(registered|signed up|"
-    r"enrolled|booked)|registration (is )?complete|"
+    r"\b(you(?:'| a)re (all )?(registered|signed up|"
+    r"enrolled|booked)|registration (is )?(complete|confirmed)|"
+    r"(rsvp|registration|booking|reservation|spot) (is |has been )?confirmed|"
     r"thanks? (you )?for (registering|signing up|enrolling|your rsvp|"
     r"submitting|booking)|we(?:'ve| have)? received your (rsvp|form|"
     r"registration|submission)|rsvp (received|recorded)|"
     r"successfully (registered|submitted|signed up|enrolled|booked))\b")
 _PAID_RE = re.compile(
-    r"\b(paid|payment (received|confirmed|successful|complete|processed)|"
-    r"receipt|thanks? (you )?for your (payment|order|purchase)|"
-    r"order (confirmed|complete|placed))\b")
+    r"\b(payment (received|confirmed|successful|complete|processed)|"
+    r"thanks? (you )?for your (payment|order|purchase)|"
+    r"(receipt|confirmation) for your (payment|order|purchase)|"
+    r"order (is )?(confirmed|complete|placed)|has been paid|paid in full)\b")
 _NO_ACTION_RE = re.compile(
     r"\b(no action (is )?(needed|required)|nothing (you need )?to do|"
-    r"no need to|you don'?t need to|already (taken care of|covered))\b")
+    r"you don'?t need to (do anything|send|sign|pay|register|rsvp|bring)|"
+    r"already (taken care of|covered))\b")
 # Anything that says "not settled" defeats a confirmation in the same text.
 _UNSETTLED_RE = re.compile(
     r"\b(not (yet )?(confirmed|registered|paid|complete)|unconfirmed|"
     r"pending|wait ?list(ed)?|under review|not guaranteed|unpaid|"
     r"payment (failed|declined)|if you (have not|haven'?t)|"
-    r"please (confirm|register|pay|rsvp))\b")
+    r"please (confirm|register|pay|rsvp)|next step)\b")
 _REFERENCE_RE = re.compile(
     r"\b(?:order|booking|confirmation|reservation|ticket|receipt|invoice)"
-    r"\s*(?:#|no\.?|number|num)\s*:?\s*([a-z0-9-]{3,})", re.I)
+    r"\s*(?:#|no\.|no\b|number\b|num\b)\s*(?:is\s*)?:?\s*"
+    r"([a-z0-9-]*\d[a-z0-9-]*)", re.I)
+# A task whose title opens with an ask verb is an ask, even when its words
+# mention a registration or a receipt ("Bring your receipt to ...").
+_ASK_OPENING_RE = re.compile(
+    r"^(?:[a-z]+:\s*)?(bring|sign|pay|register|submit|complete|return|send|"
+    r"buy|order|rsvp|fill|book|reserve|renew|upload|schedule|enroll|confirm|"
+    r"reply|respond|wear|pack|drop|pick|read|review|attend|join|call|email|"
+    r"turn in|hand in|check|update|add|apply|get|make|bake|donate|"
+    r"volunteer|vote|choose|select|purchase|print|label)\b")
+# Generic nouns two titles must not disagree on: practice is not a game,
+# a rehearsal is not the concert. 'Reminder' and 'update' are framing.
+_KIND_NOUNS = frozenset("""
+practice class game meeting rehearsal session appointment
+lesson tryout tryouts clinic match tournament
+""".split())
 _AMOUNT_RE = re.compile(r'\$\s?(\d+(?:\.\d{2})?)')
 
 
@@ -253,6 +285,12 @@ def task_type(title, text='') -> str:
     return TASK_OTHER
 
 
+def kind_nouns(title) -> frozenset:
+    """Practice, game, rehearsal, class...: what sort of occurrence this is."""
+    return frozenset(_stem(w) for w in re.findall(r'[a-z]+', _joined(title))
+                     if w in _KIND_NOUNS or _stem(w) in _KIND_NOUNS)
+
+
 def reference_of(text) -> str:
     m = _REFERENCE_RE.search(str(text or ''))
     return m.group(1).lower() if m else ''
@@ -283,6 +321,8 @@ class Mention:
     kid: str = ''                 # kid or group label; '' = not stated
     condition: str = ''
     text: str = ''                # the evidence words (description, quote)
+    context: str = ''             # words around it (a newsletter subject);
+                                  # never evidence of a change or a status
     previous_date: str = ''       # "moved FROM" day when the source says it
     for_title: str = ''           # a task's event, when the source ties it
     legacy_id: str = ''           # 'event:<id>' / 'action:<id>' (stored row)
@@ -317,6 +357,7 @@ class Record:
     title: str
     identity: frozenset
     role_words: frozenset
+    kind_nouns: frozenset = frozenset()
     ask_type: str = ''
     kid: str = ''
     condition: str = ''
@@ -408,6 +449,10 @@ def identities_match(a: frozenset, b: frozenset) -> bool:
     return small <= big
 
 
+def _cancelled(ev: str) -> bool:
+    return bool(_CANCEL_RE.search(ev)) and not _NOT_CANCELLED_RE.search(ev)
+
+
 def _evidence(m: Mention) -> str:
     return plain(f'{m.title} {m.text}')
 
@@ -493,7 +538,7 @@ class ItemState:
         rec = Record(
             item_id=_item_id(self.user_id, m, ident), kind=m.kind,
             title=m.title.strip(), identity=ident,
-            role_words=ident & ROLE_WORDS,
+            role_words=ident & ROLE_WORDS, kind_nouns=kind_nouns(m.title),
             ask_type=task_type(m.title, m.text) if m.kind == 'task' else '',
             kid=m.kid.strip(), condition=m.condition.strip(),
             reference=m.reference, for_title=m.for_title,
@@ -513,7 +558,7 @@ class ItemState:
         else:
             self._set(rec, DEADLINE, m.date, m)
         status_ev = _evidence(m)
-        if m.kind == 'event' and _CANCEL_RE.search(status_ev):
+        if m.kind == 'event' and _cancelled(status_ev):
             rec.status, rec.status_message_id, rec.status_at = (
                 CANCELLED, m.message_id, m.sent_at)
         self._note(rec, m, 'created', '', rec.day())
@@ -548,6 +593,7 @@ class ItemState:
     def _candidates(self, m: Mention, ev: str, *, allow_change: bool):
         ident = identity_words(m.title, self._kid_words(m))
         roles = ident & ROLE_WORDS
+        knouns = kind_nouns(m.title)
         ttype = task_type(m.title, m.text) if m.kind == 'task' else ''
         amounts = amounts_of(f'{m.title} {m.text}')
         out = []
@@ -565,6 +611,8 @@ class ItemState:
                 continue
             if rec.role_words != roles:
                 continue
+            if rec.kind_nouns != knouns:
+                continue
             if m.kind == 'task' and rec.ask_type != ttype:
                 continue
             if not identities_match(rec.identity, ident):
@@ -576,7 +624,7 @@ class ItemState:
             if rec.amounts and amounts and not (rec.amounts & amounts):
                 continue
             out.append((len(rec.identity & ident), rec))
-        return out
+        return out, ident
 
     def _schedule_agrees(self, rec, m) -> bool:
         """Every schedule fact both state agrees."""
@@ -587,25 +635,47 @@ class ItemState:
             pairs = ((rec.fact(DEADLINE), m.date),)
         return all(not a or not b or a == b for a, b in pairs)
 
-    def _states_change(self, rec, m, ev) -> bool:
-        if rec.kind == 'event':
-            return bool(_DATE_CHANGE_RE.search(ev)
-                        or _TIME_CHANGE_RE.search(ev))
-        return bool(_DEADLINE_CHANGE_RE.search(ev))
+    def _change_covers(self, rec, m, ev) -> bool:
+        """Does the message state a change for EVERY fact that differs? A
+        new time alone never moves an item to another day."""
+        if rec.kind != 'event':
+            return bool(m.date and rec.day() and m.date != rec.day()
+                        and _DEADLINE_CHANGE_RE.search(ev))
+        day_diff = bool(m.date and rec.day() and m.date != rec.day())
+        time_diff = bool(m.time and rec.fact(START_TIME)
+                         and m.time != rec.fact(START_TIME))
+        if not day_diff and not time_diff:
+            return False
+        if day_diff and not (_DATE_CHANGE_RE.search(ev) and (
+                not m.previous_date or rec.day() == m.previous_date)):
+            return False
+        if time_diff and not day_diff and not _TIME_CHANGE_RE.search(ev):
+            return False
+        return True
 
     def _match(self, m: Mention, ev: str):
         if m.legacy_id and m.legacy_id in self._legacy:
             return self.records[self._legacy[m.legacy_id]]
-        cands = self._candidates(m, ev, allow_change=True)
-        agreeing = [(s, r) for s, r in cands if s == 10
-                    or self._schedule_agrees(r, m)]
+        cands, ident = self._candidates(m, ev, allow_change=True)
+
+        def agrees(score, rec):
+            if score == 10:
+                return True
+            if not self._schedule_agrees(rec, m):
+                return False
+            # An untimed mention absorbs a timed item (or the reverse) only
+            # when it names exactly the same thing: "Spring concert" never
+            # absorbs "Spring concert dress rehearsal, 3pm".
+            if rec.kind == 'event' and bool(rec.fact(START_TIME)) != bool(
+                    m.time) and rec.identity != ident:
+                return False
+            return True
+        agreeing = [(s, r) for s, r in cands if agrees(s, r)]
         if agreeing:
             return self._pick(agreeing)
         # A stated change may move an item off its old day or time.
         movers = [(s, r) for s, r in cands
-                  if r.status == OPEN and self._states_change(r, m, ev)]
-        if m.previous_date:
-            movers = [(s, r) for s, r in movers if r.day() == m.previous_date]
+                  if r.status == OPEN and self._change_covers(r, m, ev)]
         if movers:
             return self._pick(movers)
         return None
@@ -643,7 +713,10 @@ class ItemState:
                 continue
             if old == value:
                 continue
-            if not change_re.search(ev):
+            day_moved = role == START_TIME and any(
+                h['change'] == 'changed:event_day' and h['message_id']
+                == m.message_id for h in rec.history[before:])
+            if not change_re.search(ev) and not day_moved:
                 self._note(rec, m, f'refused:{role}', old, value,
                            'no stated change')
                 continue
@@ -658,7 +731,7 @@ class ItemState:
             self._set(rec, role, value, m)
             self._note(rec, m, f'changed:{role}', old, value)
         if rec.kind == 'event':
-            if _CANCEL_RE.search(ev):
+            if _cancelled(ev):
                 self._status(rec, m, CANCELLED)
             elif _POSTPONE_RE.search(ev) and not m.date:
                 if _newer(m.sent_at, (rec.facts.get(EVENT_DAY)
@@ -692,6 +765,12 @@ class ItemState:
     def _settle(self, m: Mention, ev: str):
         """A message that says an ask is settled closes only the matching
         open task, or returns None when the message settles nothing."""
+        # An event is never a settle message ("the game is confirmed",
+        # "no action needed, photos taken in class" are about the event),
+        # and a task that opens with an ask verb is an ask, whatever else
+        # its words say.
+        if m.kind == 'event' or _ASK_OPENING_RE.match(plain(m.title)):
+            return None
         if _UNSETTLED_RE.search(ev) or '?' in plain(m.title):
             return None
         if _NO_ACTION_RE.search(ev):
@@ -704,8 +783,6 @@ class ItemState:
             return None
         # A settle message about an event ("the game is confirmed") is a
         # repeat of the event, not a task closure; let it fall through.
-        if m.kind == 'event' and status == DONE:
-            return None
         ident = identity_words(m.title, self._kid_words(m))
         ttype = task_type(m.title, m.text)
         def type_fits(r):
@@ -726,6 +803,15 @@ class ItemState:
             open_tasks = [r for r in open_tasks
                           if not r.reference or r.reference == m.reference]
         named = kid_names(m.kid)
+        in_words = frozenset(
+            k for k in (plain(x) for x in self.kids)
+            if k and re.search(r'\b' + re.escape(k) + r'\b', ev))
+        if named and in_words and named != in_words:
+            self.unresolved.append({'title': m.title, 'message_id':
+                                    m.message_id,
+                                    'why': 'confirmation_kid_disagrees'})
+            return ''
+        named = named or in_words
         if named:
             hits = [r for r in open_tasks if kid_names(r.kid) == named]
         else:

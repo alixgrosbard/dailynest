@@ -332,7 +332,7 @@ def test_a_confirmation_for_one_kid_never_closes_the_siblings_task():
              sent_at='2026-10-01'),
         task('Register for winter swim', kid='Theo', message_id='m1',
              sent_at='2026-10-01'),
-        task('Winter swim', kid='Theo', text='Theo is registered. Confirmed.',
+        task('Winter swim', kid='Theo', text="Theo's spot is confirmed. You're registered.",
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     status = {r.kid: r.status for r in s.records.values()}
@@ -358,7 +358,7 @@ def test_a_confirmation_for_another_booking_closes_nothing():
         task('Book a parent-teacher conference', text='Booking #C333',
              message_id='m1', sent_at='2026-10-01'),
         task('Parent-teacher conference',
-             text='Confirmed. Booking #D444 is booked.', message_id='m2',
+             text='Your booking is confirmed. Booking #D444.', message_id='m2',
              sent_at='2026-10-05'),
     ], kids=KIDS)
     assert only(s, 'task').status == OPEN
