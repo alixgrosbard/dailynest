@@ -1001,7 +1001,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
             if id(e) not in used:
                 left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
                                  'quote': e['what'][:240], 'source': mid})
-    _withdrawn(rows, seen_messages, counts, kid_names)
+    _withdrawn(rows, seen_messages, counts, kid_names, sources)
     if left_out:
         counts['reader_left_out'] = len(left_out)
     return left_out
@@ -1048,7 +1048,7 @@ _SCOPE_WORD_RE = re.compile(
     r"class|room\s+\d+|20\d\d|last\s+year|this\s+year|zoo|museum|farm|aquarium|[A-Z][a-z]+'s)\b")
 
 
-def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_names) -> None:
+def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_names, sources=None) -> None:
     """A later email that seems to withdraw a request ("sent in error; no
     payment is needed") never closes the task in this shadow: closing
     reuses the reviewed narrow-close rules of item state (PR 687) once that
@@ -1077,17 +1077,23 @@ def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_name
             # written AFTER the request in it ("Please pay ... Update: sent
             # in error"), placed by the reader's verified status quote.
             after = None
+            msg_text = ''
             if mid == mine:
-                offsets = _x[1] if len(_x) > 1 else {}
+                sids, offsets = (_x[0], _x[1]) if len(_x) > 1 else ([], {})
                 if a.get('source') not in offsets:
                     continue
-                after = offsets[a['source']] + int(a.get('start') or 0)
+                after = offsets[a['source']] + int(a.get('end') or a.get('start') or 0)
+                msg_text = '\n\n'.join(((sources or {}).get(x) or {}).get('text') or '' for x in sids)
             for e in entries:
                 if e.get('_quoted'):
                     continue
                 if after is not None:
+                    # Look for the status words AFTER the request, so the
+                    # same words earlier in the email never hide it.
+                    sq = str(e.get('_status_quote') or '')
+                    hit = fc._find_quote(msg_text[after:], sq) if (msg_text and sq) else None
                     loc = (e.get('_locs') or {}).get('status')
-                    if not loc or loc[0] <= after:
+                    if not hit and (not loc or loc[0] <= after):
                         continue
                 elif not e.get('_sent') or e['_sent'] <= sent:
                     continue

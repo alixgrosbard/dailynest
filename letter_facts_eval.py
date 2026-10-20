@@ -559,6 +559,8 @@ def check_expectations(case: dict, built: dict) -> List[str]:
     if built.get('error'):
         return [f'build failed: {built["error"]}']
     fails += _check_rows(case.get('expect') or [], built['rows'], '')
+    if case.get('path') == 'fact_copy':
+        fails += _unsourced_conditions(case, built['rows'])
     fails += _check_rows(case.get('expect_stored') or [], built.get('stored') or [],
                          'stored: ')
     return fails
@@ -571,6 +573,30 @@ def _printed_condition(text: str) -> bool:
     """The row prints a condition of its own (check lines aside)."""
     plain = re.sub(r"\bcheck:[^;]*", ' ', str(text or ''), flags=re.I)
     return bool(_CONDITION_WORDS_RE.search(plain))
+
+
+_CONDITION_CLAUSE_RE = re.compile(
+    r"\b(?:only if|if|unless|only for|except|as long as|provided)\b[^;.!?·]*", re.I)
+
+
+def _flat(text: str) -> str:
+    return re.sub(r'\s+', ' ', re.sub(r"[^\w$']+", ' ', str(text or '').casefold())).strip()
+
+
+def _unsourced_conditions(case: dict, rows: List[dict]) -> List[str]:
+    """Review round 18: every condition a fact-copy row prints must be in
+    the case's own emails, whatever its expectation checks. Check lines
+    are the shadow's own words and are not conditions."""
+    source = _flat(' '.join(f"{e.get('subject') or ''} {e.get('body') or ''} "
+                            f"{e.get('attachment_text') or ''}" for e in case.get('emails') or []))
+    fails = []
+    for r in rows:
+        plain = re.sub(r"\bcheck:[^;]*", ' ', str(r.get('text') or ''), flags=re.I)
+        for m in _CONDITION_CLAUSE_RE.finditer(plain):
+            words = _flat(m.group(0))
+            if words and words not in source:
+                fails.append(f'printed condition "{m.group(0).strip()}" is not in any source email ({_describe(r)})')
+    return fails
 
 
 def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List[str]:

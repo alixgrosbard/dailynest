@@ -978,3 +978,17 @@ def test_a_newer_change_blanks_only_the_kinds_it_touches_and_never_skips():
         why = fc.value_conflict(field, '2026-10-23' if field == 'date' else '3:00 PM', 'Book fair', src,
                                 {'source': 'o', 'start': 0, 'end': 20})[0]
         assert (why == 'newer_change') is hit, newer
+
+
+@pytest.mark.parametrize('word', [
+    'push', 'pushed', 'pushes', 'pushing', 'bump', 'bumped', 'bumps', 'bumping',
+    'relocate', 'relocated', 'relocates', 'relocating', 'relocation',
+    'reschedule', 'rescheduled', 'reschedules', 'rescheduling',
+    'postpone', 'postponed', 'postpones', 'postponing', 'postponement',
+    'delay', 'delayed', 'delays', 'delaying', 'move', 'moved', 'moves', 'moving',
+    'shift', 'shifted', 'shifts', 'shifting', 'change', 'changed', 'changes', 'changing',
+    'cancel', 'canceled', 'cancelled', 'cancels', 'canceling', 'cancelling', 'cancellation',
+    'instead', 'no longer', 'new date', 'new time', 'new location', 'new place', 'new venue'])
+def test_every_inflection_of_a_change_word_counts(word):
+    """Review round 18: change words are stems, so no inflection slips by."""
+    assert fc._NEWER_CHANGE_RE.search(f'The book fair {word} this week.')

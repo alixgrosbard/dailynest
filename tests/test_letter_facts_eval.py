@@ -303,3 +303,24 @@ def test_a_wrong_printed_condition_always_fails():
     assert not lfe._check_rows(exp, [bare_note], '')
     right = dict(base, text='Pack a lunch only if attending')
     assert not lfe._check_rows(exp, [right], '')
+
+
+def test_any_printed_condition_not_in_the_source_fails():
+    """Review round 18: a printed condition must be in the source emails,
+    whatever the expectation checks (even beside the right one, or on a
+    row whose expectation names no condition)."""
+    import letter_facts_eval as lfe
+    base = {'kind': 'action', 'title': 'Pack a lunch', 'date': '', 'end_date': '', 'time': '',
+            'location': '', 'kids': [], 'calendar': False, 'description': '', 'section': 'To do',
+            'nested': False}
+    case = {'path': 'fact_copy', 'emails': [{'subject': 'Trip', 'body': 'Please pack a lunch only if attending.'}],
+            'expect': [{'find': {'kind': 'action'}, 'text_has': 'only if attending'}]}
+    both = dict(base, text='Pack a lunch only if attending; only if staying home')
+    assert lfe.check_expectations(case, {'rows': [both]})
+    other = dict(case, expect=[{'find': {'kind': 'action'}}])
+    wrong = dict(base, text='Pack a lunch unless staying home')
+    assert lfe.check_expectations(other, {'rows': [wrong]})
+    # Controls: the source's own condition passes; check lines are not conditions.
+    right = dict(base, text='Pack a lunch only if attending; check: may be only for some families')
+    assert not lfe.check_expectations(case, {'rows': [right]})
+    assert not lfe.check_expectations(other, {'rows': [dict(base, text='Pack a lunch')]})

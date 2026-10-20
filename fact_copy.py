@@ -906,27 +906,58 @@ _POLITE_ASK_RE = re.compile(
     r'\b(?:could|would|can|will)\s+you\s+(?:please|kindly)\s+(?=(?:' + _ASK_VERBS + r')\b)(?!pay\s+attention)', re.I)
 
 
+# Any if/unless clause makes an ask conditional (review round 18: flip the
+# default). A conditional ask becomes a neutral note that keeps its
+# deadline and the condition's own words, so nothing is lost.
+_ASK_IF_RE = re.compile(
+    r"\b(?:only if|if|unless|in case|as long as|provided(?: that)?|in the event)\b", re.I)
+# The closed list of conditions that only say who still owes an existing
+# obligation: the ask stays a dated task carrying the condition.
+_QUALIFYING_IF_RE = re.compile(
+    r"\bif\s+(?:your\s+|the\s+)?(?:payment|balance|fee|form)\s+(?:still\s+)?(?:remains|is\s+still)\s+"
+    r"(?:outstanding|unpaid|due|missing)\b|"
+    r"\bif\s+you\s+(?:haven't|have\s+not)\s+(?:already|yet)(?:\s+(?:paid|returned|submitted|signed|done\s+so))?\b|"
+    r"\bif\s+(?:it\s+is\s+|it's\s+|they\s+are\s+)?not\s+(?:yet|already)\s+(?:paid|returned|submitted|signed)\b", re.I)
+
+
+def _ask_core(span_text: str) -> Tuple[bool, bool]:
+    """``(asks, conditional)``: whether the span is worded as a request to
+    the family, and whether an if/unless clause outside the closed
+    qualifying list makes it conditional. The condition is never stripped
+    before deciding: only a qualifying one is set aside."""
+    text = _norm_ws(span_text)
+    polite = _POLITE_ASK_RE.search(text)
+    if polite:
+        rest = _POLITE_ASK_RE.sub(' ', text).replace('?', ' ')
+    elif not _ASK_FORM_RE.search(text) or re.search(r'\bpay\s+attention\b', text, re.I):
+        return False, False
+    else:
+        rest = text
+    rest = _QUALIFYING_IF_RE.sub(' ', rest)
+    conditional = bool(_ASK_IF_RE.search(rest))
+    if conditional:
+        rest = _CONDITION_CLAUSE_RE.sub(' ', rest)
+    asks = not (_NOT_ASKED_RE.search(rest) or _OPTIONAL_RE.search(rest)
+                or (polite and _CONDITIONAL_RE.search(rest)))
+    return asks, conditional
+
+
 def is_ask(span_text: str) -> bool:
     """A span asks the family to do something only when the obligation is
-    stated plainly: no negation, nothing optional, no modal, no question.
-    A condition ("only if your payment remains outstanding") does not undo
-    an ask; ``ask_condition`` keeps its words. Default: not an ask."""
-    text = _norm_ws(span_text)
-    if _POLITE_ASK_RE.search(text):
-        # "Could you please return the form by Friday?": a polite request,
-        # not a maybe. Anything optional beside it still undoes it.
-        rest = _POLITE_ASK_RE.sub(' ', text).replace('?', ' ')
-        # An "if" that leaves it to the family ("if you are able", "if you
-        # have one") makes it optional: a neutral note. An "if" that only
-        # says who still owes it ("if payment remains outstanding") keeps a
-        # real obligation; ``ask_condition`` carries its words (round 17).
-        if _OPTIONAL_IF_RE.search(rest):
-            return False
-        rest = _CONDITION_CLAUSE_RE.sub(' ', rest)
-        return not (_NOT_ASKED_RE.search(rest) or _OPTIONAL_RE.search(rest) or _CONDITIONAL_RE.search(rest))
-    if not _ASK_FORM_RE.search(text) or re.search(r'\bpay\s+attention\b', text, re.I):
-        return False
-    return not (_NOT_ASKED_RE.search(text) or _OPTIONAL_RE.search(text))
+    stated plainly: no negation, nothing optional, no modal, no question,
+    and no if/unless clause other than the closed qualifying list ("if you
+    haven't already", "if payment remains outstanding"), whose words
+    ``ask_condition`` keeps. A polite question ("Could you please return
+    the form by Friday?") is a request. Default: not an ask."""
+    asks, conditional = _ask_core(span_text)
+    return asks and not conditional
+
+
+def conditional_ask(span_text: str) -> bool:
+    """A request carrying a non-qualifying if/unless clause: a neutral note
+    that keeps its deadline and the condition's words."""
+    asks, conditional = _ask_core(span_text)
+    return asks and conditional
 
 
 def ask_condition(span_text: str) -> str:
@@ -1627,12 +1658,15 @@ def _values_in(field: str, text: str, sent):
 
 # A newer sentence that says this item changed. A condition ("if it
 # rains ...") is never a change.
+# Stems, so every inflection counts: pushing, bumped, relocating ...
+# (review round 18: a word list always misses one; fail safe).
 _NEWER_CHANGE_RE = re.compile(
-    r"\b(?:mov(?:e|ed|es|ing)|now|reschedul\w*|postpon\w*|pushed|delay\w*|no longer|chang\w*|"
-    r"new (?:date|day|time|location|place|room)|tbd|tba|to be (?:determined|announced)|shift\w*|"
-    r"originally|was set for|instead|cancel+ed|cancel+ation|called off|not happening|will not (?:be held|take place))\b", re.I)
+    r"\b(?:mov(?:e|ed|es|ing)|push\w*|bump\w*|relocat\w*|resched\w*|postpon\w*|delay\w*|shift\w*|"
+    r"chang\w*|cancel\w*|instead|no longer|now|update[ds]?|correct\w*|"
+    r"new (?:date|day|time|location|place|venue|room|address|start)|tbd|tba|to be (?:determined|announced)|"
+    r"originally|was set for|called off|not happening|will not (?:be held|take place)|online|virtual\w*)\b", re.I)
 _NEWER_CANCEL_RE = re.compile(
-    r"\b(?:cancel+ed|cancel+ation|called off|not happening|will not (?:be held|take place))\b", re.I)
+    r"\b(?:cancel\w*|called off|not happening|will not (?:be held|take place))\b", re.I)
 _CHANGE_CONDITION_RE = re.compile(
     r"\b(?:if|unless|in case|in the event|weather permitting|should it)\b", re.I)
 _BARE_CLOCK_RE = re.compile(r"\b(?:to|at|until|till|from)\s+\d{1,2}(?::\d{2})?\b(?!\s*(?:st|nd|rd|th|/|,?\s*20\d\d))", re.I)
@@ -1641,41 +1675,86 @@ _PLACE_HINT_RE = re.compile(
     r"school|campus|church|studio|court|pool)\b|\b(?:moved|relocated)\s+to\s+the\b", re.I)
 
 
-# Wording that moves the EVENT itself: with no value stated it touches the
-# day and the clock. A bare "has changed" or "now" is not enough: it may be
-# about the sign-up, the price or the room (review round 17).
-_EVENT_MOVE_RE = re.compile(
-    r"\b(?:mov(?:e|ed|es|ing)|reschedul\w*|postpon\w*|pushed|delay\w*|shift\w*|"
-    r"new (?:date|day|time)|tbd|tba|to be (?:determined|announced)|"
-    r"cancel+ed|cancel+ation|called off|not happening|will not (?:be held|take place))\b", re.I)
+# A kind named in words, with no value ("the date has changed", "a new
+# location", "moved online").
+_KIND_NOUN = {
+    'date': re.compile(r"\b(?:date|day|dates|days)\b", re.I),
+    'time': re.compile(r"\b(?:time|times|start|clock|hour|hours)\b", re.I),
+    'location': re.compile(r"\b(?:location|place|venue|room|address|site|online|virtual\w*|relocat\w*)\b", re.I),
+    'amount': re.compile(r"\b(?:price|prices|cost|costs|fee|fees|amount|tickets?)\b", re.I),
+}
 
 
 def _change_kinds(sentence: str, sent) -> set:
-    """Which kinds of fact a change sentence is about: the kinds of value
-    it states (day, clock, amount, place). None stated: event-move wording
-    ("has been postponed", "new date TBD") means the day and the clock, a
-    cancellation means every kind, anything else touches nothing."""
+    """Which kinds of fact a change sentence touches (review round 18,
+    fail safe): the kinds whose value it states (day, clock, amount,
+    place) or whose name it uses ("the date has changed", "a new
+    location"). A cancellation touches every kind. A change naming no
+    kind at all ("has changed", "an update to the book fair") touches the
+    day, the clock and the place."""
+    if _NEWER_CANCEL_RE.search(sentence):
+        return {'date', 'time', 'amount', 'location'}
     kinds = set()
     if (sent and _absolute_dates(sentence, sent)) or _KIND_RE['date'].search(sentence) or re.search(
-            r'\b(?:' + _WEEKDAY_ALT + r')\b|\btbd\b|\btba\b|\bnew date\b|postpon', sentence, re.I):
+            r'\b(?:' + _WEEKDAY_ALT + r')\b|\b\d{1,2}(?:st|nd|rd|th)\b', sentence, re.I):
         kinds.add('date')
-    if _KIND_RE['time'].search(sentence) or _BARE_CLOCK_RE.search(sentence):
+    if _KIND_RE['time'].search(sentence) or _BARE_CLOCK_RE.search(sentence) or re.search(
+            r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\bnoon\b', sentence, re.I):
         kinds.add('time')
     if _AMOUNT_RE.search(sentence):
         kinds.add('amount')
     if _PLACE_HINT_RE.search(sentence):
         kinds.add('location')
-    if kinds:
-        return kinds
-    if _NEWER_CANCEL_RE.search(sentence):
-        return {'date', 'time', 'amount', 'location'}
-    return {'date', 'time'} if _EVENT_MOVE_RE.search(sentence) else set()
+    for k, rx in _KIND_NOUN.items():
+        if rx.search(sentence):
+            kinds.add(k)
+    return kinds or {'date', 'time', 'location'}
 
 
 _PRONOUN_LEAD_RE = re.compile(r"\W*(?:it|this|that|they|the event)\b", re.I)
 
 
-def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict):
+_REPLY_HEADER_RE = re.compile(r"^\W*On\b.{0,120}\bwrote:\s*$|^\W*(?:From|Sent|Date|To|Subject):", re.I | re.S)
+
+
+def _newer_binding(part: dict, label: str, others) -> Tuple[bool, list]:
+    """How a newer email binds its sentences to this item (review round
+    18). ``whole``: its subject names the item, or it names this item and
+    no other tracked item, so every change sentence in it is this item's.
+    Otherwise ``named``: per unit, the tracked items its sentence names, or
+    for a pronoun sentence ("It has been moved ...") the items named last
+    in the same paragraph; two there is ambiguous and binds both."""
+    text = part.get('text') or ''
+    subject = str(part.get('subject') or '')
+    tracked = [label] + [o for o in (others or []) if o and o != label]
+    if _name_in(subject, label):
+        return True, []
+    units = text_units(text)
+    own = [(lo, hi) for lo, hi in units if not in_quoted_part(part, lo)]
+    in_mail = {t for t in tracked if _name_in(subject, t)
+               or any(_name_in(text[lo:hi], t) for lo, hi in own)}
+    whole = label in in_mail and len(in_mail) == 1
+    named, last, prev_hi = [], set(), 0
+    for lo, hi in units:
+        if re.search(r'\n\s*\n', text[prev_hi:lo]):
+            last = set()
+        prev_hi = hi
+        sentence = text[lo:hi]
+        if in_quoted_part(part, lo) or _REPLY_HEADER_RE.search(sentence):
+            named.append(set())
+            continue
+        here = {t for t in tracked if _name_in(sentence, t)}
+        if here:
+            last = here
+            named.append(here)
+        elif _PRONOUN_LEAD_RE.match(sentence) or re.search(r'\b(?:it|this|they)\b', sentence, re.I):
+            named.append(set(last))
+        else:
+            named.append(set())
+    return whole, named
+
+
+def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict, others=None):
     """``(why, newer_day, condition)``: why this fact cannot print, or ''.
 
     - A fact never comes from a quoted or forwarded part.
@@ -1704,20 +1783,19 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
             continue
         same_message = sid.split('#')[0] == span['source'].split('#')[0]
         text = part['text']
-        prev_names = False
-        for lo, hi in text_units(text):
+        whole, named = (False, []) if same_message else _newer_binding(part, label, others)
+        for n, (lo, hi) in enumerate(text_units(text)):
             sentence = text[lo:hi]
-            names = _name_in(sentence, label)
-            # "It moved to ..." right after a sentence naming THIS item is
-            # about this item; after any other sentence it is not.
-            bound = names or (prev_names and _PRONOUN_LEAD_RE.match(sentence))
-            prev_names = bool(names)
+            if same_message:
+                bound = _name_in(sentence, label)
+            else:
+                bound = whole or (n < len(named) and label in named[n])
             if sid == span['source'] and lo <= span['start'] < hi:
                 continue
             there = sent_at(part, lo)
             if not same_message and (not (here and there and there > here) or in_quoted_part(part, lo)):
                 continue
-            if not bound:
+            if not bound or _REPLY_HEADER_RE.search(sentence):
                 continue
             if field in ('date', 'time', 'amount') and mine:
                 if field == 'amount':
@@ -1931,7 +2009,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         # The newer-email check runs for EVERY fact, whatever the quote
         # check says: a date-only quote is still the old day when a newer
         # email names the item with another one.
-        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'])
+        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'], others)
         if conflict == 'newer_cancel':
             row['_newer_cancel'] = True
             conflict = 'newer_change'
@@ -2058,7 +2136,15 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             clause = full[k_lo:k_hi]
             if _POLITE_ASK_RE.search(clause):
                 clause = _POLITE_ASK_RE.sub(' ', clause).replace('?', ' ')
-            if is_ask(text) and not (_NOT_ASKED_RE.search(clause) or _OPTIONAL_RE.search(clause)):
+            clause = _QUALIFYING_IF_RE.sub(' ', clause)
+            s_lo, s_hi = sentence_bounds(full, r['span']['start'])
+            sentence_words = _norm_ws(full[s_lo:s_hi])
+            if _ask_core(text)[0] and (conditional_ask(text) or conditional_ask(sentence_words)):
+                # A conditional request: a neutral note keeping its
+                # deadline and the whole sentence, condition included.
+                row['_conditional_ask'] = sentence_words
+                _blank('ask', role, 'conditional_ask')
+            elif is_ask(text) and not (_NOT_ASKED_RE.search(clause) or _OPTIONAL_RE.search(clause)):
                 ask_span = r
                 _record('ask', _norm_ws(text), r)
                 # A condition in the ask's sentence is kept in its own
@@ -2139,8 +2225,9 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # An obligation nobody can show was asked: a neutral note, in
             # the source's own words, never an imperative.
             note = conditions[0] if conditions else ''
-            quote = note or anchor_text
+            quote = row.get('_conditional_ask') or note or anchor_text
             dropped = [f for f in row['_facts'] if f['field'] in ('date', 'time')
+                       and not row.get('_conditional_ask')
                        and (not _plain_clause(sources, f)
                             or (anchor is not None and f['source'] == anchor['span']['source']
                                 and c_lo <= f['start'] < c_hi))]
@@ -2155,7 +2242,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 'time': clock if 'time' in kept else '',
                 'location': place, 'child': kid,
                 'description': _norm_ws(quote)[:240] or label,
-                '_fact_copy_kind': 'note', '_fact_copy_state': 'unproven_obligation',
+                '_fact_copy_kind': 'note',
+                '_fact_copy_state': 'conditional_ask' if row.get('_conditional_ask') else 'unproven_obligation',
             })
             _counter(counts, 'neutral_note')
             return row

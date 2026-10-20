@@ -26162,7 +26162,7 @@
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Review round 17 of PR 689 (Astra): 'It moved' after the picnic sentence is the picnic's, never the book fair's.",
+   "note": "Review round 17 of PR 689 (Astra): 'It moved' after the picnic sentence is the picnic's, never the book fair's. (Round 18: the newer email's subject no longer names the book fair, since a subject that names the item binds every change in the body.)",
    "emails": [
     {
      "id": "r17-bf",
@@ -26175,7 +26175,7 @@
      "id": "r17-n",
      "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
      "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
-     "subject": "Book fair",
+     "subject": "PTO news",
      "body": "Hi families,\n\nThe picnic is Saturday, October 24. It moved to October 25.\n\nThe PTO"
     }
    ],
@@ -26274,11 +26274,11 @@
    ]
   },
   {
-   "id": "fact_copy_r17_a_change_with_no_day_and_no_move_keeps_the_day",
+   "id": "fact_copy_r17_a_change_naming_no_kind_blanks_day_time_place",
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Review round 17 of PR 689 (Astra): a change that is not about the day (no day, date or move wording) leaves the day.",
+   "note": "Review round 18 of PR 689: round 18 (fail safe, replaces round 17's keep-the-day): a change naming no kind blanks the day, clock and place.",
    "emails": [
     {
      "id": "r17-bf",
@@ -26321,12 +26321,13 @@
    },
    "expect": [
     {
+     "label": "round 18 (fail safe, replaces round 17's keep-the-day): a change naming no kind blanks the day, clock and place.",
      "find": {
       "kind": "event",
       "title_has": "Book fair"
      },
-     "date": "2026-10-23",
-     "label": "a change that is not about the day (no day, date or move wording) leaves the day."
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)"
     }
    ]
   },
@@ -26469,7 +26470,7 @@
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Review round 17 of PR 689 (Astra): 'It moved' after the picnic sentence is the picnic's, never the book fair's.",
+   "note": "Review round 17 of PR 689 (Astra): 'It moved' after the picnic sentence is the picnic's, never the book fair's. (Round 18: the newer email's subject no longer names the book fair, since a subject that names the item binds every change in the body.)",
    "emails": [
     {
      "id": "r17-bf",
@@ -26482,7 +26483,7 @@
      "id": "r17-n",
      "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
      "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
-     "subject": "Book fair",
+     "subject": "PTO news",
      "body": "Hi families,\n\nThe picnic is Saturday, October 24. It moved to October 25.\n\nThe PTO"
     }
    ],
@@ -26615,11 +26616,11 @@
    }
   },
   {
-   "id": "fact_copy_r17_a_change_with_no_day_and_no_move_keeps_the_day_reader_on",
+   "id": "fact_copy_r17_a_change_naming_no_kind_blanks_day_time_place_reader_on",
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Review round 17 of PR 689 (Astra): a change that is not about the day (no day, date or move wording) leaves the day.",
+   "note": "Review round 18 of PR 689: round 18 (fail safe, replaces round 17's keep-the-day): a change naming no kind blanks the day, clock and place.",
    "emails": [
     {
      "id": "r17-bf",
@@ -26662,12 +26663,13 @@
    },
    "expect": [
     {
+     "label": "round 18 (fail safe, replaces round 17's keep-the-day): a change naming no kind blanks the day, clock and place.",
      "find": {
       "kind": "event",
       "title_has": "Book fair"
      },
-     "date": "2026-10-23",
-     "label": "a change that is not about the day (no day, date or move wording) leaves the day."
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)"
     }
    ],
    "fact_reader": {
@@ -26951,6 +26953,3460 @@
       "asked": false,
       "quotes": {
        "what": "the field trip fee request was sent in error",
+       "status": "no payment is needed"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_pushing",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'pushing' is change wording.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair is pushing back a week.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'pushing' is change wording."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "'pushing' is change wording."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_bumped",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'bumped' is change wording.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair got bumped to the 30th.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'bumped' is change wording."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_relocated",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'relocated' is change wording; with no kind named it blanks day, time and place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair has been relocated.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'relocated' is change wording; with no kind named it blanks day, time and place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'relocated' is change wording; with no kind named it blanks day, time and place."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_subject_names_item_new_date_alone",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: the subject names the item, so 'New date' in the body is the book fair's.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Reminder: book fair",
+     "body": "Hi families,\n\nNew date: Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "the subject names the item, so 'New date' in the body is the book fair's."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_single_item_email_new_date",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: an email naming only the book fair binds every change sentence to it.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nReminder: book fair.\n\nNew date: Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "an email naming only the book fair binds every change sentence to it."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_pronoun_two_sentences_later",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a pronoun binds to the item named last in its paragraph, even two sentences back; the picnic keeps its day.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe picnic is still Saturday, October 24.\n\nThe book fair is our big fall event. Volunteers are welcome. It has been moved to Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "a pronoun binds to the item named last in its paragraph, even two sentences back; the picnic keeps its day."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "date": "2026-10-24",
+     "label": "a pronoun binds to the item named last in its paragraph, even two sentences back; the picnic keeps its day."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_pronoun_ambiguous_blanks_both",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a pronoun after a sentence naming two items is ambiguous: both are blanked.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe picnic and the book fair are both popular. It has been moved to Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "a pronoun after a sentence naming two items is ambiguous: both are blanked."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "undated": true,
+     "label": "a pronoun after a sentence naming two items is ambiguous: both are blanked."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_pronoun_other_item_control",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: 'It moved' after the picnic is the picnic's; the book fair keeps its day.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 as planned.\n\nThe picnic is Saturday, October 24. It moved to October 25.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "text_lacks": "check:",
+     "label": "control: 'It moved' after the picnic is the picnic's; the book fair keeps its day."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "undated": true,
+     "label": "control: 'It moved' after the picnic is the picnic's; the book fair keeps its day."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_subject_time_change",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: subject names the item; 'Time change: 4pm' blanks the clock only.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair update",
+     "body": "Hi families,\n\nTime change: 4pm.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "subject names the item; 'Time change: 4pm' blanks the clock only."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "subject names the item; 'Time change: 4pm' blanks the clock only."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "subject names the item; 'Time change: 4pm' blanks the clock only."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_date_has_changed",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'date has changed' blanks the day.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair date has changed.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'date has changed' blanks the day."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_has": "3:00",
+     "label": "'date has changed' blanks the day."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_time_has_changed",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'time has changed' blanks the clock.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair time has changed.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "'time has changed' blanks the clock."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "'time has changed' blanks the clock."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_new_location",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'a new location' blanks the place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair has a new location.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'a new location' blanks the place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "'a new location' blanks the place."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_venue_changed",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'venue has changed' blanks the place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair venue has changed.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'venue has changed' blanks the place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "'venue has changed' blanks the place."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_moved_online",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'moved online' blanks the place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair has moved online.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'moved online' blanks the place."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_update_names_no_kind",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a change naming no kind blanks day, time and place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair update",
+     "body": "Hi families,\n\nThere has been an update to the book fair.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "a change naming no kind blanks day, time and place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "a change naming no kind blanks day, time and place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "a change naming no kind blanks day, time and place."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_price_correction_keeps_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: a price correction names the amount only; the day and clock stay.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nCorrection: book fair tickets are $10, not $8.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "control: a price correction names the amount only; the day and clock stay."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_has": "3:00",
+     "label": "control: a price correction names the amount only; the day and clock stay."
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r18_pushing_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'pushing' is change wording.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair is pushing back a week.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'pushing' is change wording."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "'pushing' is change wording."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_bumped_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'bumped' is change wording.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair got bumped to the 30th.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'bumped' is change wording."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_relocated_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'relocated' is change wording; with no kind named it blanks day, time and place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair has been relocated.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'relocated' is change wording; with no kind named it blanks day, time and place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'relocated' is change wording; with no kind named it blanks day, time and place."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_subject_names_item_new_date_alone_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: the subject names the item, so 'New date' in the body is the book fair's.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Reminder: book fair",
+     "body": "Hi families,\n\nNew date: Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "the subject names the item, so 'New date' in the body is the book fair's."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_single_item_email_new_date_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: an email naming only the book fair binds every change sentence to it.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nReminder: book fair.\n\nNew date: Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "an email naming only the book fair binds every change sentence to it."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_pronoun_two_sentences_later_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a pronoun binds to the item named last in its paragraph, even two sentences back; the picnic keeps its day.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe picnic is still Saturday, October 24.\n\nThe book fair is our big fall event. Volunteers are welcome. It has been moved to Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "a pronoun binds to the item named last in its paragraph, even two sentences back; the picnic keeps its day."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "date": "2026-10-24",
+     "label": "a pronoun binds to the item named last in its paragraph, even two sentences back; the picnic keeps its day."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_pronoun_ambiguous_blanks_both_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a pronoun after a sentence naming two items is ambiguous: both are blanked.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe picnic and the book fair are both popular. It has been moved to Oct 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "a pronoun after a sentence naming two items is ambiguous: both are blanked."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "undated": true,
+     "label": "a pronoun after a sentence naming two items is ambiguous: both are blanked."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_pronoun_other_item_control_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: 'It moved' after the picnic is the picnic's; the book fair keeps its day.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 as planned.\n\nThe picnic is Saturday, October 24. It moved to October 25.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "text_lacks": "check:",
+     "label": "control: 'It moved' after the picnic is the picnic's; the book fair keeps its day."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "undated": true,
+     "label": "control: 'It moved' after the picnic is the picnic's; the book fair keeps its day."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_subject_time_change_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: subject names the item; 'Time change: 4pm' blanks the clock only.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair update",
+     "body": "Hi families,\n\nTime change: 4pm.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "subject names the item; 'Time change: 4pm' blanks the clock only."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "subject names the item; 'Time change: 4pm' blanks the clock only."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "subject names the item; 'Time change: 4pm' blanks the clock only."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_date_has_changed_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'date has changed' blanks the day.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair date has changed.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "'date has changed' blanks the day."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_has": "3:00",
+     "label": "'date has changed' blanks the day."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_time_has_changed_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'time has changed' blanks the clock.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair time has changed.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "'time has changed' blanks the clock."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "'time has changed' blanks the clock."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_new_location_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'a new location' blanks the place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair has a new location.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'a new location' blanks the place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "'a new location' blanks the place."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_venue_changed_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'venue has changed' blanks the place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair venue has changed.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'venue has changed' blanks the place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "'venue has changed' blanks the place."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_moved_online_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'moved online' blanks the place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nThe book fair has moved online.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "'moved online' blanks the place."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_update_names_no_kind_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a change naming no kind blanks day, time and place.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Book fair update",
+     "body": "Hi families,\n\nThere has been an update to the book fair.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true,
+     "text_has": "check: may have changed (see Oct 15 email)",
+     "label": "a change naming no kind blanks day, time and place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_lacks": "3:00",
+     "label": "a change naming no kind blanks day, time and place."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "location_lacks": "gym",
+     "label": "a change naming no kind blanks day, time and place."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_price_correction_keeps_day_reader_on",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: a price correction names the amount only; the day and clock stay.",
+   "emails": [
+    {
+     "id": "r18-old",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO dates",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23 at 3:00 PM in the gym.\n\nThe picnic is Saturday, October 24 at noon on the back field.\n\nThe PTO"
+    },
+    {
+     "id": "r18-new",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "PTO news",
+     "body": "Hi families,\n\nCorrection: book fair tickets are $10, not $8.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "r18-old",
+        "quote": "The book fair is Friday, October 23 at 3:00 PM",
+        "value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "r18-old",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "label": "control: a price correction names the amount only; the day and clock stay."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "time_has": "3:00",
+     "label": "control: a price correction names the amount only; the day and clock stay."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-23",
+      "start_time": "3:00 PM",
+      "location": "the gym",
+      "quotes": {
+       "what": "The book fair is Friday, October 23 at 3:00 PM in the gym",
+       "date": "Friday, October 23",
+       "start_time": "3:00 PM",
+       "location": "the gym"
+      }
+     },
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 at noon on the back field",
+      "kind": "event",
+      "status": "open",
+      "date": "2026-10-24",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 at noon on the back field",
+       "date": "Saturday, October 24"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_if_you_are_able_plain",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: a conditional ask is a neutral note that keeps its deadline and its condition.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23 if you are able.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23 if you are able"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "absent": true,
+     "label": "a conditional ask is a neutral note that keeps its deadline and its condition."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "date": "2026-10-23",
+     "text_has": "if you are able",
+     "label": "a conditional ask is a neutral note that keeps its deadline and its condition."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23 if you are able",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "if you are able"
+      ],
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23 if you are able",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_if_at_all_possible",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'if at all possible' makes a note, with the deadline kept.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nCould you please pay the field trip fee by Friday, October 23 if at all possible?\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Could you please pay the field trip fee by Friday, October 23 if at all possible"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "absent": true,
+     "label": "'if at all possible' makes a note, with the deadline kept."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "date": "2026-10-23",
+     "text_has": "if at all possible",
+     "label": "'if at all possible' makes a note, with the deadline kept."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Could you please pay the field trip fee by Friday, October 23 if at all possible",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "if at all possible"
+      ],
+      "quotes": {
+       "what": "Could you please pay the field trip fee by Friday, October 23 if at all possible",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_if_interested",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'if you are interested in going' makes a note, with the deadline kept.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23 if you are interested in going.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23 if you are interested in going"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "absent": true,
+     "label": "'if you are interested in going' makes a note, with the deadline kept."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "date": "2026-10-23",
+     "text_has": "if you are interested in going",
+     "label": "'if you are interested in going' makes a note, with the deadline kept."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23 if you are interested in going",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "if you are interested in going"
+      ],
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23 if you are interested in going",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_unless_rather_not",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: 'unless you would rather not' makes a note, with the deadline kept.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23 unless you would rather not.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23 unless you would rather not"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "absent": true,
+     "label": "'unless you would rather not' makes a note, with the deadline kept."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "date": "2026-10-23",
+     "text_has": "unless you would rather not",
+     "label": "'unless you would rather not' makes a note, with the deadline kept."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23 unless you would rather not",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "unless you would rather not"
+      ],
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23 unless you would rather not",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_if_attending",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: any other if-clause makes a note with its deadline and words: nothing is lost.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23 if your child is attending.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23 if your child is attending"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "absent": true,
+     "label": "any other if-clause makes a note with its deadline and words: nothing is lost."
+    },
+    {
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "date": "2026-10-23",
+     "text_has": "if your child is attending",
+     "label": "any other if-clause makes a note with its deadline and words: nothing is lost."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23 if your child is attending",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "if your child is attending"
+      ],
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23 if your child is attending",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_if_havent_already",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: 'if you haven't already' qualifies a real obligation: a dated task with its condition.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23 if you haven't already.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23 if you haven't already"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "date": "2026-10-23",
+     "text_has": "if you haven't already",
+     "label": "control: 'if you haven't already' qualifies a real obligation: a dated task with its condition."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23 if you haven't already",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "if you haven't already"
+      ],
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23 if you haven't already",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_if_not_yet_paid",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: 'if not yet paid' qualifies a real obligation: a dated task with its condition.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23 if not yet paid.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23 if not yet paid"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "date": "2026-10-23",
+     "text_has": "if not yet paid",
+     "label": "control: 'if not yet paid' qualifies a real obligation: a dated task with its condition."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23 if not yet paid",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "conditions": [
+       "if not yet paid"
+      ],
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23 if not yet paid",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_no_condition",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: control: a plain ask is a dated task.",
+   "emails": [
+    {
+     "id": "r18-a",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 23.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-a",
+        "quote": "Please pay the field trip fee by Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-a",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip"
+     },
+     "date": "2026-10-23",
+     "label": "control: a plain ask is a dated task."
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23",
+       "date": "Friday, October 23"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r18_withdrawal_words_earlier",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 18 of PR 689: the same status words earlier in the email do not hide a withdrawal after the request.",
+   "emails": [
+    {
+     "id": "r18-w",
+     "sent": "Mon, 12 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Fee",
+     "body": "Hi families,\n\nFor the book order, no payment is needed.\n\nPlease pay the field trip fee by Friday, October 23.\n\nUpdate: the field trip fee request was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r18-w",
+        "quote": "Please pay the field trip fee by Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r18-w",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "check line kept",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "text_has": "check: may have been withdrawn"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 23",
+      "kind": "todo",
+      "status": "open",
+      "asked": true,
+      "date": "2026-10-23",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 23",
+       "date": "Friday, October 23"
+      }
+     },
+     {
+      "item": "Field trip fee",
+      "what": "Update: the field trip fee request was sent in error; no payment is needed",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "asked": false,
+      "quotes": {
+       "what": "Update: the field trip fee request was sent in error; no payment is needed",
        "status": "no payment is needed"
       }
      }
