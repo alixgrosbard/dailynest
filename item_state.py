@@ -409,6 +409,17 @@ _SCHOOL_PREFIX_RE = re.compile(r'^\s*[^:]{1,25}:\s*')
 _BARE_YEAR_RE = re.compile(r'\b(?:19|20)\d{2}\b')
 
 
+_AUDIENCE_RE = re.compile(
+    r"\b(grades?|\d+(?:st|nd|rd|th)|k|kindergarten|pre-?k|prek|preschool|"
+    r"room|rm|division|lower|middle|upper|elementary|boys?|girls?|varsity|"
+    r"jv|team|squad|class|cohort|section|period|\d+[a-z]|[a-z]\d+)\b")
+
+
+def _title_prefix(title) -> str:
+    m = _SCHOOL_PREFIX_RE.match(str(title or ''))
+    return plain(m.group(0)).rstrip(': ') if m else ''
+
+
 def presentation_free_identity(title, kids=()) -> frozenset:
     """Identity with presentation set aside: a short prefix before a colon
     ("PS 9: Picture Day") and a bare year ("ECFS Homecoming 2026"). The
@@ -466,6 +477,9 @@ class Mention:
     legacy_id: str = ''           # 'event:<id>' / 'action:<id>' (stored row)
     reference: str = ''           # order / booking number; read from text if ''
     amount: str = ''
+    batch: str = ''               # the build that wrote this row; rows of
+                                  # one build are never merged by fuzzy
+                                  # identity with each other
 
 
 @dataclass
@@ -517,6 +531,8 @@ class Record:
     parent_corrected: dict = field(default_factory=dict)
     parent_stack: list = field(default_factory=list)
     conflicts: list = field(default_factory=list)
+    batches: set = field(default_factory=set)
+    created_batch: str = ''
 
     def fact(self, role) -> str:
         f = self.facts.get(role)
@@ -765,40 +781,94 @@ class ItemState:
                       'mention', m) for m in mentions]
                     + [(key(a.at, 1, ''), 'parent', a)
                        for a in parent_actions])
+        group = []
         for _, what, obj in sorted(timeline, key=lambda t: t[0]):
+            if what == 'mention' and obj.batch and group \
+                    and group[0].batch == obj.batch:
+                group.append(obj)
+                continue
+            if group:
+                self._add_group(group)
+                group = []
             if what == 'mention':
-                self.add(obj)
+                group = [obj]
             else:
                 self.parent(obj)
+        if group:
+            self._add_group(group)
         self._link_tasks()
         return self
 
     def add(self, m: Mention) -> str:
-        if m.kind not in ('event', 'task'):
-            return ''
+        return self._add_group([m])[0]
+
+    @staticmethod
+    def _prep(m: Mention):
         m.date = _day(m.date)
         m.end_date = _day(m.end_date)
         m.time = _clock(m.time)
         m.previous_date = _day(m.previous_date)
         if not m.reference:
             m.reference = reference_of(f'{m.title} {m.text}')
-        ev = _evidence(m)
 
-        # A confirmation, a payment receipt or a no-action note settles a
-        # task; it never becomes a to-do of its own.
-        settled = self._settle(m, ev)
-        if settled is not None:
-            return settled
-
-        target = self._match(m, ev)
-        if target == 'ambiguous':
-            self.unresolved.append({'title': m.title, 'message_id':
-                                    m.message_id, 'why': 'ambiguous_match'})
-            return ''
-        if target is None:
-            return self._create(m)
-        self._update(target, m, ev)
-        return target.item_id
+    def _add_group(self, group) -> list:
+        """Apply the rows ONE build wrote. Strict matches first (the same
+        stored row, a stable id, the same words and schedule). Then, for
+        what is left, a reworded match proven by its source, only ACROSS
+        builds and only one-to-one: a previous record takes at most one of
+        this build's rows and a row at most one record; two candidates on
+        either side keep everything separate. Two rows the writer emitted
+        in one build are never folded by fuzzy identity: it wrote two."""
+        out, pending = [], []
+        for m in group:
+            if m.kind not in ('event', 'task'):
+                out.append('')
+                continue
+            self._prep(m)
+            ev = _evidence(m)
+            # A confirmation, a payment receipt or a no-action note settles
+            # a task; it never becomes a to-do of its own.
+            settled = self._settle(m, ev)
+            if settled is not None:
+                out.append(settled)
+                continue
+            target = self._match(m, ev)
+            if target == 'ambiguous':
+                self.unresolved.append({'title': m.title, 'message_id':
+                                        m.message_id,
+                                        'why': 'ambiguous_match'})
+                out.append('')
+                continue
+            if target is not None:
+                self._update(target, m, ev)
+                out.append(target.item_id)
+                continue
+            out.append(None)
+            pending.append((len(out) - 1, m, ev))
+        batch = group[0].batch if group else ''
+        cands = {}
+        if batch:
+            for i, m, _ in pending:
+                cands[i] = [r for r in self.records.values()
+                            if r.created_batch != batch
+                            and batch not in r.batches
+                            and self._source_proven(r, m)]
+        claims = {}
+        for i, recs in cands.items():
+            for r in recs:
+                claims[r.item_id] = claims.get(r.item_id, 0) + 1
+        for i, m, ev in pending:
+            recs = cands.get(i) or []
+            if len(recs) == 1 and claims[recs[0].item_id] == 1:
+                self._update(recs[0], m, ev)
+                out[i] = recs[0].item_id
+            else:
+                if len(recs) > 1 or any(claims[r.item_id] > 1 for r in recs):
+                    self.unresolved.append({
+                        'title': m.title, 'message_id': m.message_id,
+                        'why': 'reworded_match_not_one_to_one'})
+                out[i] = self._create(m)
+        return out
 
     def _create(self, m: Mention) -> str:
         ident = identity_words(m.title, self._kid_words(m))
@@ -829,6 +899,7 @@ class ItemState:
         if m.kind == 'event' and _cancelled(status_ev):
             rec.status, rec.status_message_id, rec.status_at = (
                 CANCELLED, m.message_id, m.sent_at)
+        rec.created_batch = m.batch
         self._note(rec, m, 'created', '', rec.day())
         self._attach_keys(rec, m)
         self.records[rec.item_id] = rec
@@ -856,6 +927,8 @@ class ItemState:
         if m.legacy_id:
             rec.legacy_ids.add(m.legacy_id)
             self._legacy[m.legacy_id] = rec.item_id
+        if m.batch:
+            rec.batches.add(m.batch)
 
     # ---- identity
     def _candidates(self, m: Mention, ev: str, *, allow_change: bool):
@@ -888,10 +961,9 @@ class ItemState:
                 continue
             if m.kind == 'task' and rec.ask_type != ttype:
                 continue
-            same_words = identities_match(
-                core_identity(rec.title, self.kids),
-                core_identity(m.title, self._kid_words(m)))
-            if not same_words and not self._source_proven(rec, m):
+            if not identities_match(core_identity(rec.title, self.kids),
+                                    core_identity(m.title,
+                                                  self._kid_words(m))):
                 continue
             persons = persons_in(m.title, self.kids)
             if rec.persons and persons and rec.persons != persons:
@@ -909,8 +981,12 @@ class ItemState:
         """The same item reworded, proven by its SOURCE: the same email or
         thread, the same day (both stated and equal, or both unstated), the
         same kid and the same kind. Then one title's words may sit inside
-        the other's, with a school prefix ("PS 9:") and a bare year set
-        aside. Without a shared source, only the same words match."""
+        the other's, with a bare year set aside, and a prefix before a
+        colon set aside only when exactly one side has one and it names no
+        audience. An audience (grade, room, division, team, gender, class
+        code) is never presentation: differing prefixes, or an audience
+        word only one side states, keep two items. Used only across builds
+        (see _add_group)."""
         shared = bool((m.message_id and m.message_id in rec.message_ids)
                       or (m.thread_id and f'thread:{m.thread_id}'
                           in rec.source_keys))
@@ -920,9 +996,17 @@ class ItemState:
             return False
         if kid_names(rec.kid) != kid_names(m.kid):
             return False
+        pa, pb = _title_prefix(rec.title), _title_prefix(m.title)
+        if pa and pb and pa != pb:
+            return False
+        if (pa and _AUDIENCE_RE.search(pa)) or (pb and _AUDIENCE_RE.search(pb)):
+            if pa != pb:
+                return False
         a = presentation_free_identity(rec.title, self.kids)
         b = presentation_free_identity(m.title, self._kid_words(m))
         if not a or not b or _siblings_conflict(a, b):
+            return False
+        if any(_AUDIENCE_RE.fullmatch(w) for w in a ^ b):
             return False
         return a <= b or b <= a
 
@@ -1185,10 +1269,18 @@ class ItemState:
             if (r.amounts or conf_amounts) and not (r.amounts & conf_amounts):
                 return False
             return True
+        # A separate ask in the same row ("Bring shin guards to the first
+        # practice Oct 25", "Please upload the medical form by Oct 30") is
+        # its own to-do, whatever the receipt part does.
+        asks = [x.strip() for x in _SENTENCE_SPLIT_RE.split(
+                    f'{m.title}. {m.text}')
+                if x.strip() and _ASK_OPENING_RE.match(
+                    re.sub(r'^please\s+', '', plain(x)))]
         hits = [r for r in self.records.values() if fits(r)]
         if len(hits) != 1:
-            return refuse('receipt_matches_several' if hits
-                          else 'receipt_matches_nothing')
+            refuse('receipt_matches_several' if hits
+                   else 'receipt_matches_nothing')
+            return self._keep_asks(m, asks)
         rec = hits[0]
         if not _newer(m.sent_at, rec.history[0]['at']):
             self._note(rec, m, 'status_refused', rec.status, status,
@@ -1196,7 +1288,27 @@ class ItemState:
             return rec.item_id
         self._attach_keys(rec, m)
         self._status(rec, m, status)
+        self._keep_asks(m, asks)
         return rec.item_id
+
+    def _keep_asks(self, m, asks) -> str:
+        """Each separate ask in a receipt row becomes (or supports) a to-do
+        of its own, in the ask's own words; the receipt part is not one."""
+        out = ''
+        for sentence in asks:
+            ask = Mention(kind='task', title=sentence, message_id=m.message_id,
+                          thread_id=m.thread_id, sent_at=m.sent_at,
+                          date=_day(next(iter(sorted(stated_days(
+                              sentence, m.sent_at))), '')),
+                          kid=m.kid, kid_source=m.kid_source, batch=m.batch)
+            self._prep(ask)
+            target = self._match(ask, _evidence(ask))
+            if target in (None, 'ambiguous'):
+                out = self._create(ask)
+            else:
+                self._update(target, ask, _evidence(ask))
+                out = target.item_id
+        return out
 
     # ---- parent
     def parent(self, a: ParentAction):

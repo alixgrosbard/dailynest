@@ -560,10 +560,11 @@ def test_dont_need_to_sign_for_one_grade_never_closes_an_undated_form():
 def test_a_reworded_row_from_the_same_email_is_one_item(first, later, kid):
     kind = 'task' if first.split()[0] in ('RSVP', 'Sign') else 'event'
     mk = task if kind == 'task' else ev
+    # Yesterday's build wrote the first; today's build rewords it.
     s = build(U, [mk(first, '2026-10-24', kid=kid, message_id='m1',
-                     sent_at='2026-10-01T09:00'),
+                     sent_at='2026-10-01T09:00', batch='build-1'),
                   mk(later, '2026-10-24', kid=kid, message_id='m1',
-                     sent_at='2026-10-01T09:00', legacy_id='x:later')],
+                     sent_at='2026-10-02T09:00', batch='build-2')],
               kids=('Maya', 'Theo'))
     assert len(s.records) == 1
 
@@ -606,3 +607,79 @@ def test_a_clean_receipt_that_matches_nothing_is_not_a_todo(kid):
               kids=KIDS)
     assert len(s.records) == 1
     assert s.unresolved[-1]['why'] == 'receipt_matches_nothing'
+
+
+# --- eighth review round: independent review of 5461e43 (2026-10-20) ---
+
+@pytest.mark.parametrize('a, b, kind', [
+    ('Book fair', 'Book fair volunteer shift', 'event'),
+    ('Fall festival', 'Fall festival bake sale', 'event'),
+    ('Picture day', 'Picture day retakes', 'event'),
+    ('Halloween parade', 'Halloween parade costume contest', 'event'),
+    ('Pay for field trip', 'Pay for field trip lunch', 'task'),
+])
+def test_one_newsletters_two_rows_are_never_folded(a, b, kind):
+    mk = ev if kind == 'event' else task
+    s = build(U, [mk(a, '2026-10-24', message_id='news', thread_id='t',
+                     sent_at='2026-10-01T09:00', batch='build-1'),
+                  mk(b, '2026-10-24', message_id='news', thread_id='t',
+                     sent_at='2026-10-01T09:00', batch='build-1')],
+              kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_two_rewordings_of_one_record_in_a_later_build_stay_separate():
+    s = build(U, [ev('Book fair', '2026-10-24', message_id='news',
+                     sent_at='2026-10-01T09:00', batch='build-1'),
+                  ev('Book fair volunteer shift', '2026-10-24',
+                     message_id='news', sent_at='2026-10-02T09:00',
+                     batch='build-2'),
+                  ev('Book fair book swap', '2026-10-24', message_id='news',
+                     sent_at='2026-10-02T09:00', batch='build-2')],
+              kids=KIDS)
+    assert len(s.records) == 3
+    assert any(u['why'] == 'reworded_match_not_one_to_one'
+               for u in s.unresolved)
+
+
+@pytest.mark.parametrize('a, b', [
+    ('Grade 3: Picture day', 'Grade 5: Picture day'),
+    ('3rd grade: Picture day', '5th grade: Picture day'),
+    ('Lower School: Picture day', 'Upper School: Picture day'),
+    ('Boys soccer: Picture day', 'Girls soccer: Picture day'),
+    ('Room 12: Picture day', 'Room 14: Picture day'),
+    ('Kindergarten: Picture day', 'Pre-K: Picture day'),
+    ('Room 12: Picture day', 'Picture day'),
+])
+def test_an_audience_prefix_is_never_presentation(a, b):
+    s = build(U, [ev(a, '2026-10-24', message_id='news',
+                     sent_at='2026-10-01T09:00', batch='build-1'),
+                  ev(b, '2026-10-24', message_id='news',
+                     sent_at='2026-10-02T09:00', batch='build-2')],
+              kids=KIDS)
+    assert len(s.records) == 2
+
+
+@pytest.mark.parametrize('text, ask', [
+    ('Your registration is confirmed. Bring shin guards to the first '
+     'practice Oct 25.', 'Bring shin guards to the first practice Oct 25'),
+    ('Thanks for registering! Please upload the medical form by Oct 30.',
+     'Please upload the medical form by Oct 30'),
+])
+def test_a_receipt_matching_nothing_keeps_its_separate_ask(text, ask):
+    s = build(U, [task('Soccer', text=text, message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    assert [r.title for r in s.records.values()] == [ask]
+
+
+def test_a_receipt_that_closes_a_task_keeps_its_separate_ask():
+    s = build(U, [task('Register for fall soccer', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Fall soccer',
+                       text="You're registered for fall soccer. Please upload "
+                            "the medical form by Oct 30.", message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    by_title = {r.title: r for r in s.records.values()}
+    assert by_title['Register for fall soccer'].status == DONE
+    ask = by_title['Please upload the medical form by Oct 30']
+    assert ask.status == OPEN and ask.day() == '2026-10-30'

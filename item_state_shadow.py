@@ -46,7 +46,9 @@ STORE_NOTE = (
     'are rewound for earlier nights from their own history. MACHINE edits '
     'are not: the date check, an admin date correction, our own title '
     'rewrites and kid relabels change the stored row in place with no '
-    'history, so an earlier night may read the row as it is today.')
+    'history, so an earlier night may read the row as it is today. Rows '
+    'carry no build id: the hour a row was stored stands in, and rows of one '
+    'build are never folded together by reworded matching.')
 
 
 def _rows(db, table, user_id, since_iso, strict=False):
@@ -79,6 +81,13 @@ def _stamp(value) -> str:
     return s[:19]
 
 
+def _batch(row) -> str:
+    """Which build wrote a stored row. Rows carry no build id, so the hour
+    they were stored stands in: rows one letter build wrote share it."""
+    stamp = _stamp(row.get('created_at'))
+    return stamp[:13] if len(stamp) >= 13 else ''
+
+
 def mention_from_event(row) -> Mention:
     start = _s(row.get('start_time')).replace('T', ' ')
     clock = start[11:16] if len(start) >= 16 else ''
@@ -94,7 +103,8 @@ def mention_from_event(row) -> Mention:
         # sender's subject is shared by every row from one email.
         text=_s(row.get('description')),
         context=_s(row.get('source_subject')),
-        legacy_id=f"event:{_s(row.get('event_id'))}")
+        legacy_id=f"event:{_s(row.get('event_id'))}",
+        batch=_batch(row))
 
 
 def mention_from_action(row) -> Mention:
@@ -104,7 +114,8 @@ def mention_from_action(row) -> Mention:
         sent_at=_stamp(row.get('source_received_at') or row.get('created_at')),
         date=_s(row.get('deadline'))[:10], kid=_s(row.get('child_name')),
         context=_s(row.get('source_subject')),
-        legacy_id=f"action:{_s(row.get('item_id'))}")
+        legacy_id=f"action:{_s(row.get('item_id'))}",
+        batch=_batch(row))
 
 
 def parent_actions_from(row, kind):
