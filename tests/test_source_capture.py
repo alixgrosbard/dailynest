@@ -263,6 +263,9 @@ class _Messages:
     def get(self, userId, id, format):
         return _Exec(self.svc.messages[id])
 
+    def list(self, **_kw):
+        return _Exec({'messages': [{'id': mid} for mid in self.svc.messages]})
+
     def attachments(self):
         return _Attachments(self.svc)
 
@@ -361,6 +364,25 @@ def test_real_client_stores_body_invite_and_attachment(db, store, monkeypatch):
     assert any(c['reason'] == 'type_not_read_by_letter' for c in build.cuts)
 
 
+def test_complete_build_end_to_end(store, monkeypatch):
+    """Real client, real gather: every source read and stored, the
+    unread zip named with its reason, and the build calls itself complete."""
+    client = _client(monkeypatch)
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        emails = oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=10, gmail_client=client)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert [e['gmail_id'] for e in emails] == ['m1']
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is True, inv['failures']
+    assert inv['summary']['parts_stored'] == 2
+    assert store.get_inventory('user-a', inv['build_id'])['summary'] == \
+        inv['summary']
+
+
 def test_real_client_without_collector_is_unchanged(monkeypatch):
     plain = _client(monkeypatch)._get_email_details('m1')
     client = _client(monkeypatch)
@@ -439,6 +461,15 @@ def test_capped_gather_records_every_message_it_did_not_read(store):
     # Every found source is accounted for by status or a cut.
     for sid, entry in build.sources.items():
         assert entry['status'] in ('read', 'not_read'), sid
+    # The fake client stores no bodies, so this build cannot call itself
+    # complete: a read email with no stored body is not a complete capture.
+    assert build.summary()['complete'] is False
+
+
+def test_build_that_read_no_mail_is_never_complete(store):
+    build = source_capture.Build('user-a', store=store)
+    s = build.summary()
+    assert s['gathered_mail'] is False and s['complete'] is False
 
 
 def test_listing_bound_is_reported_not_silent(store, monkeypatch):

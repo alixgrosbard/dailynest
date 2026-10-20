@@ -708,7 +708,10 @@ class Build:
         more_pages = any(q.get('pages_remaining') for q in self.queries)
         # A source read in this build must have its own body stored; one
         # read by an earlier attempt must already be in the store.
-        complete = (self.key_ok and not self.failures and not more_pages
+        # A build that read no mail itself (a pre-graded letter, or emails
+        # handed in by a caller) cannot vouch for its inputs: not complete.
+        complete = (self.key_ok and bool(self.queries) and not self.failures
+                    and not more_pages
                     and all(s.get('status') == 'not_read'
                             or (s.get('status') in ('read', 'from_checkpoint')
                                 and s.get('body_stored'))
@@ -723,6 +726,7 @@ class Build:
             'cuts': len(self.cuts),
             'failures': len(self.failures),
             'pages_remaining': more_pages,
+            'gathered_mail': bool(self.queries),
             # Complete means: every source found was accounted for, nothing
             # failed, and no result page was left unlisted. Cuts are allowed
             # (they are recorded with their reason); silence is not.
