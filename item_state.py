@@ -28,10 +28,13 @@ How a record may change (explicit updates only):
     different occurrence; silence or a missing detail is never a change;
   * "newer" is proven by the message's own sent time. An older or
     undated message never overrides a fact;
-  * a confirmation closes only the matching task for that kid or booking:
-    same ask type, same identity words, same kid (or no kid named and no
-    sibling with the same task open), same booking reference when both
-    state one. Anything ambiguous closes nothing and is logged;
+  * the default is "stays open" and "stays two". Only a narrow, positive,
+    unconditional receipt closes a task: one receipt form of the same ask
+    type, the same item and people, the same kid named in its own words,
+    the occurrence day stated in its words (or a shared thread or booking
+    number), the same amount when either states one. Anything else closes
+    nothing and is logged. Different stable ids never merge, and two items
+    naming different people stay two;
   * Done, Hide, Undo and parent corrections are applied as parent actions
     and win: inference never reopens a parent-done or parent-hidden item
     and never overwrites a corrected field. A school update newer than the
@@ -114,13 +117,15 @@ _JOIN_PHRASES = (
 TASK_SIGNUP, TASK_RSVP, TASK_PAYMENT, TASK_PURCHASE, TASK_FORM = (
     'signup', 'rsvp', 'payment', 'purchase', 'form')
 TASK_PICKUP, TASK_DROPOFF, TASK_OTHER = 'pickup', 'dropoff', 'other'
+# Order matters: money first. "RSVP and pay $20" is a payment until paid;
+# "Register and pay" is not settled by a registration receipt.
 _TASK_TYPE_RES = (
-    (TASK_RSVP, re.compile(r'\brsvp\b')),
     (TASK_PAYMENT, re.compile(r'\b(pay|paid|payment|fee|tuition|dues|invoice|'
                               r'balance|venmo)\b')),
     (TASK_PURCHASE, re.compile(r'\b(buy|order|purchase|tickets?)\b')),
     (TASK_SIGNUP, re.compile(r'\b(register|registration|registering|signup|'
                              r'enroll|enrollment|book|reserve|booking)\b')),
+    (TASK_RSVP, re.compile(r'\brsvp\b')),
     (TASK_FORM, re.compile(r'\b(form|permission|slip|waiver|submit|'
                            r'fill out|sign)\b')),
     (TASK_PICKUP, re.compile(r'\bpickup\b')),
@@ -200,6 +205,34 @@ _NO_ACTION_RE = re.compile(
     r"\b(no action (is )?(needed|required)|nothing (you need )?to do|"
     r"you don'?t need to (do anything|send|sign|pay|register|rsvp|bring)|"
     r"already (taken care of|covered))\b")
+# The ONLY wordings that can close a task, one ask type each.
+_RECEIPT_FORMS = (
+    (TASK_SIGNUP, re.compile(
+        r"\b(you(?:'| a)re (?:all )?(?:registered|signed up|enrolled|booked)|"
+        r"registration (?:is )?(?:complete|confirmed)|thanks? (?:you )?for "
+        r"(?:registering|signing up|enrolling|booking)|successfully "
+        r"(?:registered|signed up|enrolled|booked)|(?:sign-?up|signup|"
+        r"enrollment|booking|reservation|spot) (?:is |has been )?confirmed)\b")),
+    (TASK_RSVP, re.compile(
+        r"\b(thanks? (?:you )?for your rsvp|rsvp (?:received|recorded|"
+        r"confirmed))\b")),
+    (TASK_PAYMENT, re.compile(
+        r"\b(payment (?:received|confirmed|successful|complete|processed)|"
+        r"thanks? (?:you )?for your payment|paid in full|has been paid)\b")),
+    (TASK_PURCHASE, re.compile(
+        r"\b(thanks? (?:you )?for your (?:order|purchase)|order (?:is )?"
+        r"(?:confirmed|complete|placed))\b")),
+    (TASK_FORM, re.compile(
+        r"\b(we(?:'ve| have)? received your (?:form|submission|permission "
+        r"slip)|form (?:received|submitted))\b")),
+)
+# Anything here anywhere in the receipt and it closes nothing.
+_RECEIPT_DENY_RE = re.compile(
+    r"\b(still (?:due|owed|outstanding|open|needed)|outstanding|owed|owing|"
+    r"remaining|balance (?:due|of|remaining)|amount due|due now|"
+    r"\$\s?0(?:\.00)?\b|declined|failed|refund(?:ed)?|reversed|void(?:ed)?|"
+    r"cancel+(?:ed|ation)?|pending|incomplete|partial(?:ly)?|"
+    r"not\b|no\b|never|unable|problem|issue|error)")
 # Anything that says "not settled" defeats a confirmation in the same text.
 _UNSETTLED_RE = re.compile(
     r"\b(not (yet )?(confirmed|registered|paid|complete)|unconfirmed|"
@@ -325,6 +358,41 @@ def core_identity(title, kids=()) -> frozenset:
     """The identity without a trailing place clause ("... at Lincoln
     Hall"): a place is a detail, not a different thing."""
     return identity_words(_PLACE_CLAUSE_RE.sub('', str(title or '')), kids)
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ('jan feb mar apr may jun jul aug sep oct nov dec').split(), start=1)}
+_STATED_DAY_RE = re.compile(
+    r'\b(\d{4})-(\d{2})-(\d{2})\b'
+    r'|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+    r'(\d{1,2})(?:st|nd|rd|th)?\b'
+    r'|\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b')
+
+
+def stated_days(text, sent_at='') -> set:
+    """ISO days a message's own words state ('Oct 20', '10/20',
+    '2026-10-20'). The year is the sent year, or the next one when the
+    month is long past. Nothing guessed beyond that."""
+    sent = as_time(sent_at)
+    year = sent.year if sent else datetime.utcnow().year
+    out = set()
+    for m in _STATED_DAY_RE.finditer(plain(text)):
+        try:
+            if m.group(1):
+                y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            elif m.group(4):
+                y, mo, d = year, _MONTHS[m.group(4)[:3]], int(m.group(5))
+            else:
+                mo, d = int(m.group(6)), int(m.group(7))
+                y = int(m.group(8)) if m.group(8) else year
+                y = y + 2000 if y < 100 else y
+            if sent and not m.group(1) and not m.group(8) \
+                    and mo < sent.month - 6:
+                y += 1
+            out.add(datetime(y, mo, d).strftime('%Y-%m-%d'))
+        except (ValueError, KeyError):
+            continue
+    return out
 
 
 def kind_nouns(title) -> frozenset:
@@ -533,11 +601,19 @@ def identities_match(a: frozenset, b: frozenset) -> bool:
 # way a name is used (the repo's own name-shaped matcher).
 _WORD_NAMES = frozenset("""
 may june july august april summer autumn grace hope faith joy rose lily
-sky river sunny angel will bill mark art jack frank sue pat
+sky river sunny angel will
 """.split())
 
 
-_POSSESSIVE_NAME_RE = re.compile(r"\b([A-Z][a-z]+)['\u2019]s\b")
+_POSSESSIVE_NAME_RE = re.compile(r"\b([A-Za-z]+)'s\b")
+_FOR_NAME_RE = re.compile(
+    r"\b(?:for|with|honoring|celebrating)\s+([A-Z][a-z]+)\b"
+    r"(?=\s*(?:$|[,.;:!)(\-\u2013\u2014]|and\b|&))")
+_PAREN_NAME_RE = re.compile(r"\(\s*([A-Za-z]+)\s*\)")
+_NOT_A_POSSESSIVE = frozenset("""
+it that what there here let who one everyone someone anyone nobody he she
+today tomorrow week weekend month year school class team teacher world
+""".split())
 _TITLED_NAME_RE = re.compile(r"\b(?:Mr|Mrs|Ms|Mx|Dr|Coach|Miss)\.?\s+([A-Z][a-z]+)")
 _NAME_BEFORE_RE = re.compile(r"\b([A-Z][a-z]+)\s+(?:birthday|bday|bat mitzvah|"
                              r"bar mitzvah|party|playdate)\b", re.I)
@@ -561,15 +637,21 @@ def persons_in(title, kids=()) -> frozenset:
     kid. Two items naming different people are different items."""
     raw = _html.unescape(str(title or '')).replace('\u2019', "'")
     out = set(kids_named_in(raw, kids))
-    # A capitalised possessive is a name even when the name is also a word
-    # ("Will's party", "May's recital"); only plain nouns are refused.
-    for pat in (_POSSESSIVE_NAME_RE, _TITLED_NAME_RE):
+    # A possessive is a name in any case, even when the name is also a word
+    # ("Will's party", "mia's party"); only plain nouns are refused.
+    out.update(m.group(1).lower() for m in _POSSESSIVE_NAME_RE.finditer(raw)
+               if m.group(1).lower() not in _NOT_A_POSSESSIVE)
+    # "Party for Will", "Birthday party (Mia)", "Coach Diaz".
+    for pat in (_TITLED_NAME_RE, _FOR_NAME_RE, _PAREN_NAME_RE):
         out.update(m.group(1).lower() for m in pat.finditer(raw))
     for m in _NAME_BEFORE_RE.finditer(raw):
         word = m.group(1)
         if word[0].isupper() and word.lower() not in _STOP:
             out.add(word.lower())
-    return frozenset(w for w in out if w not in _NOT_A_NAME)
+    return frozenset(w for w in out if w not in _NOT_A_NAME
+                     and w not in GENERIC_NOUNS and len(w) > 1
+                     and w not in ('am', 'pm', 'tbd', 'optional', 'required',
+                                   'free', 'all', 'grades', 'grade'))
 
 
 def kids_named_in(text, kids) -> frozenset:
@@ -760,8 +842,11 @@ class ItemState:
         for rec in self.records.values():
             if rec.kind != m.kind:
                 continue
-            if m.ics_uid and any(k.startswith(f'ics:{m.ics_uid}:')
-                                 for k in rec.source_keys):
+            rec_uids = {k[4:].rsplit(':', 1)[0] for k in rec.source_keys
+                        if k.startswith('ics:')}
+            if m.ics_uid and rec_uids and m.ics_uid not in rec_uids:
+                continue                   # two different stable ids
+            if m.ics_uid and m.ics_uid in rec_uids:
                 # Same UID: same series. Occurrence is the day unless the
                 # source says it moved.
                 if (f'ics:{m.ics_uid}:{m.date}' in rec.source_keys
@@ -941,109 +1026,91 @@ class ItemState:
 
     # ---- confirmations
     def _settle(self, m: Mention, ev: str):
-        """A message that says an ask is settled closes only the matching
-        open task, or returns None when the message settles nothing."""
-        # An event is never a settle message ("the game is confirmed",
-        # "no action needed, photos taken in class" are about the event),
-        # and a task that opens with an ask verb is an ask, whatever else
-        # its words say.
-        title = plain(m.title)
-        settle_title = (_CONFIRM_RE.search(title) or _PAID_RE.search(title)
-                        or _NO_ACTION_RE.search(title))
-        if m.kind == 'event' or (_ASK_OPENING_RE.match(title)
-                                 and not settle_title):
-            return None
-        if _UNSETTLED_RE.search(ev) or '?' in plain(m.title):
-            return None
-        if _NO_ACTION_RE.search(ev):
-            closes, status = None, NO_ACTION
-        elif _PAID_RE.search(ev):
-            closes, status = _PAID_CLOSES, DONE
-        elif _CONFIRM_RE.search(ev):
-            closes, status = _CONFIRM_CLOSES, DONE
-        else:
-            return None
-        # A settle message about an event ("the game is confirmed") is a
-        # repeat of the event, not a task closure; let it fall through.
-        # The confirmation must name everything the to-do names (the program,
-        # the tryout), not just one shared word: "You're registered for
-        # soccer" never closes "Register for Tsunami soccer tryouts".
-        conf_words = f'{m.title} {m.text}'
-        ident = identity_words(conf_words, self._kid_words(m))
-        conf_kinds = kind_nouns(conf_words)
-        ttype = task_type(m.title, m.text)
+        """Close a task only on a narrow, positive, unconditional receipt.
 
-        def type_fits(r):
-            if closes is None:
-                return True
-            if r.ask_type not in closes:
-                return False
-            # A registration receipt never settles an RSVP or a form; a
-            # payment and a purchase receipt are the same kind of proof.
-            return (ttype in (r.ask_type, TASK_OTHER)
-                    or (closes is _PAID_CLOSES and ttype in closes))
-        open_tasks = [r for r in self.records.values()
-                      if r.kind == 'task' and r.status == OPEN
-                      and not r.parent_done_at and not r.parent_hidden_at
-                      and type_fits(r)
-                      and r.identity and r.identity <= ident
-                      and not _siblings_conflict(r.identity, ident)
-                      and r.kind_nouns <= conf_kinds]
-        if m.reference:
-            open_tasks = [r for r in open_tasks
-                          if not r.reference or r.reference == m.reference]
-        # Same occurrence, same purchase, same people. A receipt for the
-        # Oct 20 class never closes the Oct 27 sign-up; a $12 receipt never
-        # closes the $40 family pack; Mia's RSVP never closes Jack's.
-        self._link_tasks()
-        conf_days = {d for d in (m.date, m.end_date) if d}
+        Default: stays open. A receipt closes exactly one open task when
+        every one of these holds, and otherwise closes nothing and is
+        logged (never a to-do of its own):
+          * one positive receipt form, of one ask type, in its words, and
+            nothing anywhere that says not settled (still due, outstanding,
+            owed, $0, declined, refunded, pending, waitlist, a negation, a
+            question mark);
+          * the same ask type as the task (a registration receipt never
+            settles "Register and pay");
+          * the same item: the receipt title names exactly the task's
+            identity words, no more and no fewer, and the same people;
+          * the same kid, from its own words (a machine kid tag is not
+            evidence) or a parent;
+          * the same occurrence: when the task has a day, the receipt's own
+            words state that day, or it shares a stable id (thread, booking
+            number) with the task;
+          * the same amount when either states one;
+          * newer than the ask.
+        Returns None when the message is not receipt-shaped at all."""
+        if m.kind == 'event':
+            return None
+        title = plain(m.title)
+        forms = {t for t, pat in _RECEIPT_FORMS if pat.search(ev)}
+        no_action = bool(_NO_ACTION_RE.search(ev))
+        if not forms and not no_action:
+            return None
+        if _ASK_OPENING_RE.match(title) and not (
+                any(pat.search(title) for _, pat in _RECEIPT_FORMS)
+                or _NO_ACTION_RE.search(title)):
+            return None                    # an ask that mentions a receipt
+
+        def refuse(why):
+            self.unresolved.append({'title': m.title, 'message_id':
+                                    m.message_id, 'why': why})
+            return ''
+        rest = _NO_ACTION_RE.sub(' ', ev)   # "No action needed" is the form
+        if '?' in ev or _UNSETTLED_RE.search(rest) or \
+                _RECEIPT_DENY_RE.search(rest):
+            return refuse('receipt_not_unconditional')
+        if no_action and forms or len(forms) > 1:
+            return refuse('receipt_ambiguous_type')
+        status = NO_ACTION if no_action else DONE
+        rtype = next(iter(forms)) if forms else ''
+        conf_words = f'{m.title} {m.text}'
+        title_ident = identity_words(m.title, self._kid_words(m))
+        conf_people = persons_in(conf_words, self.kids)
         conf_amounts = amounts_of(conf_words) | (
             frozenset([m.amount]) if m.amount else frozenset())
-        conf_people = persons_in(conf_words, self.kids)
-
-        def same_occurrence(r):
-            days = {d for d in (r.day(), self._linked_day(r)) if d}
-            return not days or not conf_days or bool(days & conf_days)
-        open_tasks = [r for r in open_tasks
-                      if same_occurrence(r)
-                      and (not r.amounts or not conf_amounts
-                           or bool(r.amounts & conf_amounts))
-                      and (r.persons - kid_names(r.kid)) <= conf_people]
-        # The kid a confirmation names comes from its own words, or from a
-        # parent. A machine-guessed kid tag on the confirmation row is not
-        # evidence of which child was registered.
-        named = kid_names(m.kid) if m.kid_source == 'parent' else frozenset()
-        in_words = kids_named_in(conf_words, self.kids)
-        if named and in_words and named != in_words:
-            self.unresolved.append({'title': m.title, 'message_id':
-                                    m.message_id,
-                                    'why': 'confirmation_kid_disagrees'})
-            return ''
-        named = named or in_words
+        conf_days = stated_days(conf_words, m.sent_at)
+        named = (kid_names(m.kid) if m.kid_source == 'parent'
+                 else frozenset()) | kids_named_in(conf_words, self.kids)
+        self._link_tasks()
 
         def task_kids(r):
             return kids_named_in(r.title, self.kids) or kid_names(r.kid)
-        if named:
-            hits = [r for r in open_tasks if task_kids(r) == named]
-        else:
-            hits = open_tasks
-            kids_seen = {task_kids(r) for r in hits}
-            if len(kids_seen) > 1:
-                self.unresolved.append({
-                    'title': m.title, 'message_id': m.message_id,
-                    'why': 'confirmation_names_no_kid_and_siblings_match'})
-                return ''
+
+        def fits(r):
+            if r.kind != 'task' or r.status != OPEN or r.parent_done_at \
+                    or r.parent_hidden_at:
+                return False
+            if rtype and r.ask_type != rtype:
+                return False
+            if not r.identity or r.identity != title_ident:
+                return False
+            if (r.persons - task_kids(r)) != (conf_people - named):
+                return False
+            if task_kids(r) != named:
+                return False
+            if r.reference and m.reference and r.reference != m.reference:
+                return False
+            stable = bool((m.reference and m.reference == r.reference)
+                          or (m.thread_id and f'thread:{m.thread_id}'
+                              in r.source_keys))
+            days = {d for d in (r.day(), self._linked_day(r)) if d}
+            if days and not stable and not (days & conf_days):
+                return False
+            if (r.amounts or conf_amounts) and not (r.amounts & conf_amounts):
+                return False
+            return True
+        hits = [r for r in self.records.values() if fits(r)]
         if len(hits) != 1:
-            if hits:
-                self.unresolved.append({'title': m.title, 'message_id':
-                                        m.message_id,
-                                        'why': 'confirmation_matches_several'})
-            elif m.kind == 'task':
-                # Settles nothing we know; record it, never as a to-do.
-                self.unresolved.append({'title': m.title, 'message_id':
-                                        m.message_id,
-                                        'why': 'confirmation_matches_nothing'})
-            return ''
+            return refuse('receipt_matches_several' if hits
+                          else 'receipt_matches_nothing')
         rec = hits[0]
         if not _newer(m.sent_at, rec.history[0]['at']):
             self._note(rec, m, 'status_refused', rec.status, status,
@@ -1072,7 +1139,7 @@ class ItemState:
         elif a.action == 'undo':
             self._undo(rec, entry)
         elif a.action == 'correct' and a.role:
-            undo = {'action': 'correct', 'role': a.role,
+            undo = {'action': 'correct', 'role': a.role, 'at': a.at,
                     'had': a.role in rec.parent_corrected,
                     'prev_corrected': rec.parent_corrected.get(a.role)}
             if a.role == 'kid':
@@ -1114,7 +1181,18 @@ class ItemState:
             rec.parent_hidden_at = last['prev']
         else:
             role = last['role']
-            if role == 'kid':
+            # A school update that arrived after the fix (kept as a
+            # conflict) is the newest stated value: Undo restores THAT,
+            # never the stale value from before the fix.
+            newer = [c for c in rec.conflicts if c['role'] == role
+                     and _newer(c['source_sent_at'], last.get('at'))]
+            if role != 'kid' and newer:
+                c = max(newer, key=lambda c: _time_key(c['source_sent_at']))
+                rec.facts[role] = Fact(value=c['source_value'], role=role,
+                                       message_id=c['source_message_id'],
+                                       sent_at=c['source_sent_at'])
+                rec.conflicts = [x for x in rec.conflicts if x['role'] != role]
+            elif role == 'kid':
                 rec.kid = last['prev']
             elif last['prev'] is None:
                 rec.facts.pop(role, None)

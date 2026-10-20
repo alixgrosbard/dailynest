@@ -310,3 +310,52 @@ def test_undo_on_the_new_path_puts_the_old_date_back_on_rollback():
     record_parent_action(db._conn, U, 'undo', legacy_ref='event:e1', at='t2')
     rollback_family(db._conn, U)
     assert db.get_pending_event('e1')['start_time'] == '2026-10-14 09:30:00'
+
+
+def test_an_undo_after_an_uncopyable_fix_never_eats_the_kid_fix():
+    db = _db()
+    apply_schema(db._conn)
+    record_parent_action(db._conn, U, 'correct', legacy_ref='event:e1',
+                         role='kid', value='Mira', at='2026-10-21T08:00:00')
+    record_parent_action(db._conn, U, 'correct', legacy_ref='event:e1',
+                         role='place', value='Gym', at='2026-10-21T08:01:00')
+    record_parent_action(db._conn, U, 'undo', legacy_ref='event:e1',
+                         at='2026-10-21T08:02:00')
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['child_name'] == 'Mira'
+    marked = {r[0] for r in db._conn.execute(
+        'SELECT action FROM family_item_parent_actions '
+        'WHERE mirrored_at IS NOT NULL')}
+    assert marked == {'correct'}                  # the kid fix only
+    assert _count(db, 'family_item_parent_actions',
+                  'mirrored_at IS NULL') == 2     # the place fix and its undo
+
+
+def test_a_hide_on_a_two_row_record_is_held_back_on_both_rows():
+    db = _db()                                    # e1 + e2 are one fair
+    backfill(db, U, conn=db._conn, execute=True, now='t')
+    item_id = db._conn.execute(
+        "SELECT item_id FROM family_item_sources WHERE source_key = "
+        "'event:e1'").fetchone()[0]
+    record_parent_action(db._conn, U, 'hide', item_id=item_id,
+                         at='2026-10-21T08:00:00')
+    db._conn.execute("CREATE TABLE dismiss_signals (user_id TEXT, "
+                     "item_kind TEXT, item_id TEXT, dismissed_at TEXT)")
+    # Old path on e1 only: dismissed, then Undo (row visible again).
+    db._conn.execute("INSERT INTO dismiss_signals VALUES (?, 'event', 'e1', "
+                     "'2026-10-22 09:00:00')", (U,))
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] is None
+    assert db.get_pending_event('e2')['dismissed_at'] is None
+
+
+def test_rollback_orders_taps_by_real_time():
+    db = _db()
+    apply_schema(db._conn)
+    # 10:00+02:00 is 08:00Z, BEFORE 09:00Z, though it sorts after as text.
+    record_parent_action(db._conn, U, 'undo', legacy_ref='event:e1',
+                         at='2026-10-21T09:00:00Z')
+    record_parent_action(db._conn, U, 'hide', legacy_ref='event:e1',
+                         at='2026-10-21T10:00:00+02:00')
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] is None

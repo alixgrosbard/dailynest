@@ -42,7 +42,11 @@ LOOKBACK_DAYS = 120
 STORE_NOTE = (
     'Built from stored rows: created_at stands in for each message\'s sent '
     'time; stored events have no place; no thread ids or calendar UIDs are '
-    'stored, so identity falls back to the words rule.')
+    'stored, so identity falls back to the words rule. Parent Fix It edits '
+    'are rewound for earlier nights from their own history. MACHINE edits '
+    'are not: the date check, an admin date correction, our own title '
+    'rewrites and kid relabels change the stored row in place with no '
+    'history, so an earlier night may read the row as it is today.')
 
 
 def _rows(db, table, user_id, since_iso, strict=False):

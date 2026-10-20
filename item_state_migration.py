@@ -351,41 +351,52 @@ def _old_path_dismissed_since(conn, user_id, kind, legacy_id, since):
     return any(t0 is None or (as_time(r[0]) or t0) > t0 for r in rows)
 
 
-def _replay(state, kind, actions):
-    """The old row's fields after these actions, in order, with Undo
-    taking back the last action (a Done, a Hide or a correction).
-    Returns (new_state, not_mirrorable_action_ids)."""
+def _replay(state, kind, actions, blocked=()):
+    """The old row's fields after these actions, in order. Undo takes back
+    the last action, whatever it was: a Done, a Hide, a correction, and
+    also a correction that cannot be copied back (a place) or an action
+    held back because the old path changed one of its rows. Those still
+    take a place in the undo order, so a later Undo never eats the wrong
+    fix. Returns (new_state, ids that must NOT be marked copied)."""
+    from item_state import as_time
     state = dict(state)
     stack, uncopyable = [], set()
     for a in actions:
+        aid = a['action_id']
         action, role, value = a['action'], a.get('role') or '', a.get(
             'value') or ''
         at = a.get('at') or ''
         if action == 'undo':
             if stack:
-                for f, prev in stack.pop():
+                entry = stack.pop()
+                if not entry['copyable']:
+                    uncopyable.add(aid)    # undoing something never copied
+                for f, prev in entry['changes']:
                     state[f] = prev
             else:
                 # Nothing on the new path to take back: it un-hides or
                 # un-does the old row only if that happened before the Undo.
-                from item_state import as_time
                 t = as_time(at)
-                for f, clear in (('dismissed_at', ''), ('done_at', '')):
+                for f in ('dismissed_at', 'done_at'):
                     when = as_time(state.get(f))
                     if state.get(f) and t and when and when <= t:
-                        state[f] = clear
+                        state[f] = ''
                         if f == 'done_at' and 'done' in state:
                             state['done'] = ''
             continue
-        changes = []
+        if aid in blocked:
+            stack.append({'changes': [], 'copyable': False})
+            uncopyable.add(aid)
+            continue
+        changes = None
         if action == 'done' and kind == 'action':
-            if state['done'] != '1':
-                changes = [('done', '1'), ('done_at', at)]
+            changes = [] if state['done'] == '1' else [
+                ('done', '1'), ('done_at', at)]
         elif action in ('hide', 'done'):
             # An event has no done column; Done is "gone from my letter".
             # An earlier hide keeps its own time.
-            if not state['dismissed_at']:
-                changes = [('dismissed_at', at or 'unknown')]
+            changes = [] if state['dismissed_at'] else [
+                ('dismissed_at', at or 'unknown')]
         elif action == 'correct' and role == 'kid':
             changes = [('child_name', value)]
         elif action == 'correct' and role == 'event_day' and kind == 'event':
@@ -398,11 +409,13 @@ def _replay(state, kind, actions):
             changes = [('end_time', value[:10] + state['end_time'][10:])]
         elif action == 'correct' and role == 'deadline' and kind == 'action':
             changes = [('deadline', value)]
-        else:
+        if changes is None:
             # A place correction has no old column to go back to.
-            uncopyable.add(a['action_id'])
+            stack.append({'changes': [], 'copyable': False})
+            uncopyable.add(aid)
             continue
-        stack.append([(f, state[f]) for f, _ in changes])
+        stack.append({'changes': [(f, state[f]) for f, _ in changes],
+                      'copyable': True})
         for f, v in changes:
             state[f] = v
     return state, uncopyable
@@ -451,68 +464,89 @@ def _record_actions(conn, user_id=None):
     if user_id is not None:
         sql += ' AND user_id = ?'
         args += (str(user_id),)
-    cur = conn.execute(sql + ' ORDER BY user_id, at, seq', args)
+    cur = conn.execute(sql, args)
     cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
+    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    from item_state import as_time
+    # Real time, never text: "10:00+02:00" is before "09:00Z". Unknown
+    # times keep their sequence after the known ones.
+    rows.sort(key=lambda r: (str(r['user_id']),
+                             as_time(r.get('at')) is None,
+                             as_time(r.get('at')) or datetime.min,
+                             str(r.get('seq') or '')))
+    return rows
 
 
 def _mirror_all(conn, actions, household_of, stamp):
-    """Group actions by the old row they touch, replay each row's actions
-    in order onto its current state, and write once. An action is marked
-    copied only when every row it touches took it (or already showed it);
-    a missing row, a later old-path change or an uncopyable correction
-    leaves it unmarked, so nothing is ever claimed that did not happen."""
+    """Copy parent actions back, one old row at a time.
+
+    1. Every action's rows are read. A row the old path changed after the
+       action (its baseline no longer matches, or a dismiss signal is
+       newer) holds that action back on EVERY row of its record, so a Hide
+       on a two-row record is never re-applied to the other row after the
+       parent undid it on the old path.
+    2. Each row replays its actions in order (held-back and uncopyable
+       ones keep their place in the undo order) and is written once.
+    3. An action is marked copied only when every one of its rows took it
+       or already showed it."""
     per_ref, refs_of = {}, {}
     for a in actions:
         refs = _legacy_refs(conn, a['user_id'], a)
         refs_of[a['action_id']] = refs
         for ref in refs:
             per_ref.setdefault((a['user_id'], ref), []).append(a)
-    counts, ok = {}, {}
+    counts, bad, uncop = {}, set(), set()
 
-    def note(outcome, ids):
-        counts[outcome] = counts.get(outcome, 0) + 1
-        for i in ids:
-            ok.setdefault(i, True)
-            if outcome not in ('mirrored', 'already'):
-                ok[i] = False
+    def note(outcome, n=1):
+        counts[outcome] = counts.get(outcome, 0) + n
 
+    rows, blocked = {}, set()
     for (user_id, ref), acts in per_ref.items():
-        ids = [a['action_id'] for a in acts]
         kind, legacy_id = _split_ref(ref)
-        hh = household_of(user_id)
-        if not kind:
-            note('missing', ids)
-            continue
-        table, key = _TABLE[kind]
-        row = _legacy_row(conn, table, key, legacy_id, user_id, hh)
+        row = None
+        if kind:
+            table, key = _TABLE[kind]
+            row = _legacy_row(conn, table, key, legacy_id, user_id,
+                              household_of(user_id))
         if row is None:
-            note('missing', ids)
+            note('missing')
+            bad.update(a['action_id'] for a in acts)
             continue
         current = _state(row, kind)
-        first = acts[0]
-        baseline = json.loads(first['baseline']) if first.get(
-            'baseline') else None
-        if (baseline is not None and baseline != current) or \
-                _old_path_dismissed_since(conn, user_id, kind, legacy_id,
-                                          first.get('at')):
-            # The old path changed this row after the tap (an Undo, a new
-            # Hide, a Fix It): its answer stands.
-            note('later_change', ids)
+        rows[(user_id, ref)] = (kind, legacy_id, current)
+        for a in acts:
+            base = json.loads(a['baseline']) if a.get('baseline') else None
+            # Only the first action's baseline is the row before the new
+            # path touched it; later baselines were taken before rollback
+            # too, so the same comparison holds for them.
+            if (base is not None and base != current) or \
+                    _old_path_dismissed_since(conn, user_id, kind, legacy_id,
+                                              a.get('at')):
+                blocked.add(a['action_id'])
+    if blocked:
+        note('later_change', len(blocked))
+    for (user_id, ref), acts in per_ref.items():
+        if (user_id, ref) not in rows:
             continue
-        after, uncopyable = _replay(current, kind, acts)
-        wrote = _write(conn, kind, legacy_id, user_id, hh, current, after)
-        note('mirrored' if wrote else 'already',
-             [i for i in ids if i not in uncopyable])
-        if uncopyable:
-            note('not_mirrorable', list(uncopyable))
+        kind, legacy_id, current = rows[(user_id, ref)]
+        after, uncopyable = _replay(current, kind, acts, blocked)
+        bad.update(uncopyable)
+        uncop.update(uncopyable - blocked)
+        if all(a['action_id'] in blocked for a in acts):
+            continue
+        wrote = _write(conn, kind, legacy_id, user_id,
+                       household_of(user_id), current, after)
+        note('mirrored' if wrote else 'already')
+    if uncop:
+        note('not_mirrorable', len(uncop))
     for a in actions:
         if not refs_of[a['action_id']]:
-            note('missing', [a['action_id']])
-    for action_id, good in ok.items():
-        if good:
+            note('missing')
+            bad.add(a['action_id'])
+    for a in actions:
+        if a['action_id'] not in bad:
             conn.execute('UPDATE family_item_parent_actions SET mirrored_at '
-                         '= ? WHERE action_id = ?', (stamp, action_id))
+                         '= ? WHERE action_id = ?', (stamp, a['action_id']))
     return counts
 
 

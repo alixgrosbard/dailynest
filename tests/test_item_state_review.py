@@ -35,7 +35,7 @@ def test_p5_paid_program_signup_closes_payment():
     assert pay.status==OPEN and len(s.records)==2
 
 def test_p6_confirmation_kid_in_text_closes_sibling():
-    s=build(U,[task('Register for fall soccer','2026-10-20',kid='Mira',message_id='a',sent_at='2026-10-01T09:00'),
+    s=build(U,[task('Register for fall soccer',kid='Mira',message_id='a',sent_at='2026-10-01T09:00'),
                task('Thanks for registering Theo for fall soccer',message_id='b',sent_at='2026-10-02T09:00')],kids=KIDS)
     r=[r for r in s.records.values()][0]
     assert r.status==OPEN
@@ -77,15 +77,15 @@ def test_change_words_in_the_newsletter_subject_never_move_an_item():
 
 # --- second review round (2026-10-20) ---
 def test_a_signup_confirmed_swallowed():
-    s=build(U,[task('Sign up for chess club','2026-10-20',sent_at='2026-10-01T09:00',message_id='a'),
+    s=build(U,[task('Sign up for chess club',sent_at='2026-10-01T09:00',message_id='a'),
                task('Sign-up confirmed for chess club',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
     assert [r.status for r in s.records.values()]==[DONE]
 def test_a2_rsvp_received():
-    s=build(U,[task("RSVP to Lila's birthday party",'2026-10-20',sent_at='2026-10-01T09:00',message_id='a'),
+    s=build(U,[task("RSVP to Lila's birthday party",sent_at='2026-10-01T09:00',message_id='a'),
                task("RSVP received for Lila's birthday party",sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
     assert [r.status for r in s.records.values()]==[DONE]
 def test_a3_order_confirmed():
-    s=build(U,[task("Order the yearbook",'2026-10-20',sent_at='2026-10-01T09:00',message_id='a'),
+    s=build(U,[task("Order the yearbook",sent_at='2026-10-01T09:00',message_id='a'),
                task("Order confirmed: yearbook",sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
     assert [r.status for r in s.records.values()]==[DONE]
 def test_b_move_long_gap():
@@ -112,7 +112,7 @@ def test_e2_untimed_repeat_with_place_word():
                ev('Spring concert at Lincoln Hall','2026-11-05',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
     assert len(s.records)==1
 def test_f_kid_named_will():
-    s=build(U,[task('Register for fall soccer','2026-10-20',kid='Mira',sent_at='2026-10-01T09:00',message_id='a'),
+    s=build(U,[task('Register for fall soccer',kid='Mira',sent_at='2026-10-01T09:00',message_id='a'),
                task("Thanks for registering Mira for fall soccer",text='You will get a schedule soon',sent_at='2026-10-02T09:00',message_id='b')],kids=('Mira','Will'))
     assert [r.status for r in s.records.values()]==[DONE]
 
@@ -163,7 +163,7 @@ def test_a_full_confirmation_still_closes_it():
                        sent_at='2026-10-01T09:00'),
                   task('Tsunami soccer tryouts',
                        text="Jack, you're registered for Tsunami soccer "
-                            "tryouts.", message_id='b',
+                            "tryouts on Oct 20.", message_id='b',
                        sent_at='2026-10-05T09:00')], kids=KIDS3)
     (rec,) = [r for r in s.records.values() if r.kind == 'task']
     assert rec.status == DONE
@@ -308,3 +308,122 @@ def test_times_compare_as_times_not_strings():
     assert _newer('2026-10-02T09:00:00Z', '2026-10-02 08:30:00')
     assert not _newer('2026-10-02T09:00:00+02:00', '2026-10-02 08:30:00')
     assert not _newer('', '2026-10-02')
+
+
+# --- fifth review round: coordinator re-review of 204f2da (2026-10-20) ---
+
+import pytest  # noqa: E402,I001
+
+
+@pytest.mark.parametrize('text', [
+    'Thanks for your order! Your balance is still due.',
+    "Thank you for your payment. Mira's soccer fee is still outstanding.",
+    'Payment received: $0 of $40.',
+    'Your card was declined. Payment received? No.',
+    'Payment processed and refunded in full.',
+])
+def test_a_receipt_that_says_unsettled_never_closes(text):
+    s = build(U, [task("Pay Mira's soccer fee", kid='Mira', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task("Mira's soccer fee", text=text, message_id='b',
+               sent_at='2026-10-05T09:00'))
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_a_receipt_for_another_purchase_never_closes_the_fee():
+    s = build(U, [task("Pay Mira's soccer fee", kid='Mira', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task("Mira's soccer uniform",
+               text="Payment successful for Mira's soccer uniform.",
+               message_id='b', sent_at='2026-10-05T09:00'))
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_a_day_stated_in_the_receipt_words_must_be_the_tasks_day():
+    s = build(U, [task('Sign up for the pottery class', '2026-10-27',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Pottery class',
+                       text="You're registered for the Oct 20 pottery class.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_no_day_proof_no_close():
+    s = build(U, [task('Sign up for the pottery class', '2026-10-27',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Pottery class',
+                       text="You're registered for the pottery class.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_a_shared_thread_is_day_proof():
+    s = build(U, [task('Sign up for the pottery class', '2026-10-27',
+                       message_id='a', thread_id='t1',
+                       sent_at='2026-10-01T09:00'),
+                  task('Pottery class',
+                       text="You're registered for the pottery class.",
+                       message_id='b', thread_id='t1',
+                       sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == DONE
+
+
+def test_two_calendar_uids_never_merge_by_words():
+    s = build(U, [ev('Swim lesson', '2026-10-13', ics_uid='uid-a',
+                     message_id='a', sent_at='2026-10-01T09:00'),
+                  ev('Swim lesson', '2026-10-13', ics_uid='uid-b',
+                     message_id='b', sent_at='2026-10-02T09:00')], kids=KIDS)
+    assert len(s.records) == 2
+
+
+@pytest.mark.parametrize('a, b', [
+    ('Party for Will', 'Party for Mia'),
+    ("Will's birthday party", 'Birthday party for Mia'),
+    ('Birthday party (Will)', 'Birthday party (Mia)'),
+    ("will's party", "mia's party"),
+])
+def test_different_peoples_parties_stay_two(a, b):
+    s = build(U, [ev(a, '2026-11-07', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  ev(b, '2026-11-07', message_id='b',
+                     sent_at='2026-10-02T09:00')], kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_undo_after_a_newer_school_move_gives_the_schools_day():
+    s = build(U, [ev('Book fair', '2026-10-14', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:e1'),
+                  ev('Book fair moved to Oct 21', '2026-10-21',
+                     message_id='b', sent_at='2026-10-08T09:00')],
+              [ParentAction('correct', at='2026-10-02T09:00',
+                            legacy_id='event:e1', role=EVENT_DAY,
+                            value='2026-10-15'),
+               ParentAction('undo', at='2026-10-09T09:00',
+                            legacy_id='event:e1')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.day() == '2026-10-21'
+    assert rec.facts[EVENT_DAY].message_id == 'b'
+
+
+def test_rsvp_and_pay_stays_a_payment_until_paid():
+    s = build(U, [ev('Class party', '2026-10-30', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  task('RSVP and pay $20 for the class party', '2026-10-25',
+                       message_id='a', sent_at='2026-10-01T09:00')],
+              kids=KIDS)
+    t = [r for r in s.records.values() if r.kind == 'task'][0]
+    assert t.ask_type == 'payment'
+    assert s.why_closed(t, '2026-11-15') == ''
+
+
+def test_store_note_names_machine_edits():
+    import item_state_shadow
+    assert 'MACHINE edits' in item_state_shadow.STORE_NOTE

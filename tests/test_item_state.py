@@ -306,7 +306,7 @@ def test_a_confirmation_closes_the_matching_task_only():
              sent_at='2026-10-01'),
         task('Pay the Harvest Fair fee', '2026-10-30', message_id='m1',
              sent_at='2026-10-01'),
-        task('Harvest Fair', text='Thanks for registering! You are registered.',
+        task('Harvest Fair', text='You are registered for the Oct 30 fair.',
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     status = {r.ask_type: r.status for r in s.records.values()}
@@ -319,7 +319,7 @@ def test_a_payment_receipt_closes_the_payment_not_the_signup():
              sent_at='2026-10-01'),
         task('Pay the Harvest Fair fee', '2026-10-30', message_id='m1',
              sent_at='2026-10-01'),
-        task('Harvest Fair fee', text='Payment received. Thank you.',
+        task('Harvest Fair fee', text='Payment received for Oct 30. Thank you.',
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     status = {r.ask_type: r.status for r in s.records.values()}
@@ -349,8 +349,7 @@ def test_a_confirmation_naming_no_kid_with_two_siblings_closes_nothing():
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     assert all(r.status == OPEN for r in s.records.values())
-    assert s.unresolved[-1]['why'] == (
-        'confirmation_names_no_kid_and_siblings_match')
+    assert s.unresolved[-1]['why'] == 'receipt_matches_nothing'
 
 
 def test_a_confirmation_for_another_booking_closes_nothing():
