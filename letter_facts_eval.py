@@ -276,6 +276,10 @@ def build_case(case: dict) -> dict:
             _seed_other_account(db, case['other_account'], letter_day)
         uid = _make_family(db, FAMILY_EMAIL, 'Sam', kids, timezone)
 
+        if case.get('path') == 'fact_copy':
+            return _build_fact_copy_case(case, db, uid, emails, kids, timezone,
+                                         letter_day)
+
         writer_payload = case.get('writer')
         client = None if live else object()
         if not live:
@@ -327,6 +331,50 @@ def build_case(case: dict) -> dict:
                 'stored': stored, 'error': '',
                 'writer': writer_identity() if live else {'vendor': 'canned',
                                                           'model': ''}}
+
+
+def _build_fact_copy_case(case: dict, db, uid: str, emails: List[dict],
+                          kids: List[dict], timezone: str,
+                          letter_day: str) -> dict:
+    """A case for the fact-copy shadow path (fact_copy.py): the writer's
+    rows point at spans; code copies every fact and the same renderer
+    prints the letter. Nothing is stored: the path is shadow only, so
+    ``stored`` is empty and a case may not ask ``expect_stored``.
+
+    An email marked ``"mailbox": "other"`` belongs to another account."""
+    import fact_copy
+    from digest_sender import DigestSender
+    import letter_standard
+    from datetime import timedelta
+
+    other_uid = ''
+    for i, em in enumerate(case.get('emails') or []):
+        if em.get('mailbox') == 'other':
+            if not other_uid:
+                other_uid = db.create_user(OTHER_EMAIL, f'google-{OTHER_EMAIL}',
+                                           display_name='Other')
+            emails[i]['source_mailbox_user_id'] = other_uid
+    children = db.get_user_children(uid) or kids
+    parsed = fact_copy.build_letter(case.get('fact_writer') or {}, emails,
+                                    children, uid, timezone, letter_day)
+    if parsed.get('error'):
+        return {'error': parsed['error'], 'error_code': parsed.get('error_code') or '',
+                'parsed': parsed, 'html': '', 'rows': [], 'hidden': [],
+                'rows_returned_with_error': 0}
+    sender = DigestSender(None, 'https://dailynest.io', db, uid)
+    day = date.fromisoformat(letter_day)
+    sender._v2_local_now_cache = datetime(day.year, day.month, day.day, 7, 0)
+    sender._evening_letter_active_cache = False
+    sender._cached_user_email = FAMILY_EMAIL
+    html = sender._generate_html_v2_one_brain(parsed, len(emails))
+    letter = letter_standard.parse(html, letter_day=day,
+                                   sent_at=sender._v2_local_now_cache
+                                   + timedelta(minutes=1))
+    return {'parsed': parsed, 'html': html,
+            'rows': [_row_view(r, parsed) for r in letter['rows']],
+            'hidden': [_row_view(r, parsed) for r in letter['hidden_rows']],
+            'stored': [], 'error': '',
+            'writer': {'vendor': 'canned', 'model': '', 'path': 'fact_copy'}}
 
 
 def _norm(s) -> str:

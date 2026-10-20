@@ -39,7 +39,12 @@ def test_every_case_has_a_type_and_at_least_one_expectation():
         assert case['type'] in lfe.TYPES, case['id']
         assert case.get('expect'), f"{case['id']} checks nothing"
         assert case.get('emails'), f"{case['id']} has no emails"
-        if not case.get('needs_model'):
+        if case.get('path') == 'fact_copy':
+            assert (case.get('fact_writer') or {}).get('rows'), (
+                f"{case['id']} has no fact-copy writer rows")
+            assert not case.get('expect_stored'), (
+                f"{case['id']}: the fact-copy path is shadow only and stores nothing")
+        elif not case.get('needs_model'):
             assert case.get('writer') is not None, f"{case['id']} has no writer rows"
 
 

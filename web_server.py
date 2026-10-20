@@ -25139,6 +25139,66 @@ def admin_grader_captures():
             'captures': grader_capture.list_captures(user['id'])}
 
 
+_FACT_COPY_LOCK = threading.Lock()
+
+
+@app.route('/admin/fact-copy/shadow')
+def admin_fact_copy_shadow():
+    """The fact-copy letter path in shadow (fact_copy.py, slice 2 of the
+    letter accuracy rebuild). Never mails, never writes a customer table.
+
+    Usage: /admin/fact-copy/shadow?key=$ADMIN_KEY&user=EMAIL|all
+               dry: each capture family's Oct 15 capture and whether it is
+               complete; no model call
+           &day=YYYY-MM-DD or &file=NAME.json picks another capture
+           &execute=1 runs one writer call per family in the background
+               and saves the shadow letter plus a side-by-side page to
+               /admin/oneshot-shadows; refused while any letter is being
+               written, one run at a time
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    import grader_capture
+    import fact_copy_compare
+    raw = (request.args.get('user') or '').strip().lower()
+    if not raw:
+        return {'error': 'user= is required',
+                'families': sorted(grader_capture.CAPTURE_ACCOUNTS)}, 400
+    emails = (sorted(grader_capture.CAPTURE_ACCOUNTS) if raw == 'all' else [raw])
+    day = (request.args.get('day') or fact_copy_compare.PILOT_DAY).strip()
+    file = (request.args.get('file') or '').strip()
+    execute = request.args.get('execute') == '1'
+    db = Database()
+    if not execute:
+        return {'dry_run': True, 'families': [
+            fact_copy_compare.shadow_for_family(db, e, file=file, day=day)
+            for e in emails]}
+    import send_window
+    running, err = send_window.digests_in_flight(db)
+    if err or running:
+        return {'started': False,
+                'reason': 'a letter is being written right now' if running
+                else f'could not tell whether a letter is being written ({err})'}, 409
+    if not _FACT_COPY_LOCK.acquire(blocking=False):
+        return {'started': False, 'reason': 'a fact-copy run is already going'}, 409
+
+    def _run():
+        try:
+            for e in emails:
+                try:
+                    res = fact_copy_compare.shadow_for_family(
+                        Database(), e, file=file, day=day, execute=True)
+                    print(f'[fact-copy] done {json.dumps(res, default=str)[:1500]}')
+                except Exception as exc:  # noqa: BLE001
+                    print(f'[fact-copy] {e.split("@")[0][:3]}... failed: {exc!r}')
+        finally:
+            _FACT_COPY_LOCK.release()
+
+    threading.Thread(target=_run, daemon=True, name='fact-copy-shadow').start()
+    return {'started': True, 'families': len(emails),
+            'read_it_at': '/admin/oneshot-shadows'}
+
+
 @app.route('/admin/oneshot-shadows')
 def admin_oneshot_shadows():
     """Digest 2.0 shadow copies: list saved copies + fire a founder-only
