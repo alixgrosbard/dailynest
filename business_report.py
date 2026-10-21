@@ -581,7 +581,133 @@ def _yesterday_renewal_plan(db, now):
     if observed.tzinfo is None:
         observed = observed.replace(tzinfo=ET)
     target_day = observed.astimezone(ET).date() - timedelta(days=1)
-    return _renewal_plan_for_day(db, target_day, observed)
+    # Historical totals come from the durable send ledger and provider events.
+    # The live planner is retained only as a hint about sends that may need review.
+    return _renewal_history_for_day(db, target_day, observed)
+
+
+def _renewal_history_for_day(db, target_day, observed):
+    from business_report_data import _read_query, _as_datetime, _email
+    import db_portable
+
+    start = datetime.combine(target_day, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=1)
+    end = start + timedelta(days=4)
+    lo, hi = (start.replace(tzinfo=None).isoformat(timespec="seconds"),
+              end.replace(tzinfo=None).isoformat(timespec="seconds"))
+    try:
+        sends = _read_query(db, """SELECT s.id, s.user_id, s.campaign, s.step,
+                    s.episode_id, s.send_status, s.provider_message_id, s.created_at,
+                    u.email, u.timezone
+                FROM lifecycle_sends s LEFT JOIN users u ON u.id=s.user_id
+                WHERE s.campaign IN ('gmail_renewal','gmail_renewal_recovery')
+                  AND s.created_at >= {lo} AND s.created_at < {hi}
+                ORDER BY s.created_at""".format(
+                    lo=db_portable.ts("?", db), hi=db_portable.ts("?", db)), (lo, hi))
+        event_stamp = db_portable.ts("COALESCE(occurred_at,received_at)", db)
+        events = _read_query(db, f"""SELECT resend_message_id,event_type,recipient_email,user_id,
+                    occurred_at,received_at FROM email_events
+                WHERE {event_stamp} >= {db_portable.ts('?', db)}
+                  AND {event_stamp} < {db_portable.ts('?', db)}""", (lo, hi))
+        cycles = _read_query(db, """SELECT user_id,expiry_date,link_opened_at,consent_completed_at
+                FROM gmail_renewal_cycles WHERE link_opened_at IS NOT NULL OR consent_completed_at IS NOT NULL""")
+        outreach = _read_query(db, """SELECT user_id,expiry_date,link_opened_at,consent_completed_at
+                FROM gmail_renewal_outreach WHERE link_opened_at IS NOT NULL OR consent_completed_at IS NOT NULL""")
+    except Exception:
+        return {"status": "unavailable", "target_day": target_day.isoformat(), "items": []}
+
+    by_message = {}
+    for event in events:
+        key = (str(event.get("resend_message_id") or "").strip(), _email(event.get("recipient_email")))
+        by_message.setdefault(key, []).append(event)
+    consent_rows = cycles + outreach
+    observed_utc = observed.astimezone(timezone.utc) if observed.tzinfo else observed.replace(tzinfo=ET).astimezone(timezone.utc)
+    counts = {"accepted": 0, "delivered": 0, "opened": 0, "clicked": 0,
+              "bounced": 0, "provider_failed": 0, "provider_unknown": 0,
+              "send_failed": 0, "send_unknown": 0, "unclassified": 0,
+              "button_visits": 0, "consent_completed": 0}
+    seen_buttons, seen_completions = set(), set()
+    classified_sends = 0
+    for send in sends:
+        try:
+            if not send.get("email") or not send.get("timezone"):
+                counts["unclassified"] += 1
+                continue
+            zone = ZoneInfo(_text(send.get("timezone")))
+            sent_candidates = [e for e in by_message.get((str(send.get("provider_message_id") or "").strip(),
+                _email(send.get("email"))), []) if not e.get("user_id") or str(e.get("user_id")) == str(send.get("user_id"))]
+            sent_events = [e for e in sent_candidates if str(e.get("event_type") or "").lower() == "email.sent"
+                           and (stamp := _as_datetime(e.get("occurred_at") or e.get("received_at")))
+                           and stamp <= observed_utc]
+            # created_at is the durable claim time; provider sent time is more exact when present.
+            sent_at = max((_as_datetime(e.get("occurred_at")) for e in sent_events
+                           if _as_datetime(e.get("occurred_at"))), default=None)
+            sent_at = sent_at or _as_datetime(send.get("created_at"))
+            if not sent_at or sent_at.astimezone(zone).date() != target_day:
+                continue
+        except Exception:
+            counts["unclassified"] += 1
+            continue
+        classified_sends += 1
+        provider_id = str(send.get("provider_message_id") or "").strip()
+        accepted = str(send.get("send_status") or "").lower() == "sent" and bool(provider_id)
+        if not accepted:
+            status = str(send.get("send_status") or "").lower()
+            if status in ("failed", "suppressed"):
+                counts["send_failed"] += 1
+            elif status in ("unknown", "claimed", "needs_attention") or not provider_id:
+                counts["send_unknown"] += 1
+            continue
+        counts["accepted"] += 1
+        events_for_send = [e for e in by_message.get((provider_id, _email(send.get("email"))), [])
+                           if not e.get("user_id") or str(e.get("user_id")) == str(send.get("user_id"))]
+        kinds = {str(e.get("event_type") or "").lower() for e in events_for_send
+                 if (event_at := _as_datetime(e.get("occurred_at") or e.get("received_at")))
+                 and sent_at <= event_at <= observed_utc}
+        if kinds & {"email.delivered", "delivered"}:
+            counts["delivered"] += 1
+        if kinds & {"email.opened", "opened"}:
+            counts["opened"] += 1
+        if kinds & {"email.clicked", "clicked"}:
+            counts["clicked"] += 1
+        if kinds & {"email.bounced", "bounced"}:
+            counts["bounced"] += 1
+        if kinds & {"email.failed", "failed", "email.suppressed", "suppressed"}:
+            counts["provider_failed"] += 1
+        if not kinds & {"email.delivered", "delivered", "email.bounced", "bounced",
+                        "email.failed", "failed", "email.suppressed", "suppressed"}:
+            counts["provider_unknown"] += 1
+        episode = str(send.get("episode_id") or "")
+        expiry = episode
+        if send.get("campaign") == "gmail_renewal_recovery":
+            event_at = _as_datetime(episode)
+            if not event_at:
+                continue
+            expiry = event_at.astimezone(zone).date().isoformat()
+        cycle_key = (str(send.get("user_id")), expiry)
+        matched_proofs = []
+        for proof in consent_rows:
+            if str(proof.get("user_id")) != str(send.get("user_id")):
+                continue
+            if str(proof.get("expiry_date")) != expiry:
+                continue
+            opened_at = _as_datetime(proof.get("link_opened_at"))
+            completed_at = _as_datetime(proof.get("consent_completed_at"))
+            matched_proofs.append((opened_at, completed_at))
+        if any(opened_at and sent_at <= opened_at <= observed_utc for opened_at, _ in matched_proofs):
+            if cycle_key not in seen_buttons:
+                counts["button_visits"] += 1
+                seen_buttons.add(cycle_key)
+        if any(completed_at and sent_at <= completed_at <= observed_utc
+               for _, completed_at in matched_proofs) and cycle_key not in seen_completions:
+            counts["consent_completed"] += 1
+            seen_completions.add(cycle_key)
+    # A planner row is not evidence of a historical send. Use it only for a cautious follow-up warning.
+    projection = _renewal_plan_for_day(db, target_day, observed)
+    return {"status": "partial" if counts["unclassified"] else "available",
+            "target_day": target_day.isoformat(), "items": [], "historical_rows": classified_sends,
+            "projection_status": projection.get("status"),
+            "projection_items": projection.get("items", []) if projection.get("status") == "available" else [],
+            **counts}
 
 
 def _renewal_stage_label(item):
@@ -696,8 +822,51 @@ def _renewal_yesterday_lines(plan):
     past flag or account state. A provider receipt does not prove delivery.
     """
     day = _text((plan or {}).get("target_day"))
-    if (plan or {}).get("status") != "available":
+    if (plan or {}).get("status") not in ("available", "partial"):
         return [f"We couldn't check yesterday's Gmail renewal sends ({day or 'date unknown'})."]
+    if "accepted" in plan:
+        projection_items = [row for row in (plan.get("projection_items") or []) if isinstance(row, Mapping)]
+        projection_unavailable = plan.get("projection_status") != "available"
+        if (not plan.get("historical_rows") and not plan.get("unclassified") and
+                not projection_items and not projection_unavailable):
+            return []
+        lines = [f"Yesterday ({day}): {plan.get('accepted', 0)} accepted by the email provider; "
+                 f"{plan.get('delivered', 0)} delivered, {plan.get('opened', 0)} opened, "
+                 f"{plan.get('clicked', 0)} reported email link clicks, {plan.get('button_visits', 0)} newly recorded first renewal-button visits, "
+                 f"and {plan.get('consent_completed', 0)} completed Google consent(s). "
+                 "Opens and clicks are provider reports, not proof that someone read or renewed. These cohort results are current as of this report. Acceptance means a provider message ID was saved; delivery and consent are separate records."]
+        if plan.get("bounced"):
+            lines.append(f"{plan['bounced']} bounced at the provider.")
+        if plan.get("provider_failed"):
+            lines.append(f"{plan['provider_failed']} provider failed or suppressed.")
+        if plan.get("provider_unknown"):
+            lines.append(f"{plan['provider_unknown']} accepted message(s) have no provider delivery result recorded.")
+        if plan.get("send_failed"):
+            lines.append(f"{plan['send_failed']} send attempt(s) failed before provider acceptance.")
+        if plan.get("send_unknown"):
+            lines.append(f"{plan['send_unknown']} send attempt(s) have an unknown or incomplete result.")
+        if plan.get("unclassified"):
+            lines.append(f"We could not place {plan['unclassified']} send attempt(s) on a local calendar day because account details were missing.")
+        if plan.get("status") == "partial":
+            lines.append("Some historical sends could not be classified, so these totals may be incomplete.")
+        if projection_unavailable:
+            lines.append("We couldn't check whether any renewal emails were due but missed yesterday.")
+        # Keep projection warnings separate from the historical totals.
+        rows = projection_items
+        possible = [row for row in rows if row.get("status") == "planned"]
+        needs_review = [row for row in rows if row.get("status") == "held" and
+                        (_text(row.get("hold_reason")) == "send_needs_review" or
+                         _text(row.get("hold_reason")).startswith("eligibility_error:"))]
+        held = [row for row in rows if row.get("status") == "held" and row not in needs_review]
+        if held:
+            lines.append(f"Held by current checks: {len(held)} possible renewal email(s); the old reason may have differed.")
+        for item in possible:
+            who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+            lines.append(f"Possible missed send: {_renewal_stage_label(item)} for {who} has no accepted send in the historical ledger.")
+        for item in needs_review:
+            who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+            lines.append(f"Send result needs review: {_renewal_stage_label(item)} for {who} has no confirmed provider receipt.")
+        return lines
     rows = [row for row in ((plan or {}).get("items") or []) if isinstance(row, Mapping)]
     if not rows:
         return []
