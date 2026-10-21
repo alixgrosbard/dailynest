@@ -8,6 +8,7 @@ installed to run these.
 import gzip
 import os
 import sqlite3
+import tempfile
 from datetime import date, datetime, timezone
 
 import pytest
@@ -150,6 +151,50 @@ def test_gzip_then_encrypt_then_reverse_matches_snapshot(tmp_path, r2):
     conn = sqlite3.connect(out)
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == 'ok'
     assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 2
+    conn.close()
+
+
+@pytest.mark.sqlite_only("backs up the SQLite database file; on Postgres the backup path is a different job (pg_dump) and short-circuits")
+def test_sqlite_backup_stages_all_files_in_temp_dir_and_cleans_up(
+        tmp_path, r2, monkeypatch):
+    """Keep the live disk clear by staging and cleaning every backup file
+    outside the SQLite database directory, while preserving a restorable copy."""
+    source_dir = tmp_path / 'persistent'
+    staging_dir = tmp_path / 'temporary'
+    source_dir.mkdir()
+    staging_dir.mkdir()
+    src = str(source_dir / 'live.db')
+    _make_db(src)
+    monkeypatch.setenv('DATABASE_PATH', src)
+    monkeypatch.setattr(tempfile, 'tempdir', str(staging_dir))
+
+    created_dirs = []
+    real_mkstemp = tempfile.mkstemp
+
+    def record_mkstemp_dir(*args, **kwargs):
+        created_dirs.append(kwargs.get('dir'))
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, 'mkstemp', record_mkstemp_dir)
+    summary = bk.run_backup()
+
+    assert summary['ok'] is True, summary
+    assert len(created_dirs) == 3
+    assert {os.path.abspath(path) for path in created_dirs} == {
+        str(staging_dir.resolve())
+    }
+    assert sorted(path.name for path in source_dir.iterdir()) == ['live.db']
+    assert list(staging_dir.iterdir()) == []
+
+    from cryptography.fernet import Fernet
+    token = r2.store[summary['key']]
+    gz = Fernet(os.environ['BACKUP_ENCRYPTION_KEY'].encode()).decrypt(token)
+    restored = str(tmp_path / 'restored.db')
+    with open(restored, 'wb') as f:
+        f.write(gzip.decompress(gz))
+    conn = sqlite3.connect(restored)
+    assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+    assert conn.execute('SELECT COUNT(*) FROM users').fetchone()[0] == 2
     conn.close()
 
 
