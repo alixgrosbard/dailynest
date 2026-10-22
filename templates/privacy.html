@@ -19,7 +19,7 @@
 {% block content %}
 <div style="padding: 40px 0; max-width: 640px; margin: 0 auto;">
     <h1 style="margin-bottom: 4px;">Privacy Policy</h1>
-    <p class="text-muted" style="margin-bottom: 32px;">Last updated: September 15, 2026</p>
+    <p class="text-muted" style="margin-bottom: 32px;">Last updated: October 20, 2026</p>
 
     <div style="font-size: 15px; line-height: 1.7; color: var(--text);">
 
@@ -28,7 +28,7 @@
 
     <h2>What Data We Access</h2>
     <p>When you sign in with Google, DailyNest requests access to:</p>
-    <p><strong>Gmail (read only):</strong> We read your incoming emails to identify kid-related content (school newsletters, activity schedules, medical appointments, etc.). We request read-only access and cannot send, modify, or delete any emails in your Gmail account. To decide what is about your children, our AI reads the recent emails in your inbox (Gmail's Social tab is skipped); emails it judges unrelated are not saved, summarized, or shown to anyone. Your daily digest is delivered from DailyNest's own email service (digest@dailynest.io), not from your Gmail account.</p>
+    <p><strong>Gmail (read only):</strong> We read your incoming emails to identify kid-related content (school newsletters, activity schedules, medical appointments, etc.). We request read-only access and cannot send, modify, or delete any emails in your Gmail account. To decide what is about your children, our AI reads the recent emails in your inbox (Gmail's Social tab is skipped); emails it judges unrelated are not summarized or shown to anyone, and are kept only as the encrypted accuracy copy described below. Your daily digest is delivered from DailyNest's own email service (digest@dailynest.io), not from your Gmail account.</p>
     <p><strong>Google Calendar:</strong> When you tap "Add to Calendar" in your digest, we create a calendar event on your behalf. We do not read or modify your existing calendar events.</p>
     <p><strong>Profile information:</strong> We access your name and email address to personalize your digest and create your account.</p>
 
@@ -39,12 +39,13 @@
     <p><strong>Email metadata:</strong> We store the ID, subject line, and sender of processed emails to avoid duplicate processing and link Digest items to their sources.</p>
     <p><strong>Saved originals:</strong> We keep encrypted copies of forwarded emails used to create your saved items. When saved-original retention for connected inboxes is enabled, we also keep an encrypted snapshot of each email that backs a saved Digest item, solely so you can open its source later. We keep an encrypted copy of a calendar PDF or photo only after you confirm events from that upload, so you can open that source later. We do not archive your whole inbox. A connected-inbox snapshot contains the subject, sender, and available email text and HTML; it may be shortened and does not include the original attachment files. Saved copies are labeled when shown.</p>
     <p><strong>Extracted items:</strong> Events, deadlines, and action items extracted from your emails are stored temporarily to generate your digest and enable calendar integration. Digest content is retained for 30 days for your reference, then automatically deleted.</p>
+    <p><strong>Accuracy copies:</strong> To check that each briefing got its facts right, we keep an encrypted copy of every email and attachment it read for 120 days, then delete it.</p>
 
     <h2>What We Do NOT Do</h2>
     <p>We do not sell, share, or transfer your personal data to third parties for advertising, marketing, or any other purpose unrelated to operating DailyNest.</p>
-    <p>We do not retain an archive of your inbox. The saved copies described above are limited to emails behind your saved items.</p>
+    <p>We do not retain an archive of your whole inbox. Apart from the 120-day accuracy copies, the saved copies described above are limited to emails behind your saved items.</p>
     <p>We do not use your data to train AI models. Your email content is processed by large-language-model APIs from xAI (Grok), Anthropic (Claude), and OpenAI (GPT) to decide what is about your children, pull out events, deadlines, and to-dos, and double-check the finished briefing. Under each provider's API terms, content sent through the API is not used to train their models by default. Retention depends on the provider, API feature, and our account settings. Providers may retain content for service operation, safety, security, or legal obligations, including longer retention in specified circumstances. Their policies are linked below.</p>
-    <p>We do not keep emails unrelated to your children. Deciding which emails are about your kids is itself an AI step: the emails in your recent inbox window are read by the AI to make that call, and the ones it judges unrelated (work, marketing, social notifications) are dropped rather than stored, extracted, or summarized.</p>
+    <p>We do not use emails unrelated to your children in your briefing. Deciding which emails are about your kids is itself an AI step: the emails in your recent inbox window are read by the AI to make that call, and the ones it judges unrelated (work, marketing, social notifications) are not extracted, summarized, or shown to anyone. Like every email a briefing reads, they are kept only as the 120-day accuracy copy.</p>
 
     <h2>Limited Use</h2>
     <p>DailyNest's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy</a>, including the Limited Use requirements. Specifically, we only use Gmail and Calendar data to provide the user-facing features of DailyNest described in this policy. We do not use this data to develop, improve, or train generalized or non-personalized AI or machine learning models. We do not transfer this data to third parties except as necessary to provide or improve the service (processing by the AI providers disclosed below), for security purposes, or to comply with applicable law. We do not sell this data or use it for advertising.</p>
@@ -65,7 +66,7 @@
     <p>OAuth tokens and saved original-email copies are encrypted at rest using Fernet symmetric encryption. Access to a saved inbox copy requires its recorded account or authorized household relationship. All data transmission uses HTTPS/TLS. We follow standard security practices for a web application handling sensitive data.</p>
 
     <h2>Data Retention and Deletion</h2>
-    <p>Processed email metadata and Digest history follow their 30-day cleanup schedule. Saved original-email copies and confirmed-upload copies have a separate purpose: keeping the source available for saved items. They are retained until account deletion rather than being removed by that routine cleanup. Deleting the item's owning account or the account that supplied its saved email removes the copy, including confirmed-upload copies. You can request account deletion by contacting us, which also removes OAuth tokens, preferences, and Digest history.</p>
+    <p>Processed email metadata and Digest history follow their 30-day cleanup schedule. Accuracy copies are deleted 120 days after the briefing that read them, or when you delete your account. Saved original-email copies and confirmed-upload copies have a separate purpose: keeping the source available for saved items. They are retained until account deletion rather than being removed by that routine cleanup. Deleting the item's owning account or the account that supplied its saved email removes the copy, including confirmed-upload copies. You can request account deletion by contacting us, which also removes OAuth tokens, preferences, and Digest history.</p>
 
     <h2>Your Rights</h2>
     <p>You can revoke DailyNest's access to your Google account at any time through your Google Account settings (Security > Third-party apps with account access). This immediately stops all email scanning and digest delivery.</p>
