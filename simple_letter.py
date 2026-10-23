@@ -37,6 +37,8 @@ MEMORY_SECONDS = 45
 MAX_TOKENS = 16000
 # Days ahead the letter looks.
 HORIZON_DAYS = 60
+# A to-do still owed after its day keeps printing this many days.
+TODO_GRACE_DAYS = 3
 # How many of yesterday's titles are shown for continuity.
 LAST_LETTER_TITLES = 80
 # Texts, uploads and forwards keep no readable Gmail original to fetch.
@@ -191,6 +193,15 @@ def _zone_shifted_minutes(quote, minutes, day, family_zone):
             except Exception:
                 continue
     return out
+
+
+def _names_foreign_zone(quote, family_zone):
+    """True when the quote writes a clock in a zone that is not the
+    family's."""
+    for pattern, zone_name in _TZ_WORDS:
+        if zone_name != family_zone.key and re.search(pattern, quote or ''):
+            return True
+    return False
 
 
 def quote_dates(quote, anchor):
@@ -498,6 +509,9 @@ def verify_item(item, numbered, tz, stats):
         out['date'] = out['end_date'] = out['time'] = out['place'] = ''
         return out
     out['source_quote'] = quote
+    if out['place'] and _norm(out['place']) not in evidence:
+        # A place counts only when the email says it, in its words.
+        out['place'] = ''
     sent = msg['sent']
     anchor = sent.astimezone(tz).date() if sent else None
     days = quote_dates(quote, anchor) if anchor else set()
@@ -519,8 +533,13 @@ def verify_item(item, numbered, tz, stats):
         written = _clock_minutes(quote)
         shifted = _zone_shifted_minutes(
             quote, written, _day(out['date']), tz)
-        if wanted and (wanted & (written | shifted)):
-            out['time'] = _format_minutes(next(iter(wanted)))
+        # A quote that names another zone ("1:00 PM PST") only proves the
+        # converted clock; copying the unconverted one is the bug the
+        # writer was told not to make.
+        allowed = shifted if _names_foreign_zone(quote, tz) else written
+        matched = wanted & allowed
+        if matched:
+            out['time'] = _format_minutes(min(matched))
         else:
             out['time'] = ''
             stats['blanked_times'] += 1
@@ -574,6 +593,12 @@ def to_parsed(items, today_iso, email_count):
     events, actions, dropped_past = [], [], 0
     for it in items:
         if it['kind'] == 'todo':
+            due = _day(it['date'])
+            if due is not None and (today - due).days > TODO_GRACE_DAYS:
+                # The letter's usual grace for a to-do still owed after
+                # its day; past that it is over.
+                dropped_past += 1
+                continue
             actions.append({
                 'task': it['title'], 'deadline': it['date'],
                 'child': it['kid'], 'urgency': 'medium',

@@ -230,19 +230,44 @@ def test_mapping_to_the_renderers_fields():
         'Fall Concert', 'No school Friday']
 
 
-def test_past_events_dropped_open_past_todo_kept():
+def test_past_events_dropped_recent_todo_kept_old_todo_dropped():
     email = _email('g1', 'Old', 'Pizza night was Monday, Oct 19 at 6:00 PM. '
-                   'Form was due Friday, Oct 16.', sent='2026-10-14T15:00:00')
+                   'Form was due Wednesday, Oct 21. Fee was due Friday, '
+                   'Oct 16.', sent='2026-10-14T15:00:00')
     items = [
         _item(title='Pizza night', date='2026-10-19', time='6:00 PM',
               date_quote='Pizza night was Monday, Oct 19 at 6:00 PM'),
-        _item(kind='todo', title='Return form', date='2026-10-16', time='',
-              date_quote='Form was due Friday, Oct 16'),
+        _item(kind='todo', title='Return form', date='2026-10-21', time='',
+              date_quote='Form was due Wednesday, Oct 21'),
+        _item(kind='todo', title='Pay fee', date='2026-10-16', time='',
+              date_quote='Fee was due Friday, Oct 16'),
     ]
     parsed, _ = _build(items, [email])
     assert parsed['events'] == []
+    # Two days past is inside the letter's grace; a week past is over.
     assert [a['task'] for a in parsed['action_items']] == ['Return form']
-    assert parsed['_simple_stats']['dropped_past'] == 1
+    assert parsed['_simple_stats']['dropped_past'] == 2
+
+
+def test_unconverted_foreign_zone_time_is_blanked():
+    """Jen Himmel, Oct 20: a 1:00 PM PST party printed as 1:00 PM in
+    New York. Only the converted clock (4:00 PM) is proof."""
+    email = _email('g1', 'Party', "Bode's party is Sunday, Oct 25 at "
+                   '1:00 PM PST.')
+    quote = "Bode's party is Sunday, Oct 25 at 1:00 PM PST"
+    bad, _ = _build([_item(date='2026-10-25', time='1:00 PM',
+                           date_quote=quote, place='')], [email])
+    assert bad['events'][0]['date'] == '2026-10-25'
+    assert bad['events'][0]['time'] == ''
+    ok, _ = _build([_item(date='2026-10-25', time='4:00 PM',
+                          date_quote=quote, place='')], [email])
+    assert ok['events'][0]['time'] == '4:00 PM'
+
+
+def test_place_not_written_in_the_email_is_blanked():
+    parsed, _ = _build([_item(place='Camp Mikell')], [CONCERT])
+    ev = parsed['events'][0]
+    assert ev['date'] == '2026-10-29' and ev['location'] == ''
 
 
 def test_a_multi_day_event_still_running_is_kept():
