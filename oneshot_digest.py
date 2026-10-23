@@ -16116,6 +16116,39 @@ def spawn_shadow(user_id, user_email, model=None):
     return t
 
 
+# The literal bake-off name for the simple letter (simple_letter.py).
+SIMPLE_LETTER_WRITER = 'simple'
+
+
+def _simple_letter_shadow(db, user_id, user_email, emails, children,
+                          today_iso):
+    """The simple letter for the bake-off: build, render, save under
+    /admin/oneshot-shadows. Nothing is sent or stored for the family.
+    Returns a parsed dict shaped like send_shadow_digest's, with
+    `_shadow_html`; never raises."""
+    try:
+        import simple_letter
+        parsed = simple_letter.build_simple_letter(
+            db, user_id, user_email, list(emails or []), children, today_iso)
+        if parsed.get('error'):
+            return parsed
+        html, _text, subject = simple_letter.render_simple_letter(
+            db, user_id, parsed)
+        subject = '[simple letter] ' + (subject or 'DailyNest')
+        try:
+            parsed['_shadow_path'] = save_shadow_artifact(
+                user_email, subject, html)
+        except Exception as e:
+            print(f'[simple-letter] disk save skipped: {e}')
+        parsed['_shadow_html'] = html
+        parsed['_shadow_subject'] = subject
+        return parsed
+    except Exception as e:
+        print(f'[simple-letter] bake-off failed for {user_email}: '
+              f'{type(e).__name__}: {e}')
+        return {'error': f'{type(e).__name__}: {e}'[:300]}
+
+
 def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
                        base_url='https://dailynest.io', emails=None,
                        judge='auto'):
@@ -16181,9 +16214,17 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
     letters = {}
     for model in models:
         started = time.time()
-        parsed = send_shadow_digest(
-            db, user_id, user_email, emails=list(emails or []), days=days,
-            base_url=base_url, model=model, send=False)
+        if model == SIMPLE_LETTER_WRITER:
+            # Founder 2026-10-23: one model call reads the emails (and the
+            # emails behind yesterday's letter) and writes the whole
+            # letter; code only checks each date against a quote. Same
+            # emails, same judge. No draft: there is only one step.
+            parsed = _simple_letter_shadow(
+                db, user_id, user_email, emails, children, today_iso)
+        else:
+            parsed = send_shadow_digest(
+                db, user_id, user_email, emails=list(emails or []),
+                days=days, base_url=base_url, model=model, send=False)
         rows = bakeoff_rows(parsed.get('_shadow_html') or '')
         report = bakeoff_letter_report(
             user_email, model, rows, delivered, children,
@@ -16192,6 +16233,8 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
         report['error'] = (str(parsed.get('error'))[:300]
                            if parsed.get('error') else None)
         report['emails_read'] = parsed.get('_email_count')
+        if parsed.get('_simple_stats'):
+            report['simple'] = parsed['_simple_stats']
         print('[writer-bakeoff] ' + json.dumps(report, separators=(',', ':')))
         results.append(report)
         if rows and not report['error']:

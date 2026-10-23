@@ -25342,7 +25342,7 @@ def admin_writer_bakeoff():
       /admin/writer-bakeoff?key=...&user=EMAIL            (dry)
       /admin/writer-bakeoff?key=...&user=EMAIL&execute=1
       &models=grok-4.6,grok-4.7,sol  (default: today's Grok, newest
-      Grok, ChatGPT Sol)
+      Grok, ChatGPT Sol; add `simple` for the one-call simple letter)
       user=all runs every shadow-allowlist family, one after another;
       user=a@x.com,b@y.com runs just those.
       &judge=auto|anthropic|openai|off picks who grades the letters
@@ -25390,6 +25390,12 @@ def admin_writer_bakeoff():
     try:
         for raw in (raw_models.split(',') if raw_models
                     else oneshot_digest.WRITER_BAKEOFF_MODELS):
+            if (raw or '').strip().lower() == (
+                    oneshot_digest.SIMPLE_LETTER_WRITER):
+                # The simple letter (simple_letter.py): not a model id.
+                if oneshot_digest.SIMPLE_LETTER_WRITER not in models:
+                    models.append(oneshot_digest.SIMPLE_LETTER_WRITER)
+                continue
             m = oneshot_digest.resolve_oneshot_model(raw)
             if m and m not in models:
                 models.append(m)
