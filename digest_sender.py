@@ -6380,11 +6380,6 @@ class DigestSender:
             import row_hygiene as _rh
             if not isinstance(parsed_data, dict) or not _ls.undated_fold_enabled():
                 return parsed_data
-            if parsed_data.get('_render_only'):
-                # A letter whose facts were checked against their emails
-                # (simple_letter.py) is printed as checked: no date is
-                # filled in from a stored calendar after the check.
-                return parsed_data
             cached = getattr(self, '_undated_resolution', None)
             if cached and cached[0] is parsed_data:
                 return cached[1]
@@ -6580,11 +6575,8 @@ class DigestSender:
                 else:
                     events.append(item)
             from letter_date_repair import window_has_closed as _window_closed
-            render_only = bool(projected.get('_render_only'))
             for item in projected.get('action_items') or []:
-                # A render-only letter has no overdue cutoff of its own: a
-                # to-do leaves only when its email says it is over.
-                if (isinstance(item, dict) and not render_only
+                if (isinstance(item, dict)
                         and (_rh.is_stale_todo(item, today_iso)
                              or _window_closed(item, today))):
                     dropped.append(('nothing_past', item.get('task')))
@@ -7611,13 +7603,8 @@ class DigestSender:
             # and the standard's one_fact_one_row folds the rest.
             import letter_standard as _ls_render
             self._weekly_held = []
-            if parsed_data.get('_render_only'):
-                # Facts already checked against their emails are printed
-                # as checked; no fold, merge or collapse runs after.
-                _dropped = []
-            else:
-                _events, _actions, _dropped = _ls_render.one_fact_one_row(
-                    _events, _actions, _kid_names, _org_names)
+            _events, _actions, _dropped = _ls_render.one_fact_one_row(
+                _events, _actions, _kid_names, _org_names)
             _gone_ids = {id(_g) for _g, _k in _dropped}
             # A weekly class prints once; the later weeks are listed
             # invisibly so carry_forward brings each back as its day nears.

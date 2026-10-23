@@ -24,10 +24,15 @@ def _ms(iso):
 
 
 def _email(gid, subject, body, sent='2026-10-20T15:00:00', thread='',
-           sender='Ms Rivera <teacher@school.org>'):
-    return {'gmail_id': gid, 'thread_id': thread, 'subject': subject,
-            'sender': sender, 'body': body, 'received_at': _ms(sent),
-            'date': ''}
+           sender='Ms Rivera <teacher@school.org>', status='completed'):
+    """A Gmail message as the gather produces it. `status` is Gmail's own
+    `attachment_extraction_status`; None leaves the metadata out."""
+    em = {'gmail_id': gid, 'thread_id': thread, 'subject': subject,
+          'sender': sender, 'body': body, 'received_at': _ms(sent),
+          'date': ''}
+    if status:
+        em['attachment_extraction_status'] = status
+    return em
 
 
 class _Resp:
@@ -211,11 +216,12 @@ def test_mapping_to_the_renderers_fields():
         _item(kind='todo', title='Sign permission slip', date='2026-10-29',
               time='', place='', note='Return to Ms Rivera',
               date_quote='Thursday, Oct 29'),
-        _item(kind='change', title='No school Friday', kid='', date='',
+        _item(kind='change', title='No school, teacher day', kid='', date='',
               time='', place='', note='Teacher day', date_quote=''),
     ]
     parsed, _ = _build(items, [CONCERT])
-    assert parsed['_simple_letter'] and parsed['_one_brain_two_layer']
+    assert parsed['_simple_letter'] and '_render_only' not in parsed
+    assert '_one_brain_two_layer' not in parsed
     assert parsed['_email_count'] == 1
     ev = parsed['events'][0]
     for key in ('title', 'date', 'end_date', 'time', 'child', 'location',
@@ -228,7 +234,7 @@ def test_mapping_to_the_renderers_fields():
     assert act['parent_actionable'] == 1 and act['gmail_id'] == 'g1'
     # A change stays an event with its title; the renderer leads with it.
     assert [e['title'] for e in parsed['events']] == [
-        'Fall Concert', 'No school Friday']
+        'Fall Concert', 'No school, teacher day']
 
 
 def test_past_events_are_dropped_but_a_late_todo_stays():
@@ -391,8 +397,9 @@ def test_missing_ids_are_fetched_and_present_ones_are_not():
     assert fetched == ['memA1111', 'memB2222']
     assert [e['gmail_id'] for e in got] == ['memA1111']
     assert stats == {'memory_ids': 2, 'memory_fetched': 1,
-                     'memory_failed': 1, 'memory_incomplete': 0,
-                     'memory_source': 'bootstrap_delivered'}
+                     'memory_failed': 1, 'memory_incomplete': 1,
+                     'memory_source': 'bootstrap_delivered',
+                     'fetch_ok': ['memA1111'], 'fetch_failed': ['memB2222']}
 
 
 def test_memory_fetch_is_capped_at_thirty():
@@ -468,20 +475,25 @@ def test_unreadable_reply_returns_an_error_without_raising():
 
 def test_bakeoff_routes_simple_to_the_new_engine_and_judges_it(monkeypatch):
     seen = {}
+    simple_rows = [{'title': 'Fall Concert', 'child': '', 'time': '',
+                    'kind': 'event', 'dated': True, 'day': '2026-10-29',
+                    'date': '2026-10-29', 'source_id': 'm1', '_raw': {}}]
+    remembered = [{'gmail_id': 'old1', 'subject': 'Older', 'body': 'b'}]
 
     def fake_shadow(db, uid, email, emails, children, today_iso):
         seen['emails'] = emails
         return {'_shadow_html': '<html>letter</html>', 'events': [],
                 'action_items': [], '_email_count': 1,
                 '_simple_stats': {'items': 2},
+                '_simple_rows': simple_rows,
+                '_simple_sources': remembered,
+                '_simple_eligibility': {'eligible': False,
+                                        'reasons': ['audit_error']},
                 '_writer_draft': {'events': [{'title': 'Fall Concert',
                                               'date': '2026-10-30'}],
                                   'action_items': []}}
 
     monkeypatch.setattr(oneshot_digest, '_simple_letter_shadow', fake_shadow)
-    monkeypatch.setattr(oneshot_digest, 'send_shadow_digest',
-                        lambda *a, **k: (_ for _ in ()).throw(
-                            AssertionError('simple must not use the writer')))
     rows = [{'title': 'Fall Concert', 'child': '', 'time': '', 'kind': 'event',
              'dated': True, 'day': 'Thu', '_raw': {}}]
     monkeypatch.setattr(oneshot_digest, 'bakeoff_rows', lambda html: rows)
@@ -491,6 +503,7 @@ def test_bakeoff_routes_simple_to_the_new_engine_and_judges_it(monkeypatch):
 
     def fake_judge(user_email, emails, children, letters, **k):
         judged['letters'] = letters
+        judged.update(k)
         return {}
 
     monkeypatch.setattr(oneshot_digest, 'bakeoff_judge', fake_judge)
@@ -511,7 +524,7 @@ def test_bakeoff_routes_simple_to_the_new_engine_and_judges_it(monkeypatch):
             return []
 
         def get_user(self, uid):
-            return {'timezone': 'America/New_York'}
+            return {'timezone': 'America/Chicago'}
 
     results = oneshot_digest.run_writer_bakeoff(
         _BDB(), 'u1', 'a@b.com', models=['simple', 'grok-4.6'],
@@ -519,10 +532,19 @@ def test_bakeoff_routes_simple_to_the_new_engine_and_judges_it(monkeypatch):
     assert seen['emails'] == [{'gmail_id': 'm1'}]
     assert results[0]['writer'] == 'simple' and results[0]['simple'] == {
         'items': 2}
-    assert 'simple:final' in judged['letters']
+    assert results[0]['eligible'] is False
+    assert results[0]['ineligible_reasons'] == ['audit_error']
+    # The simple letter's rows come straight from the checked items.
+    assert judged['letters']['simple:final'] == simple_rows
     # The model's own answer goes to the judge beside the checked letter.
     assert [r['date'] for r in judged['letters']['simple:draft']] == [
         '2026-10-30']
+    # The judge gets the remembered mail, eligibility and the family zone.
+    assert judged['extra_emails'] == remembered
+    assert judged['family_tz'] == 'America/Chicago'
+    assert judged['eligibility'] == {
+        'simple:final': {'eligible': False, 'reasons': ['audit_error']},
+        'simple:draft': {'eligible': False, 'reasons': ['audit_error']}}
 
 
 def test_simple_shadow_renders_saves_and_never_raises(monkeypatch):
@@ -566,33 +588,12 @@ NOW = _dt.datetime(2026, 10, 23, 7, 0)
 SCHOOL = 'Ethical Culture Fieldston School'
 
 
-class _RenderDB:
-    """Enough of the database for the 2.0 renderer, with an optional
-    stored school calendar."""
-
-    def __init__(self, stored=None, children=None):
-        self.stored = stored or []
-        self.children = children if children is not None else [
-            {'name': 'Lucie', 'school': SCHOOL, 'grade': '2'},
-            {'name': 'Jack', 'school': SCHOOL, 'grade': '4'}]
-
-    def get_user_children(self, _uid):
-        return self.children
-
-    def get_user(self, _uid):
-        return {'email': 'mom@example.com', 'timezone': 'America/New_York',
-                'digest_time': '07:00'}
-
-    def get_school_calendar_events_for_user(self, _uid, start=None, end=None,
-                                            kinds=None):
-        return list(self.stored)
-
-    def __getattr__(self, _name):
-        return lambda *a, **k: None
+def _render(parsed):
+    return sl.render_simple_letter(parsed, now=NOW)
 
 
-def _render(parsed, db=None):
-    return sl.render_simple_letter(db or _RenderDB(), 'u1', parsed, now=NOW)
+def _rows(html):
+    return sl.parse_simple_rows(html)
 
 
 # ------------------------------------------- one claim contract: prose too
@@ -622,6 +623,46 @@ def test_a_note_that_restates_the_verified_date_and_time_stays():
     assert parsed['_simple_stats']['prose_claim_unverified'] == 0
 
 
+def test_a_relative_word_in_a_note_is_read_from_the_letters_day():
+    """Reviewer repro: a verified Oct 29 concert, a note that says "Come
+    tomorrow for the concert" in an Oct 23 letter. "Tomorrow" is Oct 24:
+    the note contradicts the checked date and is dropped."""
+    parsed, _ = _build([_item(note='Come tomorrow for the concert')],
+                       [CONCERT])
+    assert parsed['events'][0]['date'] == '2026-10-29'
+    assert parsed['events'][0]['description'] == ''
+    assert parsed['_simple_stats']['prose_claim_unverified'] == 1
+    reason = parsed['_simple_items'][0]['changes'][-1]['reason']
+    assert '2026-10-24' in reason
+    # The same word is fine when the item really is tomorrow.
+    email = _email('g1', 'Concert', 'The concert is Saturday, Oct 24 at '
+                   '7:00 PM.')
+    ok, _ = _build([_item(date='2026-10-24', note='Come tomorrow',
+                          date_quote='The concert is Saturday, Oct 24 at '
+                                     '7:00 PM')], [email])
+    assert ok['events'][0]['description'] == 'Come tomorrow'
+    # A bare weekday is read from the letter's day too.
+    wrong, _ = _build([_item(note='Come Saturday')], [CONCERT])
+    assert wrong['events'][0]['description'] == ''
+    right, _ = _build([_item(note='Come Thursday')], [CONCERT])
+    assert right['events'][0]['description'] == 'Come Thursday'
+
+
+def test_prose_the_readers_cannot_assess_still_prints_and_is_counted():
+    parsed, _ = _build([_item(note='Every Thursday after school'),
+                        _item(title='Pizza night', note='Bring cash next week',
+                              email=1)], [CONCERT])
+    assert [e['description'] for e in parsed['events']] == [
+        'Every Thursday after school', 'Bring cash next week']
+    stats = parsed['_simple_stats']
+    assert stats['prose_unassessed'] == 2
+    listed = parsed['_simple_trace']['prose_unassessed']
+    assert [u['field'] for u in listed] == ['note', 'note']
+    assert 'Thursday' in listed[0]['why'] and 'next week' in listed[1]['why']
+    html, _t, _s = _render(parsed)
+    assert 'Every Thursday after school' in html
+
+
 def test_a_title_that_states_an_unverified_claim_is_counted_not_changed():
     parsed, _ = _build([_item(title='Fall Concert Oct 31')], [CONCERT])
     assert parsed['events'][0]['title'] == 'Fall Concert Oct 31'
@@ -631,6 +672,10 @@ def test_a_title_that_states_an_unverified_claim_is_counted_not_changed():
     assert any(c['field'] == 'title'
                and c['reason'].startswith('title_claim_unverified')
                for c in item['changes'])
+    # ... and the letter is not eligible to count.
+    _render(parsed)
+    reasons = parsed['_simple_eligibility']['reasons']
+    assert any(r.startswith('title_claim_unverified') for r in reasons)
 
 
 def test_the_prompt_keeps_dates_and_times_out_of_title_and_note():
@@ -640,113 +685,196 @@ def test_the_prompt_keeps_dates_and_times_out_of_title_and_note():
     assert '"status_quote"' in prompt
 
 
-# ------------------------------------------------------ render-only letters
+# ------------------------------------------------------- the own renderer
 
-def test_undated_closure_stays_undated_through_render_while_an_unmarked_letter_resolves():
-    """Reviewer repro: "Fall Recess - school closed" with no day, and a
-    stored school closure. The legacy render fills the stored dates in; a
-    letter that was checked is printed as checked."""
-    stored = [{'date': '2026-11-25', 'end_date': '2026-11-29',
-               'title': 'Fall Recess - school closed', 'kind': 'no_school',
-               'school_key': 'ecfs.org', 'school_name': SCHOOL}]
-    item = _item(kind='change', title='Fall Recess - school closed',
-                 kid='Jack,Lucie', date='', time='', place='',
-                 note=SCHOOL + ' school closed', date_quote='')
-    parsed, _ = _build([item], [CONCERT])
-    assert parsed['_render_only'] is True
-    db = _RenderDB(stored=stored)
-    html, _text, _subject = _render(parsed, db)
-    import oneshot_digest as od
-    rows = {r['title']: r for r in od.bakeoff_rows(html)}
-    assert rows['Fall Recess - school closed']['dated'] is False
-    assert parsed['_simple_stats']['display_mismatch'] == 0
-    # The same letter WITHOUT the marker is resolved by the legacy pass.
-    unmarked = {k: v for k, v in parsed.items() if k != '_render_only'}
-    html2, _t, _s = _render(unmarked, _RenderDB(stored=stored))
-    rows2 = {r['title']: r for r in od.bakeoff_rows(html2)}
-    assert rows2['Fall Recess - school closed']['dated'] is True
-
-
-def test_render_only_skips_the_fold_and_an_unmarked_letter_still_folds():
-    from digest_sender import DigestSender
-    twin_a = {'title': 'Fieldston picture day', 'date': '2026-10-26',
-              'child': 'Lucie', 'gmail_id': 'g1'}
-    twin_b = {'title': 'Fieldston picture day', 'date': '2026-10-26',
-              'child': 'Lucie', 'gmail_id': 'g1'}
-    base = {'_one_brain_two_layer': True, 'events': [twin_a, twin_b],
-            'action_items': []}
-
-    def titles(data):
-        sender = DigestSender(None, 'https://dailynest.io', _RenderDB(),
-                              user_id='u1')
-        sender._v2_local_now_cache = NOW
-        sender._evening_letter_active_cache = False
-        sender._cached_user_email = 'mom@example.com'
-        return [i.get('title') for _h, rows in
-                sender._one_brain_chronological_sections(data)
-                for _k, i in rows]
-    assert titles(base) == ['Fieldston picture day']
-    assert titles(dict(base, _render_only=True)) == [
-        'Fieldston picture day'] * 2
+def test_the_letter_is_printed_by_its_own_renderer_one_row_per_item():
+    items = [
+        _item(),
+        _item(kind='todo', title='Sign permission slip', date='2026-10-29',
+              time='', place='', note='', date_quote='Thursday, Oct 29'),
+        _item(title='Pizza night', date='', time='', place='', note='',
+              date_quote=''),
+    ]
+    parsed, _ = _build(items, [CONCERT])
+    html, text, subject = _render(parsed)
+    assert html.startswith('<!DOCTYPE html>') and 'FDF8F3' in html
+    assert 'http' not in html.replace('https://dailynest.io', '')
+    rows = _rows(html)
+    assert [r['item'] for r in rows] == [0, 2, 1] or sorted(
+        r['item'] for r in rows) == [0, 1, 2]
+    by_item = {r['item']: r for r in rows}
+    assert by_item[0]['fields']['date'] == 'Thu, Oct 29'
+    assert by_item[0]['fields']['time'] == '7:00 PM'
+    assert by_item[0]['fields']['place'] == 'Auditorium'
+    assert by_item[0]['section'] == 'later'
+    assert by_item[1]['section'] == 'todo'
+    assert by_item[2]['section'] == 'confirm'       # checked, no date
+    assert by_item[2]['fields']['date'] == ''
+    assert parsed['_simple_audit']['mismatches'] == []
+    assert 'Fall Concert' in text and 'Sign permission slip' in text
+    assert subject.startswith('Your daily briefing')
 
 
-def test_a_render_only_letter_keeps_a_late_todo_the_legacy_render_would_drop():
-    from digest_sender import DigestSender
-    late = {'task': 'Return the field trip form', 'deadline': '2026-10-10'}
-    base = {'_one_brain_two_layer': True, 'action_items': [late],
-            'events': [{'title': 'Picture day', 'date': '2026-10-26'}]}
+def test_sections_run_in_order_and_dates_pick_today_tomorrow_later():
+    email = _email('g1', 'Week', 'Picnic Friday, Oct 23 at 12:00 PM. Swim '
+                   'Saturday, Oct 24 at 9:00 AM. Fair Monday, Oct 26 at '
+                   '3:00 PM. Closed Thursday, Oct 29 for a teacher day.')
+    items = [
+        _item(title='Fair', date='2026-10-26', time='3:00 PM', place='',
+              note='', date_quote='Fair Monday, Oct 26 at 3:00 PM'),
+        _item(title='Swim', date='2026-10-24', time='9:00 AM', place='',
+              note='', date_quote='Swim Saturday, Oct 24 at 9:00 AM'),
+        _item(title='Picnic', date='2026-10-23', time='12:00 PM', place='',
+              note='', date_quote='Picnic Friday, Oct 23 at 12:00 PM'),
+        _item(kind='change', title='School closed', date='2026-10-29',
+              time='', place='', note='',
+              date_quote='Closed Thursday, Oct 29 for a teacher day'),
+    ]
+    parsed, _ = _build(items, [email])
+    html, _t, _s = _render(parsed)
+    order = [r['section'] for r in _rows(html)]
+    assert order == ['changes', 'today', 'tomorrow', 'later']
+    assert [r['fields']['title'] for r in _rows(html)] == [
+        'School closed', 'Picnic', 'Swim', 'Fair']
 
-    def tasks(data):
-        sender = DigestSender(None, 'https://dailynest.io', _RenderDB(),
-                              user_id='u1')
-        sender._v2_local_now_cache = NOW
-        sender._evening_letter_active_cache = False
-        sender._cached_user_email = 'mom@example.com'
-        return [i.get('task') for _h, rows in
-                sender._one_brain_chronological_sections(data)
-                for k, i in rows if k != 'event']
-    assert tasks(base) == []
-    assert tasks(dict(base, _render_only=True)) == ['Return the field trip form']
+
+def test_a_checked_undated_cancellation_and_a_future_event_both_print():
+    """Reviewer repro: no legacy filter can delete what the check kept."""
+    email = _email('g1', 'Notes', 'Chess club is cancelled. The recital is '
+                   'Sunday, Dec 13 at 2:00 PM.')
+    items = [
+        _item(kind='change', title='Chess club', date='', time='', place='',
+              note='', status='cancelled', status_quote='is cancelled',
+              date_quote='Chess club is cancelled'),
+        _item(title='Recital', date='2026-12-13', time='2:00 PM', place='',
+              note='', date_quote='The recital is Sunday, Dec 13 at 2:00 PM'),
+    ]
+    parsed, _ = _build(items, [email])
+    html, text, _s = _render(parsed)
+    rows = {r['fields']['title']: r for r in _rows(html)}
+    assert set(rows) == {'Chess club', 'Recital'}
+    assert rows['Chess club']['section'] == 'changes'
+    assert rows['Chess club']['fields']['status'] == 'Cancelled'
+    assert rows['Chess club']['fields']['date'] == ''
+    assert rows['Recital']['fields']['date'] == 'Sun, Dec 13'
+    assert '[Cancelled]' in text
+    assert parsed['_simple_audit']['mismatches'] == []
+
+
+def test_a_cancelled_and_a_moved_item_carry_a_visible_label():
+    email = _email('g1', 'Changes', 'The fall concert on Thursday, Oct 29 is '
+                   'cancelled. Picture day moved to Monday, Nov 2.')
+    items = [
+        _item(kind='change', time='', place='', status='cancelled',
+              status_quote='is cancelled', date_quote='The fall concert on '
+              'Thursday, Oct 29 is cancelled'),
+        _item(kind='change', title='Picture day', date='2026-11-02', time='',
+              place='', status='moved', role='new_date',
+              status_quote='moved to Monday, Nov 2',
+              date_quote='Picture day moved to Monday, Nov 2'),
+        _item(kind='change', title='Unproven', date='2026-11-04', time='',
+              place='', status='cancelled', status_quote='all off',
+              date_quote='Fall Wednesday, Nov 4'),
+    ]
+    parsed, _ = _build(items, [email])
+    html, _t, _s = _render(parsed)
+    labels = {r['fields']['title']: r['fields'].get('status')
+              for r in _rows(html)}
+    assert labels['Fall Concert'] == 'Cancelled'
+    assert labels['Picture day'] == 'Moved to Mon, Nov 2'
+    assert labels['Unproven'] == 'Cancelled? Check the email'
+    assert parsed['_simple_audit']['mismatches'] == []
+
+
+def test_the_legacy_render_flags_are_gone():
+    import inspect
+    import digest_sender
+    assert '_render_only' not in inspect.getsource(digest_sender)
+    parsed, _ = _build([_item()], [CONCERT])
+    assert '_render_only' not in parsed
 
 
 # ---------------------------------------------- the post-render audit
 
 def test_a_clean_letter_audits_clean():
     parsed, _ = _build([_item()], [CONCERT])
-    _html, _text, _subject = _render(parsed)
+    _render(parsed)
     audit = parsed['_simple_audit']
-    assert audit['rows'] == 1 and audit['mismatches'] == []
+    assert audit['rows'] == 1 and audit['expected'] == 1
+    assert audit['matched'] == 1 and audit['mismatches'] == []
     assert parsed['_simple_stats']['display_mismatch'] == 0
     assert parsed['_simple_stats']['failures'] == 0
+    assert parsed['_simple_eligibility'] == {'eligible': True, 'reasons': []}
+
+
+def _audit(html, parsed):
+    return sl.audit_render(html, parsed['_simple_items'], TODAY)
 
 
 def test_a_date_changed_after_the_check_is_a_display_mismatch():
     parsed, _ = _build([_item()], [CONCERT])
-    parsed['events'][0]['date'] = '2026-10-30'      # a legacy pass edits it
-    _render(parsed)
-    audit = parsed['_simple_audit']
-    assert [m['kind'] for m in audit['mismatches']] == ['wrong_date']
-    assert parsed['_simple_stats']['display_mismatch'] == 1
-    assert parsed['_simple_stats']['failures'] == 1
+    html, _t, _s = _render(parsed)
+    edited = html.replace('Thu, Oct 29', 'Fri, Oct 30')
+    kinds = {m['kind'] for m in _audit(edited, parsed)['mismatches']}
+    assert 'wrong_date' in kinds
+    # An attribute left right while the visible text changed still fails.
+    assert 'Thu, Oct 29' not in edited and 'data-date="2026-10-29"' in edited
 
 
-def test_a_row_with_no_checked_item_is_a_display_mismatch():
+def test_a_clock_place_or_label_changed_after_the_check_is_caught():
     parsed, _ = _build([_item()], [CONCERT])
-    parsed['events'].append({'title': 'Bake sale', 'date': '2026-10-28',
-                             'time': '3:00 PM'})
-    _render(parsed)
-    kinds = [m['kind'] for m in parsed['_simple_audit']['mismatches']]
-    assert kinds == ['no_checked_item']
-    assert parsed['_simple_stats']['failures'] == 1
+    html, _t, _s = _render(parsed)
+    for old, new, kind in (('7:00 PM', '9:00 PM', 'wrong_time'),
+                           ('Auditorium', 'Gym', 'wrong_place'),
+                           ('data-status="current"',
+                            'data-status="cancelled"', 'wrong_status')):
+        kinds = {m['kind'] for m in _audit(html.replace(old, new, 1),
+                                           parsed)['mismatches']}
+        assert kind in kinds, (old, kinds)
 
 
-def test_a_clock_added_after_the_check_is_a_display_mismatch():
-    parsed, _ = _build([_item(time='')], [CONCERT])
-    assert parsed['events'][0]['time'] == ''
-    parsed['events'][0]['time'] = '9:00 PM'
+def test_a_checked_item_missing_from_the_letter_is_caught():
+    parsed, _ = _build([_item(), _item(title='Bake sale', date='2026-10-30',
+                                       time='3:00 PM', place='',
+                                       date_quote='The fall concert is '
+                                       'Thursday, Oct 29 at 7:00 PM')],
+                       [CONCERT])
+    html, _t, _s = _render(parsed)
+    assert parsed['_simple_audit']['mismatches'] == []
+    # Drop the second row from the HTML: the audit names it.
+    start = html.index('<div class="sl-row" data-item="1"')
+    end = html.index('</div></div>', start) + len('</div></div>')
+    audit = _audit(html[:start] + html[end:], parsed)
+    assert any(m['kind'] == 'missing_item' and m['item_index'] == 1
+               for m in audit['mismatches'])
+
+
+def test_a_doubled_row_and_a_row_with_no_checked_item_are_caught():
+    parsed, _ = _build([_item()], [CONCERT])
+    html, _t, _s = _render(parsed)
+    start = html.index('<div class="sl-row"')
+    end = html.index('</div></div>', start) + len('</div></div>')
+    row = html[start:end]
+    doubled = _audit(html[:end] + row + html[end:], parsed)
+    assert any(m['kind'] == 'duplicate_item' for m in doubled['mismatches'])
+    ghost = row.replace('data-item="0"', 'data-item="7"')
+    extra = _audit(html[:end] + ghost + html[end:], parsed)
+    assert any(m['kind'] == 'extra_row' for m in extra['mismatches'])
+    # A row for an item that was left out is also an extra row.
+    parsed['_simple_items'][0]['printed'] = False
+    left = _audit(html, parsed)
+    assert any(m['kind'] == 'extra_row' for m in left['mismatches'])
+
+
+def test_an_audit_that_raises_makes_the_letter_ineligible(monkeypatch):
+    parsed, _ = _build([_item()], [CONCERT])
+    monkeypatch.setattr(sl, 'audit_render',
+                        lambda *a, **k: (_ for _ in ()).throw(KeyError('x')))
     _render(parsed)
-    kinds = [m['kind'] for m in parsed['_simple_audit']['mismatches']]
-    assert kinds == ['time_shown_for_item_without_time']
+    assert parsed['_simple_stats']['audit_error'] == 1
+    assert parsed['_simple_stats']['failures'] >= 1
+    assert 'audit_error' in parsed['_simple_eligibility']['reasons']
+    assert parsed['_simple_eligibility']['eligible'] is False
 
 
 # ------------------------------------------------ complete instants (zones)
@@ -821,9 +949,8 @@ def test_old_date_role_is_never_printed_as_the_event_day():
     assert stats['dropped_old_date'] == 1
     assert [i['printed'] for i in parsed['_simple_items']] == [False, True]
     html, _t, _s = _render(parsed)
-    import oneshot_digest as od
-    rows = od.bakeoff_rows(html)
-    assert len(rows) == 1 and rows[0]['day'].endswith('Oct 30')
+    rows = _rows(html)
+    assert len(rows) == 1 and rows[0]['fields']['date'] == 'Fri, Oct 30'
     assert parsed['_simple_stats']['display_mismatch'] == 0
 
 
@@ -884,7 +1011,8 @@ def test_memory_mail_carries_attachment_text_through_the_gmail_path():
     def fetch(uid, gid):
         return {'gmail_id': gid, 'subject': 'Newsletter', 'sender': 'a@b.org',
                 'body': 'See the attached flyer.\n\n' + pdf,
-                'received_at': _ms('2026-10-18T12:00:00'), 'has_pdf': True}
+                'received_at': _ms('2026-10-18T12:00:00'), 'has_pdf': True,
+                'attachment_extraction_status': 'completed'}
 
     parsed, client = _build(
         [_item(title='Bake sale', date='2026-10-30', time='3:00 PM',
@@ -944,7 +1072,9 @@ def test_the_default_fetch_is_the_gmail_gather_path(monkeypatch):
     got, stats = sl.memory_emails(
         _DB(), 'u1', TODAY, set(), previous_run=_saved_run())
     assert [e['gmail_id'] for e in got] == ['memA1111']
-    assert got[0]['_attachments'] == 1 and got[0]['_evidence_complete']
+    bundle = sl.source_bundle_entry(got[0])
+    assert bundle['attachments'] == 1 and bundle['evidence_complete'] is True
+    assert bundle['from_memory'] is True
 
 
 # -------------------------------------------------------- parent state
@@ -1095,3 +1225,286 @@ def test_the_shadow_hands_the_draft_to_the_bakeoff_under_the_writers_key(
     out = od._simple_letter_shadow(None, 'u1', 'a@b.com', [], [], TODAY)
     assert out['_writer_draft']['events'][0]['title'] == 'x'
     assert '_simple_draft' not in out and len(saved) == 1
+
+
+# ============================================================================
+# Astra's second review: one source bundle, the ledger, eligibility
+# ============================================================================
+
+# ------------------------------------------------ one source bundle, honest
+
+def test_absent_metadata_is_unknown_never_complete():
+    bare = _email('g1', 'Note', 'Hello', status=None)
+    entry = sl.source_bundle_entry(bare)
+    assert entry['evidence_complete'] is None
+    assert entry['attachments'] == 0 and entry['attachment_failures'] == []
+    done = sl.source_bundle_entry(_email('g1', 'Note', 'Hello'))
+    assert done['evidence_complete'] is True
+
+
+def test_a_failed_or_pending_attachment_or_a_cut_text_is_incomplete():
+    def state(**extra):
+        return sl.source_bundle_entry(
+            dict(_email('g1', 'Flyer', 'See flyer'), **extra))
+    failed = state(pdf_extraction_failed=True)
+    assert failed['evidence_complete'] is False
+    assert failed['attachment_failures'] == ['pdf_extraction_failed']
+    assert failed['attachments'] == 1
+    assert state(pdf_no_text=True)['evidence_complete'] is False
+    assert state(attachment_extraction_status='pending')[
+        'evidence_complete'] is False
+    assert state(truncated=True)['truncated'] is True
+    assert state(body_truncated=True)['evidence_complete'] is False
+    cut = sl.source_bundle_entry(_email('g1', 'Long', 'x'), text='abc [truncated]')
+    assert cut['truncated'] is True and cut['evidence_complete'] is False
+
+
+def test_fresh_and_remembered_mail_go_through_the_same_adapter():
+    fresh = _email('g1', 'Flyer', 'See flyer', status='completed')
+    remembered = sl._email_from_original(dict(fresh))
+    a, b = sl.source_bundle_entry(fresh), sl.source_bundle_entry(remembered)
+    for key in ('id', 'subject', 'sender', 'sent', 'body', 'attachments',
+                'attachment_failures', 'truncated', 'evidence_complete'):
+        assert a[key] == b[key], key
+    assert a['from_memory'] is False and b['from_memory'] is True
+
+
+def test_the_window_email_carries_what_gmail_could_and_could_not_read():
+    details = {'threadId': 't1', 'sender': 'a@b.org', 'subject': 'Flyer',
+               'date': '', 'received_at': '1', 'body': 'See the flyer',
+               'pdf_extraction_failed': True, 'pdf_no_text': False,
+               'attachment_extraction_status': 'pending', 'has_pdf': False,
+               'has_image': True}
+    row = oneshot_digest._window_email_from_details('m1', details)
+    assert row['pdf_extraction_failed'] is True
+    assert row['attachment_extraction_status'] == 'pending'
+    assert row['has_image'] is True and row['pdf_no_text'] is False
+    entry = sl.source_bundle_entry(row)
+    assert entry['evidence_complete'] is False
+    # Details without that metadata add no keys (additive only).
+    plain = oneshot_digest._window_email_from_details(
+        'm2', {'threadId': 't', 'body': 'b'})
+    assert 'attachment_extraction_status' not in plain
+
+
+def test_the_bundle_is_in_the_inventory_and_on_every_checked_item():
+    flyer = _email('g1', 'Fall concert',
+                   'The fall concert is Thursday, Oct 29 at 7:00 PM.',
+                   status='completed')
+    flyer['pdf_extraction_failed'] = True
+    parsed, _ = _build([_item()], [flyer])
+    item = parsed['_simple_items'][0]
+    assert item['evidence_complete'] is False
+    assert item['attachment_failures'] == ['pdf_extraction_failed']
+    inv = parsed['_simple_trace']['inventory'][0]
+    assert inv['attachment_failures'] == ['pdf_extraction_failed']
+    assert inv['evidence_complete'] is False and inv['truncated'] is False
+
+
+# ------------------------------------------------------------ eligibility
+
+def test_a_clean_letter_on_complete_evidence_is_eligible():
+    parsed, _ = _build([_item()], [CONCERT])
+    _render(parsed)
+    assert parsed['_simple_eligibility'] == {'eligible': True, 'reasons': []}
+
+
+def test_fresh_mail_with_a_failed_attachment_makes_the_letter_ineligible():
+    flyer = dict(CONCERT, pdf_extraction_failed=True)
+    parsed, _ = _build([_item()], [flyer])
+    _render(parsed)
+    elig = parsed['_simple_eligibility']
+    assert elig['eligible'] is False
+    assert any(r.startswith('source_evidence_incomplete') and 'g1' in r
+               for r in elig['reasons'])
+
+
+def test_unknown_evidence_also_makes_the_letter_ineligible():
+    bare = _email('g1', 'Fall concert', CONCERT['body'], status=None)
+    parsed, _ = _build([_item()], [bare])
+    _render(parsed)
+    reasons = parsed['_simple_eligibility']['reasons']
+    assert reasons and 'unknown' in reasons[0]
+
+
+def test_a_display_mismatch_or_no_items_makes_the_letter_ineligible():
+    parsed, _ = _build([_item()], [CONCERT])
+    html, _t, _s = _render(parsed)
+    assert sl.ineligible_reasons(dict(
+        parsed, _simple_audit={'mismatches': [{'kind': 'wrong_date'}]})) == [
+        'display_mismatch: 1']
+    empty, _ = _build([], [CONCERT])
+    _render(empty)
+    assert 'no_items' in empty['_simple_eligibility']['reasons']
+    assert sl.ineligible_reasons({'error': 'boom'})[0].startswith(
+        'build_error')
+
+
+# ------------------------------------------- the source ledger (memory)
+
+def _day_run(items, emails, fetch, previous, today):
+    """One day's build; returns (parsed, client, the saved-run dict)."""
+    client = _Client({'items': items})
+    parsed = sl.build_simple_letter(
+        _DB(), 'u1', 'mom@example.com', emails,
+        [{'name': 'Lucie', 'grade': '2', 'school': 'ECFS'}], today,
+        model='grok-4.6', fetch_original=fetch, client=client,
+        previous_run=previous, parent_actions_list=[])
+    _render(parsed)
+    art = sl.build_artifact(parsed)
+    art['user'], art['user_id'], art['today'] = 'mom@example.com', 'u1', today
+    return parsed, client, art
+
+
+INVITE = _email('inv1', 'Party invitation',
+                'Please RSVP to the birthday party on Saturday, Nov 7 at '
+                '2:00 PM.', sent='2026-10-20T15:00:00')
+CONFIRM = _email('conf1', 'RSVP received',
+                 'Thanks, your RSVP for the birthday party on Saturday, '
+                 'Nov 7 is confirmed.', sent='2026-10-21T15:00:00')
+
+
+def test_a_resolution_is_remembered_after_it_leaves_the_window():
+    """Invitation on day 1; confirmation on day 2; on day 3 the confirmation
+    has aged out of the window but the invitation has not. The ledger
+    remembers the invitation was resolved and by which email, so the
+    confirmation is fetched again and the model sees both."""
+    rsvp = {'kind': 'todo', 'title': 'RSVP to the birthday party',
+            'kid': 'Lucie', 'date': '2026-11-07', 'time': '', 'place': '',
+            'note': '', 'email': 1, 'date_quote': 'on Saturday, Nov 7 at '
+            '2:00 PM'}
+    # Day 1: the invitation is the source; the to-do is open.
+    p1, _c, run1 = _day_run([dict(rsvp)], [INVITE], lambda u, g: None, None,
+                            '2026-10-20')
+    ledger1 = run1['source_ledger']
+    assert ledger1['inv1']['status'] == 'open'
+    # Day 2: the confirmation arrives; the model marks the same to-do done
+    # (the cited email is the confirmation).
+    done = dict(rsvp, email=2, status='done',
+                status_quote='your RSVP for the birthday party on Saturday, '
+                             'Nov 7 is confirmed',
+                date_quote='RSVP for the birthday party on Saturday, Nov 7')
+    p2, _c, run2 = _day_run([done], [INVITE, CONFIRM], lambda u, g: None,
+                            run1, '2026-10-21')
+    ledger2 = run2['source_ledger']
+    assert p2['_simple_items'][0]['printed'] is False
+    assert ledger2['conf1']['status'] == 'resolved'
+    assert ledger2['inv1']['status'] == 'resolved'
+    assert ledger2['inv1']['resolved_by'] == ['conf1']
+    # Day 3: the window still holds the invitation, not the confirmation.
+    fetched = []
+
+    def fetch(_u, gid):
+        fetched.append(gid)
+        return dict(CONFIRM) if gid == 'conf1' else None
+
+    p3, client3, run3 = _day_run([], [INVITE], fetch, run2, '2026-10-22')
+    assert fetched == ['conf1']
+    assert 'is confirmed' in client3.prompts[0]
+    # An empty answer carries the ledger forward unchanged.
+    assert run3['source_ledger'] == ledger2
+
+
+def test_an_empty_or_failed_answer_never_overwrites_the_ledger():
+    first, _c, run1 = _day_run([_item()], [CONCERT], lambda u, g: None, None,
+                               '2026-10-21')
+    ledger = run1['source_ledger']
+    assert ledger['g1']['status'] == 'open'
+    _p, _c, run2 = _day_run([], [CONCERT], lambda u, g: None, run1,
+                            '2026-10-22')
+    assert run2['source_ledger'] == ledger
+    # A failed model call: the error run carries the previous ledger and
+    # is never read back as a previous run.
+    bad = sl.build_simple_letter(
+        _DB(), 'u1', 'mom@example.com', [CONCERT], [], '2026-10-22',
+        model='grok-4.6', fetch_original=lambda u, g: None,
+        client=_Client(RuntimeError('down')), previous_run=run1,
+        parent_actions_list=[])
+    art = sl.build_artifact(bad)
+    assert art['source_ledger'] == ledger and 'checked_items' not in art
+
+
+def test_every_cited_source_is_recorded_printed_or_not():
+    other = _email('g2', 'Raffle', 'Raffle tickets were due Friday, Oct 16. '
+                   'This offer has expired.', sent='2026-10-14T15:00:00')
+    over = _item(kind='todo', title='Buy raffle tickets', date='2026-10-16',
+                 time='', place='', status='expired', email=1,
+                 status_quote='This offer has expired',
+                 date_quote='Raffle tickets were due Friday, Oct 16')
+    # Oldest thread first: the raffle mail is EMAIL 1, the concert EMAIL 2.
+    parsed, _c, run = _day_run([_item(email=2), over], [CONCERT, other],
+                               lambda u, g: None, None, '2026-10-23')
+    printed = [i['printed'] for i in parsed['_simple_items']]
+    assert printed == [True, False]
+    ledger = run['source_ledger']
+    assert set(ledger) == {'g1', 'g2'}
+    assert ledger['g1']['status'] == 'open'
+    assert ledger['g2']['status'] == 'resolved'
+    assert ledger['g2']['resolved_by'] == ['g2']
+    e = ledger['g1']
+    assert e['first_seen'] == '2026-10-23' == e['last_seen']
+    assert e['subject'] == 'Fall concert' and e['titles']
+
+
+def test_a_failed_fetch_is_retried_then_cleared_or_dropped():
+    saved = {'today': '2026-10-21', 'user': 'mom@example.com',
+             'user_id': 'u1', 'checked_items': [],
+             'source_ledger': {'memA1111': {
+                 'first_seen': '2026-10-19', 'last_seen': '2026-10-20',
+                 'status': 'open', 'resolved_by': [], 'fetch_failures': 0,
+                 'first_failure': '', 'titles': [], 'thread': '',
+                 'subject': 'Old'}}}
+    answer = [_item(email=1)]
+    # Day 2: the fetch fails; the entry stays, with one failure.
+    _p, _c, run2 = _day_run(answer, [CONCERT], lambda u, g: None, saved,
+                            '2026-10-22')
+    e = run2['source_ledger']['memA1111']
+    assert e['fetch_failures'] == 1 and e['first_failure'] == '2026-10-22'
+    assert run2['memory']['fetch_failed'] == ['memA1111']
+    # Day 3: it is retried and this time it comes back; failures clear.
+    ok = lambda u, g: dict(_email(g, 'Old', 'Old note'))  # noqa: E731
+    _p, _c, run3 = _day_run(answer, [CONCERT], ok, run2, '2026-10-23')
+    e = run3['source_ledger']['memA1111']
+    assert e['fetch_failures'] == 0 and e['first_failure'] == ''
+    assert run3['memory']['fetch_ok'] == ['memA1111']
+    # Three failures in a row and it is dropped.
+    run = saved
+    for day in ('2026-10-22', '2026-10-23', '2026-10-24'):
+        _p, _c, run = _day_run(answer, [CONCERT], lambda u, g: None, run,
+                               day)
+    assert 'memA1111' not in run['source_ledger']
+    # ... and so is an entry that has failed for 21 days.
+    stale = {'memX': dict(saved['source_ledger']['memA1111'],
+                          fetch_failures=1, first_failure='2026-09-01',
+                          last_seen='2026-10-20')}
+    kept = sl.update_ledger(stale, [], {}, '2026-10-23')
+    assert kept == {}
+
+
+def test_memory_plan_wants_open_sources_failures_and_resolvers_newest_first():
+    ledger = {
+        'open1': {'status': 'open', 'last_seen': '2026-10-20'},
+        'open2': {'status': 'open', 'last_seen': '2026-10-22'},
+        'done1': {'status': 'resolved', 'last_seen': '2026-10-21',
+                  'resolved_by': ['res1']},
+        'res1': {'status': 'resolved', 'last_seen': '2026-10-21',
+                 'resolved_by': []},
+        'oldres': {'status': 'resolved', 'last_seen': '2026-08-01',
+                   'resolved_by': ['gone']},
+        'bad1': {'status': 'resolved', 'last_seen': '2026-10-19',
+                 'fetch_failures': 1},
+        'sms-1': {'status': 'open', 'last_seen': '2026-10-22'},
+    }
+    plan = sl.memory_plan(ledger, {'open1'}, '2026-10-23')
+    assert plan == ['open2', 'res1', 'bad1']
+    assert sl.memory_plan(ledger, set(), '2026-10-23', limit=2) == [
+        'open2', 'res1']
+    assert 'gone' not in plan and 'done1' not in plan
+
+
+def test_a_run_saved_before_the_ledger_existed_still_has_memory():
+    legacy = _saved_run(('memA1111', 'memB2222'))
+    ledger, titles = sl.ledger_from_run(legacy, TODAY)
+    assert sorted(ledger) == ['memA1111', 'memB2222']
+    assert all(e['status'] == 'open' for e in ledger.values())
+    assert titles == ['Remembered 0', 'Remembered 1']

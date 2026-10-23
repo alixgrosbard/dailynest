@@ -69,9 +69,9 @@ code that checks its dates. It only makes sense with a real model
 (``LETTER_FACTS_LIVE_WRITER=1``): each case's invented emails, family and
 letter day go to ``simple_letter.build_simple_letter`` (the case's canned
 writer rows are the one-brain pipeline's input and are not used), the letter
-is rendered by ``render_simple_letter``, and ``check_expectations`` grades
-the RENDERED rows exactly as before. Without a live model every case is
-reported as skipped. The simple engine keeps no store, so ``expect_stored``
+is printed by the simple letter's own renderer, and ``check_expectations``
+grades the rows read back off the RENDERED HTML. Without a live model every
+case is reported as skipped. The simple engine keeps no store, so ``expect_stored``
 does not apply, and the cross-account cases are not applicable to it. Every
 result records its ``engine``. The default engine, the baseline and the
 build gate are unchanged, and ``diff`` / ``baseline`` refuse to run for the
@@ -356,7 +356,6 @@ def build_case_simple(case: dict) -> dict:
     import oneshot_digest as od
     import simple_letter
     from database import Database
-    from datetime import timedelta
 
     letter_day = case['letter_day']
     emails = [_email_dict(i + 1, em) for i, em in enumerate(case.get('emails') or [])]
@@ -382,18 +381,40 @@ def build_case_simple(case: dict) -> dict:
                    else 'build returned nothing') or 'build returned an error'
             return {'error': err, 'error_code': '', 'parsed': parsed,
                     'html': '', 'rows': [], 'hidden': []}
-        import letter_standard
         day = date.fromisoformat(letter_day)
         now = datetime(day.year, day.month, day.day, 7, 0)
         html, _text, _subject = simple_letter.render_simple_letter(
-            db, uid, parsed, now=now)
-        letter = letter_standard.parse(html, letter_day=day,
-                                       sent_at=now + timedelta(minutes=1))
-        rows = [_row_view(r, parsed) for r in letter['rows']]
-        hidden = [_row_view(r, parsed) for r in letter['hidden_rows']]
-        return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': hidden,
+            parsed, now=now)
+        # The simple letter prints its own markup: every fact a row shows
+        # is read back off the rendered HTML (`data-item` rows), exactly as
+        # a parent sees it.
+        rows = [_simple_row_view(r) for r in
+                simple_letter.parse_simple_rows(html)]
+        return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': [],
                 'stored': [], 'error': '', 'writer': writer_identity(),
                 'simple_stats': parsed.get('_simple_stats') or {}}
+
+
+def _simple_row_view(r: dict) -> dict:
+    """One printed row of the simple letter, in the shape the expectations
+    read. Date, clock, place and status come from the visible text and
+    attributes of the rendered row, nothing else."""
+    f = r.get('fields') or {}
+    a = r.get('attrs') or {}
+    kind = 'action' if a.get('data-kind') == 'todo' else 'event'
+    description = ' '.join(x for x in (f.get('status'), f.get('note')) if x)
+    view = {
+        'kind': kind, 'title': f.get('title') or '',
+        'date': a.get('data-date') or '', 'end_date': a.get('data-end') or '',
+        'time': f.get('time') or '',
+        'kids': [k for k in (f.get('kid') or '').split(',') if k],
+        'description': description, 'location': f.get('place') or '',
+        'section': r.get('section') or '', 'nested': False,
+        'source_mailbox': '', 'calendar': False,
+        'draft_location': '', 'draft_time': '', 'draft_end_date': '',
+    }
+    view['text'] = ' '.join([view['title'], description, view['time']])
+    return view
 
 
 def _norm(s) -> str:

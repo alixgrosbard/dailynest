@@ -31,10 +31,15 @@ def _row(title, date='2026-10-04', kind='event', child='', time='',
 
 
 def _email(n, subject='', body='', sent='Sat, 03 Oct 2026 10:00:00 -0400',
-           gid=None):
+           gid=None, status='completed'):
+    """`status` is Gmail's own attachment_extraction_status; None leaves
+    the metadata out (the evidence is then unknown)."""
     gid = gid or f'g{n}'
-    return {'id': gid, 'gmail_id': gid, 'subject': subject or f'Subject {n}',
-            'sender': f'sender{n}@school.org', 'date': sent, 'body': body}
+    em = {'id': gid, 'gmail_id': gid, 'subject': subject or f'Subject {n}',
+          'sender': f'sender{n}@school.org', 'date': sent, 'body': body}
+    if status:
+        em['attachment_extraction_status'] = status
+    return em
 
 
 class _FakeJudge:
@@ -2132,7 +2137,7 @@ def test_a_judge_failure_is_an_incomplete_verdict_that_cannot_pass():
     assert out['verdict'] == 'incomplete'
 
 
-def test_a_trimmed_judge_window_is_an_incomplete_verdict(monkeypatch):
+def test_a_trimmed_judge_window_is_a_partial_verdict(monkeypatch):
     big = [_email(i, subject=f'Jack note {i}', body='Jack ' + 'word ' * 400)
            for i in range(1, 5)]
     monkeypatch.setattr(od, '_JUDGE_WINDOW_CHARS', 2500)
@@ -2144,17 +2149,27 @@ def test_a_trimmed_judge_window_is_an_incomplete_verdict(monkeypatch):
     judge = _FakeJudge(_empty_reply())
     out = od.bakeoff_judge('a@b.com', big, KIDS, letters, today_iso=TODAY,
                            vendor='anthropic', client_for=lambda v: judge)
-    assert out['verdict'] == 'incomplete'
-    assert 'window' in out['incomplete_reason']
+    assert out['verdict'] == 'partial'
+    assert 'cite mail the judge could not fully read' in out['partial_reason']
+    assert 'shortened' in out['partial_reason']
     assert out['passes'] == {} and out['countable'] is False
+    # Kept for diagnosis, never a pass.
+    assert out['passes_if_complete']['new:final'] is True
+    # Rows whose email was shortened are ungraded; the rest are graded.
+    assert out['ungraded']['rows'] >= 1
+    assert out['ungraded']['rows'] + out['graded']['rows'] == 5
+    assert {r['why'] for r in out['ungraded']['row_list']} == {
+        'cited email not in the judge window'}
+    assert out['window']['cited_dropped'] == 3
+    assert od.bakeoff_pass_rule([dict(out, family='f')]) == {}
 
 
-def test_dropping_uncited_mail_is_coverage_not_an_incomplete_night(
-        monkeypatch):
+def test_dropping_uncited_mail_makes_the_night_partial_not_a_win(monkeypatch):
     """Oct 20's judge windows each dropped 44-76 uncited emails to fit.
-    Voiding those nights would leave none that could ever be graded, so
-    uncited drops are reported as coverage; every writer is graded on the
-    same window."""
+    That is mail no letter cited, so a missing item in it could not be
+    found: recall is unmeasured. The grade is kept for diagnosis with the
+    dropped list, and it can never count as a pass (4e11d7b treated it as
+    coverage only; a partially observed comparison is not a checked win)."""
     big = [_email(i, subject=f'Jack note {i}', body='Jack ' + 'word ' * 60)
            for i in range(1, 9)]
     one = od._judge_window_total([od._judge_entry(big[0])])
@@ -2166,8 +2181,14 @@ def test_dropping_uncited_mail_is_coverage_not_an_incomplete_night(
     assert out['window']['dropped'] > 0
     assert out['window']['cited_dropped'] == 0
     assert out['window']['trimmed_to'] is None
-    assert out['verdict'] == 'complete'
+    assert out['verdict'] == 'partial'
+    assert 'uncited email(s) dropped for room' in out['partial_reason']
+    assert out['ungraded']['uncited_dropped'] == out['window']['dropped']
+    assert len(out['ungraded']['dropped_subjects']) == min(
+        60, out['window']['dropped'])
     assert out['coverage']['uncited_dropped'] == out['window']['dropped']
+    assert out['passes'] == {} and out['passes_if_complete']
+    assert od.bakeoff_pass_rule([dict(out, family='f')]) == {}
 
 
 def test_a_complete_verdict_says_so():
@@ -2193,3 +2214,289 @@ def test_the_pass_rule_never_counts_an_incomplete_verdict():
         [dict(v, verdict='incomplete') if v['family'] == 'f2' else v
          for v in nights])
     assert short['new']['passes'] is False
+
+
+# --- Astra's second review: honest coverage, eligibility, instants -------
+
+def _judge(letters, emails, **kw):
+    return od.bakeoff_judge(
+        'a@b.com', emails, KIDS, letters, today_iso=TODAY,
+        vendor='anthropic',
+        client_for=lambda v: _FakeJudge(_empty_reply()), **kw)
+
+
+def test_a_row_citing_mail_with_failed_attachments_is_ungraded_and_partial():
+    flyer = dict(_email(1, subject='Flyer', body='See the flyer'),
+                 pdf_extraction_failed=True)
+    fine = _email(2, subject='Note', body='Soccer Saturday')
+    letters = {'grok-4.6:final': [_row('Flyer thing', source_id='g1'),
+                                  _row('Soccer', source_id='g2')],
+               'new:final': [_row('Soccer', source_id='g2')]}
+    out = _judge(letters, [flyer, fine])
+    assert out['verdict'] == 'partial'
+    assert out['ungraded']['rows'] == 1 and out['graded']['rows'] == 2
+    row = out['ungraded']['row_list'][0]
+    assert (row['letter'], row['row'], row['source_id']) == (
+        'grok-4.6:final', 1, 'g1')
+    assert 'attachment: pdf_extraction_failed' in row['why']
+    assert out['ungraded']['emails'] == 1 and out['graded']['emails'] == 1
+    assert out['passes'] == {} and out['passes_if_complete']
+    assert out['countable'] is False
+
+
+def test_unknown_evidence_is_not_graded_as_if_it_were_complete():
+    bare = _email(1, subject='Note', body='Soccer Saturday', status=None)
+    letters = {'grok-4.6:final': [_row('Soccer', source_id='g1')],
+               'new:final': [_row('Soccer', source_id='g1')]}
+    out = _judge(letters, [bare])
+    assert out['verdict'] == 'partial'
+    assert 'extraction status unknown' in out['ungraded']['row_list'][0]['why']
+
+
+def test_remembered_mail_is_graded_with_the_bodies_the_writer_read():
+    """The simple letter read an email the window lacks. Handed over as
+    `extra_emails`, it is in the judge's window (not fetched again) and the
+    rows citing it are graded."""
+    remembered = _email(9, subject='Older invite', gid='old9',
+                        body='Party Saturday, October 10 at noon')
+    letters = {'grok-4.6:final': [_row('Party', source_id='old9')],
+               'simple:final': [_row('Party', source_id='old9')]}
+    fetched = []
+    out = od.bakeoff_judge(
+        'a@b.com', [_email(1)], KIDS, letters, today_iso=TODAY,
+        vendor='anthropic', client_for=lambda v: _FakeJudge(_empty_reply()),
+        extra_emails=[remembered],
+        fetch_original=lambda u, g: fetched.append(g))
+    assert fetched == []
+    assert out['verdict'] == 'complete'
+    assert out['ungraded']['rows'] == 0 and out['graded']['rows'] == 2
+    assert out['window']['extra'] == 1
+    prompt = _FakeJudge(_empty_reply())
+    entries, _d, _w = od.build_judge_window(
+        [_email(1)], KIDS, ['old9'], extra_emails=[remembered])
+    block = od._judge_email_block(entries)
+    assert 'Party Saturday, October 10 at noon' in block
+    assert '[older mail some row was carried from]' in block
+    del prompt
+
+
+def test_a_cited_email_the_window_lacks_is_ungraded():
+    letters = {'grok-4.6:final': [_row('Ghost', source_id='nowhere')],
+               'new:final': [_row('Soccer')]}
+    out = _judge(letters, [_email(1)], fetch_original=lambda u, g: None)
+    assert out['verdict'] == 'partial'
+    assert out['ungraded']['row_list'][0]['why'] == (
+        'cited email not in the judge window')
+
+
+def test_graded_and_ungraded_counts_ride_every_verdict():
+    letters = {'grok-4.6:final': [_row('x')], 'new:final': [_row('y')]}
+    ok = _judge(letters, [_email(1)])
+    assert ok['verdict'] == 'complete'
+    assert ok['graded'] == {'rows': 2, 'emails': 1}
+    assert ok['ungraded']['rows'] == 0 and ok['ungraded']['emails'] == 0
+    failed = od.bakeoff_judge(
+        'a@b.com', [_email(1)], KIDS, letters, today_iso=TODAY,
+        vendor='anthropic',
+        client_for=lambda v: _FakeJudge(RuntimeError('judge down')))
+    assert failed['verdict'] == 'incomplete'
+    assert failed['graded'] == {'rows': 2, 'emails': 1}
+    assert 'ungraded' in failed
+
+
+def test_the_verdict_log_carries_the_counts_and_the_partial_reason():
+    flyer = dict(_email(1, subject='Flyer', body='See'),
+                 attachment_extraction_status='pending')
+    letters = {'grok-4.6:final': [_row('x', source_id='g1')],
+               'new:final': [_row('y')]}
+    out = _judge(letters, [flyer])
+    line = od.bakeoff_verdict_log(out)
+    assert line['verdict'] == 'partial' and line['partial_reason']
+    assert line['graded']['rows'] == 1
+    assert line['ungraded']['rows'] == 1
+    assert 'row_list' not in line['ungraded']
+
+
+# --- eligibility: an ineligible writer is graded and never passes ---------
+
+def test_an_ineligible_writer_is_graded_for_the_record_and_never_passes():
+    letters = {'grok-4.6:final': [_row('Soccer')],
+               'simple:final': [_row('Soccer')],
+               'simple:draft': [_row('Soccer')]}
+    elig = {'simple:final': {'eligible': False,
+                             'reasons': ['audit_error']},
+            'simple:draft': {'eligible': False, 'reasons': ['audit_error']}}
+    out = _judge(letters, [_email(1)], eligibility=elig)
+    assert out['verdict'] == 'complete'
+    assert out['ineligible'] == {'simple:final': ['audit_error'],
+                                 'simple:draft': ['audit_error']}
+    assert out['passes']['simple:final'] is False
+    assert out['passes']['simple:draft'] is False
+    assert out['passes']['grok-4.6:final'] is True
+    assert out['gates']['simple:final']['first_failed_gate'] == 'ineligible'
+    # Graded all the same, and never the winner.
+    assert out['shuffles'][0]['grades']['simple:final']['repeats'] == 0
+    assert all(s['winner'] == 'grok-4.6:final' for s in out['shuffles'])
+    # Across nights it can never become a pass.
+    nights = [dict(out, family=f, night=n) for f in ('a', 'b', 'c')
+              for n in ('2026-10-05', '2026-10-06')]
+    assert od.bakeoff_pass_rule(nights)['simple:final'] is False
+
+
+def test_an_eligible_writer_is_unaffected():
+    letters = {'grok-4.6:final': [_row('Soccer')],
+               'simple:final': [_row('Soccer')]}
+    out = _judge(letters, [_email(1)], eligibility={
+        'simple:final': {'eligible': True, 'reasons': []}})
+    assert 'ineligible' not in out
+    assert out['passes']['simple:final'] is True
+
+
+def test_partial_and_incomplete_nights_are_ignored_and_counted_by_the_rule():
+    nights = [dict(_verdict(f'f{i}', f'2026-10-{d:02d}', new=True),
+                   verdict='complete', gates={'new': {}})
+              for i in range(3) for d in (1, 2, 3)]
+    assert od.bakeoff_pass_rule(nights) == {'new': True}
+    partial = dict(nights[0], verdict='partial', passes={},
+                   passes_if_complete={'new': True})
+    detail = od.bakeoff_pass_detail([partial] + nights)['new']
+    assert detail['partial_nights'] == 1 and detail['passes'] is True
+    # Partial nights alone are never a pass.
+    assert od.bakeoff_pass_rule([dict(n, verdict='partial', passes={},
+                                      passes_if_complete={'new': True})
+                                 for n in nights]) == {}
+
+
+# --- E. instants: the family's zone and the event's date -------------------
+
+PACIFIC_EMAIL = _email(1, subject='Parent webinar', body=(
+    'The parent webinar is Thursday, October 29 at 7:00 PM Pacific.'))
+PACIFIC_QUOTE = 'The parent webinar is Thursday, October 29 at 7:00 PM Pacific'
+
+
+def _zoned(letter_time, tz='America/New_York'):
+    rows = [_row('Parent webinar', date='2026-10-29', time=letter_time)]
+    f = {'row': 1, 'email': 1, 'quote': PACIFIC_QUOTE,
+         'letter_time': letter_time, 'email_time': '7:00 PM'}
+    return od.grade_judged_letter(
+        {'wrong_time': [f]}, rows, _entries([PACIFIC_EMAIL]), TODAY, 0, KIDS,
+        tz=tz)
+
+
+def test_seven_pm_pacific_is_ten_pm_for_a_new_york_family():
+    wrong = _zoned('8:00 PM')
+    assert [(f['letter_time'], f['email_time']) for f in wrong['wrong_time']
+            ] == [('8:00 PM', '10:00 PM')]
+    assert wrong['wrong_time'][0]['converted'] is True
+    assert _zoned('10:00 PM')['wrong_time'] == []
+    assert _zoned('10:00 PM')['unverified']['wrong_time'] == 1
+    assert _zoned('10:00 PM')['ungraded'] == []
+
+
+def test_the_same_pacific_time_is_a_different_clock_in_chicago():
+    # 7 PM Pacific is 9 PM Central: 10 PM is wrong there, 9 PM right.
+    assert _zoned('9:00 PM', 'America/Chicago')['wrong_time'] == []
+    wrong = _zoned('10:00 PM', 'America/Chicago')['wrong_time']
+    assert [f['email_time'] for f in wrong] == ['9:00 PM']
+
+
+def test_an_instant_that_cannot_be_computed_is_ungraded_not_silently_zero():
+    g = _zoned('8:00 PM', tz=None)
+    assert g['wrong_time'] == []
+    assert g['ungraded'] == [{'row': 1, 'dimension': 'time',
+                              'why': 'time zone instant not computable'}]
+    out = od.bakeoff_judge(
+        'a@b.com', [PACIFIC_EMAIL], KIDS,
+        {'grok-4.6:final': [_row('Parent webinar', date='2026-10-29',
+                                 time='8:00 PM', source_id='g1')],
+         'new:final': [_row('Soccer')]},
+        today_iso=TODAY, vendor='anthropic',
+        client_for=lambda v: _FakeJudge(json.dumps({'letters': {
+            L: _full(wrong_time=[{'row': 1, 'email': 1,
+                                  'quote': PACIFIC_QUOTE,
+                                  'letter_time': '8:00 PM',
+                                  'email_time': '7:00 PM'}])
+            for L in 'AB'}})))
+    assert out['verdict'] == 'partial'
+    assert out['ungraded']['time_dimensions'] >= 1
+    assert out['passes'] == {}
+
+
+def test_a_zoned_missing_time_is_filled_with_the_converted_clock():
+    rows = [_row('Parent webinar', date='2026-10-29', time='')]
+    f = {'row': 1, 'email': 1, 'field': 'time', 'value': '7:00 PM',
+         'quote': PACIFIC_QUOTE}
+    g = od.grade_judged_letter({'missing_fact': [f]}, rows,
+                               _entries([PACIFIC_EMAIL]), TODAY, 0, KIDS,
+                               tz='America/New_York')
+    assert [(x['field'], x['value']) for x in g['missing_fact']] == [
+        ('time', '10:00 PM')]
+    none = od.grade_judged_letter({'missing_fact': [f]}, rows,
+                                  _entries([PACIFIC_EMAIL]), TODAY, 0, KIDS)
+    assert none['missing_fact'] == [] and none['ungraded']
+
+
+# --- end to end: the simple letter through the bake-off --------------------
+
+def test_an_audit_that_raises_means_the_simple_letter_is_not_a_pass(
+        monkeypatch):
+    import simple_letter as sl
+
+    class DB:
+        def get_user(self, uid):
+            return {'id': uid, 'timezone': 'America/New_York'}
+
+        def get_user_children(self, uid):
+            return [{'name': 'Lucie', 'grade': '2', 'school': 'ECFS'}]
+
+        def get_user_digest_history(self, uid, limit=1):
+            return []
+
+    concert = _email(1, subject='Fall concert', body=(
+        'The fall concert is Thursday, Oct 29 at 7:00 PM in the '
+        'Auditorium.'), sent='Tue, 20 Oct 2026 11:00:00 -0400')
+    reply = json.dumps({'items': [{
+        'kind': 'event', 'title': 'Fall Concert', 'kid': 'Lucie',
+        'date': '2026-10-29', 'time': '7:00 PM', 'place': 'Auditorium',
+        'note': '', 'email': 1, 'role': 'event_day', 'status': 'current',
+        'date_quote': 'The fall concert is Thursday, Oct 29 at 7:00 PM'}]})
+    monkeypatch.setattr(od, '_oneshot_client', lambda m: _FakeJudge(reply))
+    monkeypatch.setattr(od, '_oneshot_model', lambda m: 'fake')
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda client, **kw: client.create(**kw))
+    monkeypatch.setattr(od, '_response_text', lambda r: r.content[0].text)
+    import llm_client
+    monkeypatch.setattr(llm_client, 'response_text',
+                        lambda r: r.content[0].text)
+    monkeypatch.setattr(od, 'save_shadow_artifact', lambda *a, **k: 'p')
+    monkeypatch.setattr(sl, 'save_run', lambda *a, **k: 'p')
+    monkeypatch.setattr(sl, 'load_previous_run', lambda *a, **k: None)
+    monkeypatch.setattr(sl, 'parent_actions', lambda *a, **k: [])
+    monkeypatch.setattr(sl, 'memory_source',
+                        lambda *a, **k: ({}, 'none', []))
+    monkeypatch.setattr(
+        od, 'send_shadow_digest',
+        lambda *a, **k: {'_shadow_html': '<html/>', 'events': [],
+                         'action_items': [], '_email_count': 1})
+    monkeypatch.setattr(od, 'bakeoff_final_rows', lambda *a, **k: [
+        _row('Fall Concert', date='2026-10-29', time='7:00 PM',
+             source_id='g1')])
+    monkeypatch.setattr(od, 'bakeoff_rows', lambda html: [
+        {'title': 'Fall Concert', 'child': '', 'time': '7:00 PM',
+         'kind': 'event', 'dated': True, 'day': 'Thu', '_raw': {}}])
+    verdicts = []
+    monkeypatch.setattr(od, 'save_bakeoff_verdict',
+                        lambda email, v: verdicts.append(v))
+    monkeypatch.setattr(
+        od, '_judge_client_for', lambda vendor: _FakeJudge(_empty_reply()))
+    monkeypatch.setattr(sl, 'audit_render',
+                        lambda *a, **k: (_ for _ in ()).throw(KeyError('x')))
+    # Let the baseline writer stand beside it.
+    od.run_writer_bakeoff(DB(), 'u1', 'a@b.com', models=['simple', 'grok-4.6'],
+                          emails=[concert], judge='anthropic')
+    verdict = verdicts[0]
+    assert verdict['ineligible']['simple:final'] == ['audit_error']
+    assert verdict['verdict'] in ('complete', 'partial')
+    assert not verdict['passes'].get('simple:final')
+    assert od.bakeoff_pass_rule([dict(verdict, family='f')]).get(
+        'simple:final') is not True

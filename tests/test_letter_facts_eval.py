@@ -274,24 +274,20 @@ SIMPLE_CASE = {
 
 
 def _fake_simple_build(date):
-    """A stand-in for the real-model build: one Fall Concert event."""
+    """A stand-in for the real-model build: one checked Fall Concert."""
     def build(db, uid, email, emails, children, today_iso, **kw):
         assert kw['previous_run'] == {'checked_items': []}
         assert [e['gmail_id'] for e in emails] == ['fest1']
-        item = {'title': 'Fall Concert', 'date': date, 'end_date': '',
-                'time': '11:00 AM', 'place': '', 'kid': 'Maya', 'note': '',
-                'gmail_id': 'fest1', 'source_subject': 'Fall Concert',
-                'source_quote': '', 'printed': True}
-        return {'summary': '', 'events': [{
-            'title': item['title'], 'date': date, 'end_date': '',
-            'time': item['time'], 'child': 'Maya', 'location': '',
-            'description': '', 'gmail_id': 'fest1',
-            'source_subject': item['source_subject']}],
-            'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
-            'coming_up': [], '_email_count': len(emails),
-            '_one_brain_two_layer': True, '_simple_letter': True,
-            '_render_only': True, '_simple_items': [item],
-            '_simple_stats': {}, '_today': today_iso}
+        item = {'kind': 'event', 'title': 'Fall Concert', 'date': date,
+                'end_date': '', 'time': '11:00 AM', 'place': '',
+                'kid': 'Maya', 'note': '', 'gmail_id': 'fest1',
+                'source_subject': 'Fall Concert', 'source_quote': '',
+                'status': 'current', 'role': 'event_day',
+                'status_proven': False, 'printed': True, 'changes': []}
+        return {'summary': '', 'events': [], 'action_items': [],
+                '_email_count': len(emails), '_simple_letter': True,
+                '_simple_items': [item], '_simple_stats': {},
+                '_today': today_iso}
     return build
 
 

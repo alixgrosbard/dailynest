@@ -29,9 +29,20 @@ The division of labour (Astra's review of PR 700):
   readers; a note that states one the item does not is dropped
   (`prose_claim_unverified`), a title that does is counted
   (`title_claim_unverified`).
-* After the letter renders, the printed rows are read back and compared
-  with the checked items (`display_mismatch`). Nothing that edits facts
-  runs between the check and the print (`_render_only`).
+* The letter is printed by this module's own small renderer
+  (`render_simple_letter`), not the legacy letter pipeline, so no fold,
+  floor or date pass can edit a checked fact after the check. Every
+  printed row carries `data-item`; the audit reads the HTML back by that
+  attribute and fails on any checked item that is missing, doubled or
+  changed, and on any row with no checked item (`display_mismatch`).
+* One source bundle (`source_bundle_entry`) describes every email the
+  model read, fresh or remembered, with an honest `evidence_complete`:
+  True only when metadata positively shows nothing failed or was cut,
+  None when it is not known. A letter that cites a source whose evidence
+  is not complete is not eligible to count in the bake-off.
+* Memory is a per-family SOURCE LEDGER kept in the run artifact: every
+  email the model cited for any item (printed or not, open or resolved)
+  and the emails that resolved it. It does not depend on what printed.
 * Meaning is measured independently, by the bake-off judge and by the
   fixed-input cases in `letter_facts_eval.py` (`LETTER_FACTS_ENGINE=simple`).
 
@@ -61,6 +72,12 @@ LAST_LETTER_TITLES = 80
 # What the parent did (marked done, hid) in this many days is shown to the AI.
 PARENT_ACTION_DAYS = 30
 PARENT_ACTION_LINES = 60
+# The source ledger (memory): how long an entry is kept, and how long a
+# resolved source's resolution email is still fetched.
+LEDGER_KEEP_DAYS = 45
+LEDGER_RESOLVER_DAYS = 21
+LEDGER_MAX_FETCH_FAILURES = 3
+LEDGER_FAILURE_DAYS = 21
 # Texts, uploads and forwards keep no readable Gmail original to fetch.
 _NO_FETCH_PREFIXES = ('sms-', 'upload-', 'fwd-')
 # What the AI says each item's date IS, and where the item stands.
@@ -301,13 +318,102 @@ def quote_dates(quote, anchor):
     return found
 
 
+_WEEKDAY_ALT = (r'(?:monday|tuesday|wednesday|thursday|friday|saturday|'
+                r'sunday|mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun)')
+# Relative days, one phrase at a time, each resolved by the reader's own
+# `_parse_relative` on that phrase alone (it returns one date per call).
+_REL_PHRASES = (
+    re.compile(r'\b(?:today|tonight)\b', re.I),
+    re.compile(r'\btomorrow\b', re.I),
+    re.compile(r'\byesterday\b', re.I),
+    re.compile(r'\bthis\s+weekend\b', re.I),
+    re.compile(r'\b(?:this|next|coming)\s+' + _WEEKDAY_ALT + r'\b', re.I),
+)
+_BARE_WEEKDAY_RE = re.compile(r'\b' + _WEEKDAY_ALT + r'\b', re.I)
+# A weekday that names a repeating day ("every Thursday") is not a claim
+# about one date.
+_RECURRING_BEFORE_RE = re.compile(
+    r'(?:\bevery|\beach|\bweekly|\bmost|\bon\s+all)\s*$', re.I)
+_RECURRING_AFTER_RE = re.compile(r'^\s*s\b|^\s*(?:morning|afternoon|evening)s\b',
+                                 re.I)
+# Time words no reader here can pin to one day: stated, printed, counted.
+_UNASSESSED_RE = re.compile(
+    r'\b(?:(?:this|next|last|coming|following)\s+(?:week|month|year|'
+    r'semester|term|season)|in\s+(?:a|an|\d+|one|two|three|four|five|six|'
+    r'seven|ten)\s+(?:day|week|month)s?|later|soon|shortly|upcoming|'
+    r'(?:early|mid|late)[- ](?:' + r'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|'
+    r'nov|dec' + r')[a-z]*)\b', re.I)
+_MONTH_NOUN_RE = re.compile(
+    r'\b(?:in|during|until|through|by)\s+(?:january|february|march|april|may|'
+    r'june|july|august|september|october|november|december)\b', re.I)
+
+
+def relative_dates(text, anchor):
+    """(dates, bare, unassessed) for the relative words in `text`, read
+    from `anchor` (the LETTER's day: the parent reads "tomorrow" on the day
+    the letter is opened). Each phrase goes to `date_reader._parse_relative`
+    on its own. `dates` are definite claims ("tomorrow", "this Friday").
+    `bare` are bare weekday names ("Thursday") as {(weekday number, the
+    next such day)}: a title like "Friday Folder" names a thing, not a
+    day, so a bare weekday is a claim only when no day the item shows has
+    that weekday. A weekday inside an absolute date ("Thursday, Oct 29") is
+    part of that date, not a second claim; a repeating weekday ("every
+    Thursday") and time words nothing here can pin down are `unassessed`,
+    never a date. Pure."""
+    import date_reader
+    dates, bare, unassessed = set(), set(), []
+    s = str(text or '')
+    if not s:
+        return dates, bare, unassessed
+    try:
+        for hit in date_reader.find_dates(s, anchor=anchor):
+            raw = hit.get('raw') or ''
+            at = int(hit.get('start') or 0)
+            lead = re.search(_WEEKDAY_ALT + r'\.?,?\s*$', s[:at], re.I)
+            lo = lead.start() if lead else at
+            s = s[:lo] + ' ' * (at + len(raw) - lo) + s[at + len(raw):]
+    except Exception:
+        pass
+    rest = s
+    for rx in _REL_PHRASES:
+        for m in rx.finditer(s):
+            try:
+                d = date_reader._parse_relative(m.group(0), anchor)
+            except Exception:
+                d = None
+            if d is not None:
+                dates.add(d.isoformat())
+            rest = rest[:m.start()] + ' ' * (m.end() - m.start()) + rest[m.end():]
+    for m in _BARE_WEEKDAY_RE.finditer(rest):
+        before, after = rest[:m.start()], rest[m.end():]
+        if _RECURRING_BEFORE_RE.search(before) or _RECURRING_AFTER_RE.search(
+                after):
+            unassessed.append(m.group(0))
+            continue
+        try:
+            d = date_reader._parse_relative(m.group(0), anchor)
+        except Exception:
+            d = None
+        if d is not None:
+            bare.add((d.weekday(), d.isoformat()))
+    for rx in (_UNASSESSED_RE, _MONTH_NOUN_RE):
+        for m in rx.finditer(s):
+            unassessed.append(m.group(0))
+    return dates, bare, unassessed
+
+
 def prose_claims(text, anchor):
-    """(dates, clocks) a piece of prose states, read with the same readers
-    that read the quotes: `date_reader` and `_clock_minutes`."""
+    """(dates, clocks, unassessed, bare) a piece of prose states, read with
+    the same readers that read the quotes (`date_reader`,
+    `_clock_minutes`), anchored on the LETTER's day. `dates`: absolute
+    dates and ranges, then every relative word ("tomorrow", "this Friday")
+    resolved from that day. `bare`: bare weekday names, see
+    `relative_dates`. `unassessed`: the time words no reader could pin to
+    a day. Pure."""
     import date_reader
     dates = set()
     if not text:
-        return dates, set()
+        return dates, set(), [], set()
     try:
         for hit in date_reader.find_dates(text, anchor=anchor):
             if hit.get('date'):
@@ -320,7 +426,9 @@ def prose_claims(text, anchor):
             dates.update(rng)
     except Exception:
         pass
-    return dates, _clock_minutes(text)
+    rel, bare, unassessed = relative_dates(text, anchor)
+    dates |= rel
+    return dates, _clock_minutes(text), unassessed, bare
 
 
 def _span_days(start, end):
@@ -340,16 +448,21 @@ def _span_days(start, end):
 # ---------------------------------------------------------------------------
 
 _ATTACH_FLAGS = ('has_pdf', 'has_ics', 'has_docx', 'has_xlsx', 'has_image')
+# Metadata the Gmail details dict carries about what was read and what was
+# not; every one of these rides through `_window_email_from_details`.
+_EVIDENCE_KEYS = _ATTACH_FLAGS + (
+    'pdf_extraction_failed', 'pdf_no_text', 'attachment_extraction_status',
+    'truncated', 'body_truncated')
 
 
 def attachment_info(em):
-    """(attachment count, evidence_complete) for one email dict.
+    """(attachment count, failures list) for one email dict.
 
     An attachment's text rides inside the body under a marker, so the
     count is the markers present (or the `has_*` flags a Gmail details
-    dict carries, whichever is larger). `evidence_complete` is False when
-    an attachment exists but no text came back for it: extraction failed,
-    an image-only PDF, or extraction still pending."""
+    dict carries, whichever is larger). `failures` names what is known to
+    be missing: extraction failed, an image-only PDF with no text, or
+    extraction still pending."""
     em = em or {}
     body = str(em.get('body') or '')
     try:
@@ -358,12 +471,67 @@ def attachment_info(em):
         MARKERS = ()
     n = max(sum(1 for m in MARKERS if m in body),
             sum(1 for k in _ATTACH_FLAGS if em.get(k)))
-    failed = bool(em.get('pdf_extraction_failed'))
-    no_text = bool(em.get('pdf_no_text'))
-    pending = str(em.get('attachment_extraction_status') or '') == 'pending'
-    if failed or no_text:
+    failures = []
+    if em.get('pdf_extraction_failed'):
+        failures.append('pdf_extraction_failed')
+    if em.get('pdf_no_text'):
+        failures.append('pdf_no_text')
+    if str(em.get('attachment_extraction_status') or '') == 'pending':
+        failures.append('attachment_extraction_pending')
+    if failures:
         n = max(n, 1)
-    return n, not (failed or no_text or pending)
+    return n, failures
+
+
+def evidence_state(em, text=None):
+    """(attachments, attachment_failures, truncated, evidence_complete) for
+    one email, as the writer or the judge READ it (`text`, defaulting to
+    the body).
+
+    `evidence_complete` is True ONLY when the metadata positively shows
+    nothing failed and nothing was cut: no attachment failure, no
+    truncation flag, no `[truncated]` marker in the text, and Gmail's own
+    `attachment_extraction_status` is 'completed'. A known failure or cut
+    is False. Metadata that is simply absent is None (unknown), never
+    True."""
+    em = em or {}
+    attachments, failures = attachment_info(em)
+    body = str(text if text is not None else em.get('body') or '')
+    truncated = bool(em.get('truncated') or em.get('body_truncated')
+                     or '[truncated]' in body)
+    if failures or truncated:
+        complete = False
+    elif str(em.get('attachment_extraction_status') or '') == 'completed':
+        complete = True
+    else:
+        complete = None
+    return attachments, failures, truncated, complete
+
+
+def source_bundle_entry(em, text=None, from_memory=None):
+    """THE adapter from a Gmail message (the dict the daily gather and the
+    memory fetch both produce) to the entry the writer reads and the judge
+    grades against. Fresh and remembered mail go through this one function.
+    `text` is what the model was shown (trimmed); the entry's flags describe
+    that text."""
+    em = em or {}
+    body = str(text if text is not None else em.get('body') or '')
+    attachments, failures, truncated, complete = evidence_state(em, body)
+    sent = _sent_instant(em)
+    return {
+        'id': _email_id(em),
+        'thread_id': str(em.get('thread_id') or em.get('threadId') or ''),
+        'subject': str(em.get('subject') or ''),
+        'sender': str(em.get('sender') or em.get('from') or ''),
+        'sent': sent.isoformat() if sent else '',
+        'body': body,
+        'attachments': attachments,
+        'attachment_failures': failures,
+        'truncated': truncated,
+        'evidence_complete': complete,
+        'from_memory': bool(em.get('_from_memory') if from_memory is None
+                            else from_memory),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -452,9 +620,8 @@ def make_gmail_fetch(user_id):
         row = oneshot_digest._window_email_from_details(gmail_id, details)
         if not row:
             return None
-        for key in _ATTACH_FLAGS + ('pdf_extraction_failed', 'pdf_no_text',
-                                    'attachment_extraction_status'):
-            if key in details:
+        for key in _EVIDENCE_KEYS:
+            if key in details and key not in row:
                 row[key] = details[key]
         return row
 
@@ -476,32 +643,194 @@ def _email_from_original(original):
         'raw_html': str(original.get('raw_html') or ''),
         '_from_memory': True,
     }
-    for key in _ATTACH_FLAGS + ('pdf_extraction_failed', 'pdf_no_text',
-                                'attachment_extraction_status'):
+    for key in _EVIDENCE_KEYS:
         if key in original:
             out[key] = original[key]
-    out['_attachments'], out['_evidence_complete'] = attachment_info(out)
     return out
 
 
+# ---------------------------------------------------------------------------
+# The source ledger: memory that does not depend on what printed
+# ---------------------------------------------------------------------------
+
+def _title_words(title):
+    stop = {'the', 'a', 'an', 'and', 'or', 'for', 'to', 'of', 'at', 'on',
+            'in', 'by', 'with', 'is', 'your', 'our'}
+    return frozenset(w for w in re.findall(r'[a-z0-9]+', str(title or '')
+                                           .lower())
+                     if w not in stop and len(w) > 1)
+
+
+def _title_key(title):
+    return ' '.join(sorted(_title_words(title)))
+
+
+def _same_title(a_key, b_key):
+    wa, wb = set(a_key.split()), set(b_key.split())
+    if not wa or not wb:
+        return False
+    return wa == wb or len(wa & wb) / len(wa | wb) >= 0.75
+
+
+def ledger_from_ids(ids, today_iso):
+    """A bootstrap ledger: every id seen once today, open."""
+    return {str(g): {'first_seen': today_iso, 'last_seen': today_iso,
+                     'status': 'open', 'resolved_by': [],
+                     'fetch_failures': 0, 'first_failure': '', 'titles': [],
+                     'thread': '', 'subject': ''}
+            for g in ids if g and not str(g).startswith(_NO_FETCH_PREFIXES)}
+
+
+def ledger_from_run(run, today_iso=''):
+    """The source ledger a saved run carried forward. A run saved before
+    the ledger existed gets one built from the ids of its checked items.
+    Returns (ledger, titles) with titles the run's printed item titles."""
+    if not isinstance(run, dict):
+        return {}, []
+    titles, ids = [], []
+    for it in run.get('checked_items') or []:
+        if not isinstance(it, dict):
+            continue
+        t = str(it.get('title') or '').strip()
+        if it.get('printed') is not False and t and t.lower() not in [
+                x.lower() for x in titles]:
+            titles.append(t)
+        gid = str(it.get('gmail_id') or '').strip()
+        if gid and gid not in ids:
+            ids.append(gid)
+    ledger = run.get('source_ledger')
+    if isinstance(ledger, dict):
+        clean = {}
+        for gid, e in ledger.items():
+            if isinstance(e, dict) and gid:
+                clean[str(gid)] = dict(
+                    {'first_seen': '', 'last_seen': '', 'status': 'open',
+                     'resolved_by': [], 'fetch_failures': 0,
+                     'first_failure': '', 'titles': [], 'thread': '',
+                     'subject': ''}, **e)
+        return clean, titles
+    return ledger_from_ids(ids, str(run.get('today') or today_iso)), titles
+
+
+def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
+                  fetch_failed=()):
+    """The ledger after one run that gave a usable answer.
+
+    * every email an item cites is recorded, printed or not, with the thread
+      it sits in and the item titles that cite it;
+    * an item that is current/moved keeps its source open; an item the
+      email itself says is done, cancelled or expired (a proven
+      `status_quote`) or that is already past marks its source resolved, and
+      so does every earlier source for the same item (same title, or the
+      same thread), with the citing email recorded as the resolver;
+    * a remembered email that failed to fetch gains a failure (kept until
+      three failures or 21 days); one that fetched clears them;
+    * old entries age out.
+    Pure: returns a new dict."""
+    today = _day(today_iso) or _date.today()
+    ledger = {g: dict(e, resolved_by=list(e.get('resolved_by') or []),
+                      titles=list(e.get('titles') or []))
+              for g, e in (prev or {}).items()}
+    thread_of = {}
+    for msg in (numbered or {}).values():
+        thread_of[msg['id']] = _thread_key(msg['email'])
+    for gid in fetch_ok:
+        if gid in ledger:
+            ledger[gid]['fetch_failures'] = 0
+            ledger[gid]['first_failure'] = ''
+    for gid in fetch_failed:
+        e = ledger.get(gid)
+        if e is not None:
+            e['fetch_failures'] = int(e.get('fetch_failures') or 0) + 1
+            e['first_failure'] = e.get('first_failure') or today_iso
+    votes = {}
+    for it in items or []:
+        gid = it.get('gmail_id')
+        if not gid or gid.startswith(_NO_FETCH_PREFIXES):
+            continue
+        e = ledger.setdefault(gid, {
+            'first_seen': today_iso, 'last_seen': today_iso,
+            'status': 'open', 'resolved_by': [], 'fetch_failures': 0,
+            'first_failure': '', 'titles': [], 'thread': '', 'subject': ''})
+        e['first_seen'] = e.get('first_seen') or today_iso
+        e['last_seen'] = today_iso
+        e['subject'] = it.get('source_subject') or e.get('subject') or ''
+        e['thread'] = thread_of.get(gid) or e.get('thread') or ''
+        key = _title_key(it.get('title'))
+        if key and key not in e['titles']:
+            e['titles'] = (e['titles'] + [key])[-6:]
+        status = it.get('status') or 'current'
+        last = _day(it.get('end_date')) or _day(it.get('date'))
+        over = ((status in _OVER_STATUSES and it.get('status_proven'))
+                or (it.get('kind') != 'todo' and last is not None
+                    and last < today)
+                or it.get('drop_reason', '').startswith('status:'))
+        votes.setdefault(gid, []).append('resolved' if over else 'open')
+        if over and status in _OVER_STATUSES and it.get('status_proven'):
+            for other, oe in ledger.items():
+                if other == gid:
+                    continue
+                if (oe.get('thread') and oe.get('thread') == e['thread']) or (
+                        key and any(_same_title(key, t)
+                                    for t in oe.get('titles') or [])):
+                    oe['status'] = 'resolved'
+                    if gid not in oe['resolved_by']:
+                        oe['resolved_by'].append(gid)
+            if gid not in e['resolved_by']:
+                e['resolved_by'].append(gid)
+    for gid, v in votes.items():
+        ledger[gid]['status'] = 'open' if 'open' in v else 'resolved'
+    keep = {}
+    for gid, e in ledger.items():
+        seen = _day(e.get('last_seen')) or today
+        if (today - seen).days > LEDGER_KEEP_DAYS:
+            continue
+        fails = int(e.get('fetch_failures') or 0)
+        if fails >= LEDGER_MAX_FETCH_FAILURES:
+            continue
+        first = _day(e.get('first_failure'))
+        if fails and first is not None and (today - first).days > (
+                LEDGER_FAILURE_DAYS):
+            continue
+        keep[gid] = e
+    return keep
+
+
+def memory_plan(ledger, have_ids, today_iso, limit=None):
+    """The ids to fetch for memory, newest first: every open source, every
+    source whose last fetch failed (retried), and the emails that resolved
+    a source seen in the last 21 days. Ids today's window already holds
+    are left out, and so are texts, uploads and forwards."""
+    today = _day(today_iso) or _date.today()
+    wanted = {}
+
+    def add(gid, e):
+        if (not gid or gid in have_ids or gid.startswith(_NO_FETCH_PREFIXES)
+                or gid in wanted):
+            return
+        wanted[gid] = e.get('last_seen') or ''
+    for gid, e in (ledger or {}).items():
+        if e.get('status') == 'open' or int(e.get('fetch_failures') or 0):
+            add(gid, e)
+    for gid, e in (ledger or {}).items():
+        seen = _day(e.get('last_seen')) or today
+        if (today - seen).days > LEDGER_RESOLVER_DAYS:
+            continue
+        for r in e.get('resolved_by') or []:
+            add(r, (ledger or {}).get(r) or e)
+    # Newest first; equal days keep the ledger's own order.
+    order = sorted(wanted, key=lambda g: wanted[g], reverse=True)
+    return order[:limit] if limit else order
+
+
 def memory_source(db, user_id, today_iso, previous_run=None):
-    """Where the remembered emails come from, in order: (1) the checked
-    items of this engine's own last saved run for the family, from a
-    previous day; (2) only when there is none, yesterday's delivered letter
-    (a bootstrap). Returns (ids, source, titles)."""
+    """Where memory comes from: (1) the source ledger of this engine's own
+    last saved run for the family (a previous day); (2) only when there is
+    none, yesterday's delivered letter (a bootstrap). Returns
+    (ledger, source_name, titles)."""
     if isinstance(previous_run, dict):
-        ids, titles = [], []
-        for it in previous_run.get('checked_items') or []:
-            if not isinstance(it, dict) or it.get('printed') is False:
-                continue
-            gid = str(it.get('gmail_id') or '').strip()
-            if gid and not gid.startswith(_NO_FETCH_PREFIXES) and (
-                    gid not in ids):
-                ids.append(gid)
-            t = str(it.get('title') or '').strip()
-            if t and t.lower() not in [x.lower() for x in titles]:
-                titles.append(t)
-        return ids, 'saved_run', titles
+        ledger, titles = ledger_from_run(previous_run, today_iso)
+        return ledger, 'saved_run', titles
     try:
         import carry_forward
         import oneshot_digest
@@ -513,27 +842,31 @@ def memory_source(db, user_id, today_iso, previous_run=None):
                 seen.add(t.lower())
                 titles.append(t)
         ids = letter_email_ids(html)
-        return ids, ('bootstrap_delivered' if ids or titles else 'none'), titles
+        return (ledger_from_ids(ids, today_iso),
+                'bootstrap_delivered' if ids or titles else 'none', titles)
     except Exception as exc:
         print(f'[simple-letter] memory read failed (non-fatal): {exc}')
-        return [], 'none', []
+        return {}, 'none', []
 
 
 def memory_emails(db, user_id, today_iso, have_ids, fetch_original=None,
                   max_fetches=MEMORY_MAX_FETCHES, seconds=MEMORY_SECONDS,
                   clock=time.time, previous_run=None, source=None):
-    """The emails behind the last run that today's window does not already
+    """The emails behind the ledger that today's window does not already
     hold, fetched fresh one at a time through the Gmail path the gather
     uses (so attachments come back too). Returns (emails, stats). Never
-    raises; a failed fetch is skipped. `source` is a (ids, name, titles)
-    tuple from `memory_source`, read here when not given."""
+    raises. `stats['fetch_ok']` / `['fetch_failed']` name the ids that
+    came back and the ones that did not (kept for a retry). `source` is a
+    (ledger, name, titles) tuple from `memory_source`, read here when not
+    given."""
     stats = {'memory_ids': 0, 'memory_fetched': 0, 'memory_failed': 0,
-             'memory_incomplete': 0, 'memory_source': 'none'}
+             'memory_incomplete': 0, 'memory_source': 'none',
+             'fetch_ok': [], 'fetch_failed': []}
     out = []
-    ids, name, _titles = source or memory_source(
+    ledger, name, _titles = source or memory_source(
         db, user_id, today_iso, previous_run)
     stats['memory_source'] = name
-    ids = [g for g in ids if g not in have_ids]
+    ids = memory_plan(ledger, have_ids, today_iso)
     stats['memory_ids'] = len(ids)
     if fetch_original is None:
         fetch_original = make_gmail_fetch(user_id)
@@ -547,14 +880,16 @@ def memory_emails(db, user_id, today_iso, have_ids, fetch_original=None,
             original = None
         if not isinstance(original, dict) or not original.get('body'):
             stats['memory_failed'] += 1
+            stats['fetch_failed'].append(gid)
             continue
         original = dict(original)
         original.setdefault('gmail_id', gid)
         em = _email_from_original(original)
-        if not em['_evidence_complete']:
+        if source_bundle_entry(em)['evidence_complete'] is not True:
             stats['memory_incomplete'] += 1
         out.append(em)
         stats['memory_fetched'] += 1
+        stats['fetch_ok'].append(gid)
     return out, stats
 
 
@@ -562,14 +897,15 @@ def memory_emails(db, user_id, today_iso, have_ids, fetch_original=None,
 # 2. Prepare: trim, group by thread, order, number
 # ---------------------------------------------------------------------------
 
-def _inventory_row(em, **extra):
-    attachments, complete = attachment_info(em)
-    sent = _sent_instant(em)
-    row = {'id': _email_id(em), 'subject': str(em.get('subject') or ''),
-           'sender': str(em.get('sender') or em.get('from') or ''),
-           'sent': sent.isoformat() if sent else '',
-           'attachments': attachments, 'evidence_complete': complete,
-           'from_memory': bool(em.get('_from_memory')), 'n': 0, 'chars': 0,
+def _inventory_row(em, text=None, **extra):
+    entry = source_bundle_entry(em, text=text)
+    row = {'id': entry['id'], 'subject': entry['subject'],
+           'sender': entry['sender'], 'sent': entry['sent'],
+           'attachments': entry['attachments'],
+           'attachment_failures': entry['attachment_failures'],
+           'truncated': entry['truncated'],
+           'evidence_complete': entry['evidence_complete'],
+           'from_memory': entry['from_memory'], 'n': 0, 'chars': 0,
            'dropped_for_budget': False, 'excluded': False}
     row.update(extra)
     return row
@@ -581,9 +917,11 @@ def prepare_emails(emails, user_email, tz, budget=PROMPT_CHAR_BUDGET):
     over budget. Returns (threads, numbered, info):
       threads  [{'label', 'messages': [msg...]}]
       numbered {n: msg} for verification
-    where msg = {'n', 'email', 'id', 'subject', 'sender', 'text', 'sent'}.
-    info['inventory'] lists EVERY email considered, including the ones
-    left out (excluded as generated/roundup, or dropped for budget)."""
+    where msg = {'n', 'email', 'id', 'subject', 'sender', 'text', 'sent',
+    'bundle'}; `bundle` is the source-bundle entry for exactly the text the
+    model reads. info['inventory'] lists EVERY email considered, including
+    the ones left out (excluded as generated/roundup, or dropped for
+    budget)."""
     import oneshot_digest
     everything = [e for e in (emails or []) if isinstance(e, dict)]
     kept = oneshot_digest._writer_source_emails(
@@ -610,7 +948,8 @@ def prepare_emails(emails, user_email, tz, budget=PROMPT_CHAR_BUDGET):
         msgs.append({'email': em, 'id': gid,
                      'subject': str(em.get('subject') or ''),
                      'sender': str(em.get('sender') or em.get('from') or ''),
-                     'text': text, 'sent': _sent_instant(em)})
+                     'text': text, 'sent': _sent_instant(em),
+                     'bundle': source_bundle_entry(em, text=text)})
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     groups = {}
     for i, m in enumerate(msgs):
@@ -633,7 +972,8 @@ def prepare_emails(emails, user_email, tz, budget=PROMPT_CHAR_BUDGET):
         dropped += 1
         for m in gone['messages']:
             inventory.append(_inventory_row(
-                m['email'], chars=len(m['text']), dropped_for_budget=True))
+                m['email'], text=m['text'], chars=len(m['text']),
+                dropped_for_budget=True))
     numbered = {}
     n = 0
     for t_no, t in enumerate(threads, 1):
@@ -643,7 +983,7 @@ def prepare_emails(emails, user_email, tz, budget=PROMPT_CHAR_BUDGET):
             m['n'] = n
             numbered[n] = m
             inventory.append(_inventory_row(
-                m['email'], n=n, chars=len(m['text'])))
+                m['email'], text=m['text'], n=n, chars=len(m['text'])))
     info = {'emails': n, 'threads': len(threads),
             'threads_dropped': dropped, 'chars': total,
             'inventory': inventory}
@@ -794,32 +1134,51 @@ def _blank(out, field, reason):
         out[field] = ''
 
 
-def _check_prose(out, anchor, stats):
+def _check_prose(out, letter_day, stats):
     """The title and note are second claims about the same facts. Read
-    them with the same readers as the quotes; a date or clock they state
-    that the item's own verified date and time do not is unverified: a
-    note is dropped, a title stays (it names the thing) and is counted."""
+    them with the same readers as the quotes, anchored on the LETTER's day
+    (a parent reads "tomorrow" the day the letter is opened). A date or
+    clock they state that the item's own verified date and time do not is
+    unverified: a note is dropped, a title stays (it names the thing) and
+    is counted. Prose the readers could not fully assess (a repeating
+    weekday, "next week", "in November") is still printed and is counted
+    `prose_unassessed` and listed on the item."""
     shown_days = _span_days(out['date'], out['end_date'])
     shown_clocks = _clock_minutes(out['time']) if out['time'] else set()
     for field in ('title', 'note'):
         text = out.get(field) or ''
         if not text:
             continue
-        dates, clocks = prose_claims(text, anchor)
+        dates, clocks, unassessed, bare = prose_claims(text, letter_day)
+        shown_weekdays = {d.weekday() for d in map(_day, shown_days) if d}
+        # A bare weekday that names a day the item shows is not a
+        # contradiction (it may be the thing's name): printed, unassessed.
+        # One no shown day has is a claim the item does not make.
+        for wd, resolved in sorted(bare):
+            if wd in shown_weekdays:
+                unassessed = list(unassessed) + ['a weekday name']
+            else:
+                dates = set(dates) | {resolved}
         extra_dates = sorted(dates - shown_days)
         extra_clocks = sorted(_format_minutes(m)
                               for m in clocks - shown_clocks)
-        if not extra_dates and not extra_clocks:
+        if extra_dates or extra_clocks:
+            detail = ', '.join(extra_dates + extra_clocks)
+            if field == 'note':
+                _change(out, 'note', text, '',
+                        'prose_claim_unverified: ' + detail)
+                out['note'] = ''
+                _bump(stats, 'prose_claim_unverified')
+            else:
+                _change(out, 'title', text, text,
+                        'title_claim_unverified: ' + detail)
+                _bump(stats, 'title_claim_unverified')
             continue
-        detail = ', '.join(extra_dates + extra_clocks)
-        if field == 'note':
-            _change(out, 'note', text, '', 'prose_claim_unverified: ' + detail)
-            out['note'] = ''
-            _bump(stats, 'prose_claim_unverified')
-        else:
-            _change(out, 'title', text, text,
-                    'title_claim_unverified: ' + detail)
-            _bump(stats, 'title_claim_unverified')
+        if unassessed:
+            out.setdefault('prose_unassessed', []).append(
+                {'field': field, 'text': text,
+                 'why': ', '.join(dict.fromkeys(unassessed))})
+            _bump(stats, 'prose_unassessed')
 
 
 def verify_item(item, numbered, tz, stats, today_iso=''):
@@ -839,6 +1198,8 @@ def verify_item(item, numbered, tz, stats, today_iso=''):
         'gmail_id': '', 'source_subject': '', 'source_quote': '',
         'role': item.get('role') or '', 'status': item.get('status')
         or 'current', 'status_proven': False, 'changes': [],
+        'evidence_complete': None, 'source_truncated': False,
+        'attachment_failures': [],
     }
     msg = numbered.get(item['email'])
     quote = item['date_quote']
@@ -847,6 +1208,11 @@ def verify_item(item, numbered, tz, stats, today_iso=''):
     if msg is not None:
         out['gmail_id'] = msg['id']
         out['source_subject'] = msg['subject']
+        bundle = msg.get('bundle') or {}
+        out['evidence_complete'] = bundle.get('evidence_complete')
+        out['source_truncated'] = bool(bundle.get('truncated'))
+        out['attachment_failures'] = list(
+            bundle.get('attachment_failures') or [])
         from letter_ledger_engine import evidence_of, quote_verifies
         evidence = evidence_of(
             {'subject': msg['subject'], 'sender': msg['sender'],
@@ -856,7 +1222,8 @@ def verify_item(item, numbered, tz, stats, today_iso=''):
             bool(status_quote) and quote_verifies(status_quote, evidence))
     sent = msg['sent'] if msg is not None else None
     anchor = sent.astimezone(tz).date() if sent else None
-    prose_anchor = anchor or _day(today_iso) or _date.today()
+    # Prose is read the way the parent reads it: from the letter's day.
+    prose_anchor = _day(today_iso) or _date.today()
     if msg is not None and not item['date'] and not item['time'] \
             and not quote:
         # No date or time claimed, so nothing to prove. A place counts
@@ -972,7 +1339,7 @@ def _clean_items(data):
 
 
 # ---------------------------------------------------------------------------
-# 6. Map to the parsed dict the renderer eats
+# 6. What prints: one plan, one row view, one renderer
 # ---------------------------------------------------------------------------
 
 def raw_draft(raw_items, numbered):
@@ -996,22 +1363,21 @@ def raw_draft(raw_items, numbered):
     return {'events': events, 'action_items': actions}
 
 
-def to_parsed(items, today_iso, email_count):
-    """Verified items as the parsed dict `render_oneshot_html` takes.
-
-    Each item is stamped `printed` and, when left out, `drop_reason`:
+def plan_display(items, today_iso):
+    """Decide which checked items are meant to be shown, stamping each with
+    `printed` and, when left out, `drop_reason`:
     * an item whose role is `old_date` is the day something moved FROM; it
       is never printed as a day;
     * a to-do or event the AI marks done / expired (or a to-do it marks
       cancelled) leaves only when the email's own words for it were found
       (`status_proven`);
-    * a cancelled or moved event is printed as a change, with its status;
+    * a cancelled or moved event is printed, with its status label;
     * a to-do has NO overdue cutoff of its own: it stays however late until
       an email says it is over;
-    * an event whose last day is before today is past.
-    Returns (parsed, drops)."""
+    * an event or change whose last day is before today is past.
+    Nothing else removes an item: the renderer prints exactly the items
+    marked `printed`. Returns the drop counts."""
     today = _day(today_iso) or _date.today()
-    events, actions = [], []
     drops = {'past': 0, 'old_date': 0, 'status': 0}
     for it in items:
         it['printed'] = False
@@ -1026,13 +1392,6 @@ def to_parsed(items, today_iso, email_count):
                 drops['status'] += 1
                 it['drop_reason'] = 'status:' + status
                 continue
-            actions.append({
-                'task': it['title'], 'deadline': it['date'],
-                'child': it['kid'], 'urgency': 'medium',
-                'description': it['note'],
-                'source_subject': it['source_subject'],
-                'gmail_id': it['gmail_id'], 'parent_actionable': 1,
-            })
             it['printed'] = True
             continue
         if status in ('done', 'expired') and it.get('status_proven'):
@@ -1044,110 +1403,574 @@ def to_parsed(items, today_iso, email_count):
             drops['past'] += 1
             it['drop_reason'] = 'past'
             continue
+        it['printed'] = True
+    return drops
+
+
+def to_parsed(items, today_iso, email_count):
+    """Checked items, planned for display, as the parsed dict the rest of
+    the shadow reads: `events` and `action_items` mirror the printed items
+    (for the judge's final-row matching and the bake-off report); the
+    letter itself is printed from `_simple_items` by `render_simple_letter`.
+    Returns (parsed, drops)."""
+    drops = plan_display(items, today_iso)
+    events, actions = [], []
+    for it in items:
+        if not it['printed']:
+            continue
+        if it['kind'] == 'todo':
+            actions.append({
+                'task': it['title'], 'deadline': it['date'],
+                'child': it['kid'], 'urgency': 'medium',
+                'description': it['note'],
+                'source_subject': it['source_subject'],
+                'gmail_id': it['gmail_id'], 'parent_actionable': 1})
+            continue
         event = {
             'title': it['title'], 'date': it['date'],
             'end_date': it['end_date'], 'time': it['time'],
             'child': it['kid'], 'location': it['place'],
             'description': it['note'],
             'source_subject': it['source_subject'],
-            'gmail_id': it['gmail_id'], 'source_quote': it['source_quote'],
-        }
-        if status in ('cancelled', 'moved') and it.get('status_proven'):
-            event['status'] = status
+            'gmail_id': it['gmail_id'], 'source_quote': it['source_quote']}
+        if (it.get('status') in ('cancelled', 'moved')
+                and it.get('status_proven')):
+            event['status'] = it['status']
         events.append(event)
-        it['printed'] = True
     return {
         'summary': '', 'events': events, 'action_items': actions,
         'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
-        '_email_count': email_count, '_one_brain_two_layer': True,
-        '_simple_letter': True,
-        # Nothing that edits facts runs between the check and the print.
-        '_render_only': True,
+        '_email_count': email_count, '_simple_letter': True,
     }, drops
 
 
+SECTIONS = (
+    ('changes', 'Schedule changes'), ('today', 'Today'),
+    ('tomorrow', 'Tomorrow'), ('later', 'Later'),
+    ('confirm', 'Date to confirm'), ('todo', 'To do'))
+_SECTION_NAMES = dict(SECTIONS)
+
+
+def _fmt_day(iso, today):
+    d = _day(iso)
+    if d is None:
+        return ''
+    text = d.strftime('%a, %b ') + str(d.day)
+    if d.year != today.year:
+        text += f', {d.year}'
+    return text
+
+
+def date_text(item, today):
+    """The date a row shows: 'Thu, Oct 29', or 'Thu, Oct 29 to Fri, Oct 30'
+    for a span. One function, used to print and to audit."""
+    first = _fmt_day(item.get('date'), today)
+    last = _fmt_day(item.get('end_date'), today)
+    if first and last and last != first:
+        return f'{first} to {last}'
+    return first
+
+
+def status_text(item, today):
+    """The visible label a row carries for its status. A proven
+    cancellation or move reads plainly; one the email's words did not back
+    says so. A change with no stated status reads 'Schedule change'."""
+    status = item.get('status') or 'current'
+    proven = bool(item.get('status_proven'))
+    if status == 'cancelled':
+        return 'Cancelled' if proven else 'Cancelled? Check the email'
+    if status == 'moved':
+        where = ''
+        if item.get('date') and item.get('role') in ('new_date',
+                                                     'event_day'):
+            where = ' to ' + date_text(item, today)
+        base = 'Moved' + where
+        return base if proven else base + '? Check the email'
+    if item.get('kind') == 'change':
+        return 'Schedule change'
+    return ''
+
+
+def display_section(item, today):
+    """Which section a printed item sits in. A change (or a cancelled or
+    moved event) leads the letter, dated or not; a to-do goes in To do;
+    an event with no checked date waits under 'Date to confirm'."""
+    status = item.get('status') or 'current'
+    if item.get('kind') == 'todo':
+        return 'todo'
+    if item.get('kind') == 'change' or status in ('cancelled', 'moved'):
+        return 'changes'
+    first = _day(item.get('date'))
+    if first is None:
+        return 'confirm'
+    if first <= today:
+        return 'today'
+    if first == today + timedelta(days=1):
+        return 'tomorrow'
+    return 'later'
+
+
+def row_view(item, today):
+    """Everything a printed row shows, as plain strings. The renderer
+    prints these; the audit recomputes them from the checked item and
+    compares with what the HTML says."""
+    return {
+        'title': item.get('title') or '',
+        'date': date_text(item, today),
+        'time': item.get('time') or '',
+        'place': item.get('place') or '',
+        'status': status_text(item, today),
+        'kid': item.get('kid') or '',
+        'note': item.get('note') or '',
+        'source': item.get('source_subject') or '',
+        'section': display_section(item, today),
+    }
+
+
+_CSS = """
+:root{--cream:#FDF8F3;--paper:#FFFFFF;--line:#E4DCD0;--ink:#2A2A33;
+--dim:#4A4A52;--mute:#8A8A94;--blue:#4A7AE5;--blue-soft:#DCE7FB;
+--coral:#E8726A;--coral-soft:#FBE6E1}
+*{box-sizing:border-box}
+body{margin:0;background:var(--cream);color:var(--ink);
+font-family:'Nunito',-apple-system,'Segoe UI',Arial,sans-serif;
+font-size:16px;line-height:1.5}
+.sl-wrap{max-width:640px;margin:0 auto;padding:24px 16px 40px}
+h1{font-family:'Fraunces',Georgia,serif;font-weight:600;font-size:30px;
+line-height:1.15;color:var(--coral);margin:0 0 4px}
+h1 em{color:var(--blue);font-style:italic}
+.sl-date-line{color:var(--mute);font-size:14px;margin:0 0 20px}
+.sl-eyebrow{font-size:12px;font-weight:800;letter-spacing:2.4px;
+text-transform:uppercase;color:var(--coral);margin:24px 0 8px}
+.sl-row{background:var(--paper);border:1px solid var(--line);
+border-radius:12px;padding:12px 14px;margin:0 0 8px}
+.sl-title{font-weight:800;font-size:16px}
+.sl-when{color:var(--dim);font-size:14px;margin-top:2px}
+.sl-when span+span:before{content:" \00b7 ";color:var(--mute)}
+.sl-label{font-weight:800;color:var(--dim)}
+.sl-status{display:inline-block;margin-top:6px;padding:2px 10px;
+border-radius:999px;font-size:12px;font-weight:800;
+background:var(--coral-soft);color:var(--coral)}
+.sl-kid{display:inline-block;margin-top:6px;margin-left:6px;padding:2px 10px;
+border-radius:999px;font-size:12px;font-weight:800;
+background:var(--blue-soft);color:var(--blue)}
+.sl-note{color:var(--dim);font-size:14px;margin-top:6px}
+.sl-src{color:var(--mute);font-size:12px;margin-top:6px}
+.sl-empty{color:var(--dim)}
+"""
+
+
+def _esc(text):
+    return _html.escape('' if text is None else str(text), quote=True)
+
+
+def _row_html(index, item, today):
+    v = row_view(item, today)
+    status = item.get('status') or 'current'
+    attrs = {
+        'data-item': index, 'data-kind': item.get('kind') or '',
+        'data-section': v['section'], 'data-date': item.get('date') or '',
+        'data-end': item.get('end_date') or '',
+        'data-time': item.get('time') or '',
+        'data-place': item.get('place') or '', 'data-status': status}
+    open_tag = ' '.join(f'{k}="{_esc(val)}"' for k, val in attrs.items())
+    bits = [f'<div class="sl-row" {open_tag}>',
+            f'<div class="sl-title">{_esc(v["title"])}</div>']
+    when = []
+    if v['date']:
+        label = ('<span class="sl-label">Due</span> '
+                 if v['section'] == 'todo' else '')
+        when.append(f'<span>{label}<span class="sl-date">'
+                    f'{_esc(v["date"])}</span></span>')
+    if v['time']:
+        when.append(f'<span class="sl-time">{_esc(v["time"])}</span>')
+    if v['place']:
+        when.append(f'<span class="sl-place">{_esc(v["place"])}</span>')
+    if when:
+        bits.append('<div class="sl-when">' + ''.join(when) + '</div>')
+    chips = ''
+    if v['status']:
+        chips += f'<span class="sl-status">{_esc(v["status"])}</span>'
+    if v['kid']:
+        chips += f'<span class="sl-kid">{_esc(v["kid"])}</span>'
+    if chips:
+        bits.append('<div>' + chips + '</div>')
+    if v['note']:
+        bits.append(f'<div class="sl-note">{_esc(v["note"])}</div>')
+    if v['source']:
+        bits.append('<div class="sl-src">From: '
+                    f'<span class="sl-source">{_esc(v["source"])}</span>'
+                    '</div>')
+    bits.append('</div>')
+    return ''.join(bits)
+
+
+def _order_key(item, section):
+    # Dated first (soonest first), undated after; ties keep the AI's order.
+    return (item.get('date') or '9999-99-99', item.get('time') and 0 or 1)
+
+
+def render_simple_html(items, today_iso, subject=''):
+    """The letter, printed from the checked items marked `printed` and
+    nothing else. Sections, in order: Schedule changes, Today, Tomorrow,
+    Later (by date), Date to confirm, To do. A small self-contained page:
+    inline CSS, no external assets."""
+    today = _day(today_iso) or _date.today()
+    by_section = {key: [] for key, _ in SECTIONS}
+    for index, item in enumerate(items or []):
+        if not item.get('printed'):
+            continue
+        by_section[display_section(item, today)].append((index, item))
+    parts = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+             '<meta name="viewport" content="width=device-width,'
+             'initial-scale=1"><title>' + _esc(subject or 'Your daily '
+                                               'briefing') + '</title>'
+             '<style>' + _CSS + '</style></head><body>'
+             '<div class="sl-wrap" data-simple-letter="1">'
+             '<h1>Your daily <em>briefing.</em></h1>'
+             f'<p class="sl-date-line">{_esc(today.strftime("%A, %B ") + str(today.day))}'
+             '</p>']
+    shown = 0
+    for key, name in SECTIONS:
+        rows = sorted(by_section[key], key=lambda p: _order_key(p[1], key))
+        if not rows:
+            continue
+        parts.append(f'<section class="sl-section" data-section="{key}">'
+                     f'<div class="sl-eyebrow">{_esc(name)}</div>')
+        for index, item in rows:
+            parts.append(_row_html(index, item, today))
+            shown += 1
+        parts.append('</section>')
+    if not shown:
+        parts.append('<p class="sl-empty">Nothing from the emails we read '
+                     'belongs in this letter.</p>')
+    parts.append('</div></body></html>')
+    return ''.join(parts)
+
+
+def render_simple_text(items, today_iso):
+    """The plain-text twin: the same printed items, one line each."""
+    today = _day(today_iso) or _date.today()
+    lines = ['Your daily briefing', today.strftime('%A, %B ') + str(today.day),
+             '']
+    by_section = {key: [] for key, _ in SECTIONS}
+    for index, item in enumerate(items or []):
+        if item.get('printed'):
+            by_section[display_section(item, today)].append((index, item))
+    for key, name in SECTIONS:
+        rows = sorted(by_section[key], key=lambda p: _order_key(p[1], key))
+        if not rows:
+            continue
+        lines.append(name.upper())
+        for _index, item in rows:
+            v = row_view(item, today)
+            bits = [v['title']]
+            if v['status']:
+                bits.append(f'[{v["status"]}]')
+            for field in ('date', 'time', 'place', 'kid'):
+                if v[field]:
+                    bits.append(v[field])
+            lines.append('- ' + ' | '.join(bits))
+            if v['note']:
+                lines.append('    ' + v['note'])
+        lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def letter_subject(items, today_iso):
+    """A plain subject: a schedule change leads when there is one, else the
+    day. Never says the day is clear."""
+    today = _day(today_iso) or _date.today()
+    for item in items or []:
+        if item.get('printed') and display_section(item, today) == 'changes':
+            return 'Schedule change: ' + (item.get('title') or '')[:80]
+    return 'Your daily briefing, ' + today.strftime('%a %b ') + str(today.day)
+
+
+def simple_rows(items, today_iso=''):
+    """The printed rows as the bake-off judge reads a letter, straight from
+    the checked items (never parsed back out of HTML): the same date, time,
+    place, status and note the letter shows."""
+    today = _day(today_iso) or _date.today()
+    out = []
+    for item in items or []:
+        if not item.get('printed'):
+            continue
+        todo = item.get('kind') == 'todo'
+        date = item.get('date') or ''
+        v = row_view(item, today)
+        out.append({
+            'title': item.get('title') or '', 'child': item.get('kid') or '',
+            'time': item.get('time') or '', 'place': item.get('place') or '',
+            'kind': 'action' if todo else 'event',
+            'role': 'todo' if todo else 'event',
+            'date': date, 'dated': bool(date), 'day': date,
+            'end_date': item.get('end_date') or '',
+            'detail': item.get('note') or '',
+            'status': item.get('status') or 'current',
+            'status_label': v['status'],
+            'source_id': item.get('gmail_id') or '',
+            'source_subject': item.get('source_subject') or '',
+            '_raw': {'title': item.get('title') or '',
+                     'task': item.get('title') or '', 'date': date,
+                     'deadline': date, 'time': item.get('time') or '',
+                     'child': item.get('kid') or '',
+                     'end_date': item.get('end_date') or '',
+                     'location': item.get('place') or ''}})
+    return out
+
+
 # ---------------------------------------------------------------------------
-# 7. Audit: what the parent will SEE against what was checked
+# 7. Audit: what the parent will SEE against what was checked, both ways
 # ---------------------------------------------------------------------------
 
+_FIELD_CLASSES = {'sl-title': 'title', 'sl-date': 'date', 'sl-time': 'time',
+                  'sl-place': 'place', 'sl-status': 'status', 'sl-kid': 'kid',
+                  'sl-note': 'note', 'sl-source': 'source'}
+
+
+def parse_simple_rows(html):
+    """Every `sl-row` in the letter, read back by its `data-item`:
+    [{'item': int|None, 'attrs': {...}, 'fields': {...}, 'section': str}].
+    Parses the HTML that was produced, not the items it was produced
+    from."""
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.rows, self.section = [], ''
+            self.row, self.depth, self.field_stack = None, 0, []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            classes = (a.get('class') or '').split()
+            if self.row is None:
+                if tag == 'section' and a.get('data-section'):
+                    self.section = a['data-section']
+                if tag == 'div' and 'sl-row' in classes:
+                    raw = a.get('data-item')
+                    try:
+                        item = int(raw)
+                    except (TypeError, ValueError):
+                        item = None
+                    self.row = {'item': item, 'attrs': a, 'section':
+                                self.section, 'fields': {}}
+                    self.depth = 1
+                return
+            if tag == 'div':
+                self.depth += 1
+            for c in classes:
+                if c in _FIELD_CLASSES:
+                    self.field_stack.append((tag, _FIELD_CLASSES[c]))
+                    self.row['fields'].setdefault(_FIELD_CLASSES[c], '')
+                    break
+
+        def handle_endtag(self, tag):
+            if self.row is None:
+                return
+            if self.field_stack and self.field_stack[-1][0] == tag:
+                self.field_stack.pop()
+            if tag == 'div':
+                self.depth -= 1
+                if self.depth == 0:
+                    self.rows.append(self.row)
+                    self.row = None
+                    self.field_stack = []
+
+        def handle_data(self, data):
+            if self.row is not None and self.field_stack:
+                name = self.field_stack[-1][1]
+                self.row['fields'][name] += data
+
+    parser = P()
+    parser.feed(str(html or ''))
+    parser.close()
+    for r in parser.rows:
+        fields = {name: '' for name in _FIELD_CLASSES.values()}
+        fields.update({k: ' '.join(v.split())
+                       for k, v in r['fields'].items()})
+        r['fields'] = fields
+    return parser.rows
+
+
+def _expected_section_ok(section, item, today):
+    """The section a row sits in must agree with its checked date."""
+    first, last = _day(item.get('date')), (_day(item.get('end_date'))
+                                           or _day(item.get('date')))
+    if section == 'today':
+        return first is not None and first <= today <= (last or first)
+    if section == 'tomorrow':
+        return first == today + timedelta(days=1)
+    if section == 'later':
+        return first is not None and first > today + timedelta(days=1)
+    if section == 'confirm':
+        return first is None and item.get('kind') != 'todo'
+    if section == 'todo':
+        return item.get('kind') == 'todo'
+    if section == 'changes':
+        return (item.get('kind') == 'change'
+                or (item.get('status') in ('cancelled', 'moved')))
+    return False
+
+
 def audit_render(html, items, today_iso):
-    """Read the final HTML rows back (`digest_qa_checks.parse_rendered_rows`
-    via `oneshot_digest.bakeoff_rows`) and compare each displayed row's day
-    and clock with the checked item it came from, matched by title. A
-    displayed row with no checked item, a row whose only match was left
-    out, a day the item does not hold, or a clock the item does not hold
-    is a `display_mismatch`. This is the backstop for any render pass that
-    still edits facts after the check."""
-    import oneshot_digest as od
-    rows = od.bakeoff_rows(html)
-    mismatches = []
-    matched = 0
+    """Read the printed letter back by `data-item` and compare it with the
+    checked items, both ways.
+
+    1. Every item intended for display (`printed`) appears EXACTLY once,
+       with its title, date, end date, clock, place, status label and kid
+       as checked (`missing_item`, `duplicate_item`, `wrong_*`). The date
+       and clock are also re-read from the visible text with
+       `date_reader` and `_clock_minutes`, so an attribute that was left
+       right while the text changed still fails.
+    2. No row exists without a checked item meant for display
+       (`extra_row`): an unknown `data-item`, or an item that was left
+       out.
+    Any gap is a mismatch."""
+    import date_reader
+    today = _day(today_iso) or _date.today()
+    items = list(items or [])
+    rows = parse_simple_rows(html)
+    mismatches, seen = [], {}
     for r in rows:
-        title = r.get('title') or ''
-        shown_date = od._iso_from_day_label(r.get('day'), today_iso)
-        shown_clocks = _clock_minutes(r.get('time'))
-        best, best_score = None, 0.0
-        for it in items or []:
-            words_r, words_i = od._bakeoff_words(title), od._bakeoff_words(
-                it.get('title'))
-            if words_r and words_r == words_i:
-                score = 2.0
-            else:
-                score = od._bakeoff_overlap(title, it.get('title'))
-                if score < 0.6:
-                    continue
-            score += 0.5 * bool(it.get('printed'))
-            if shown_date and shown_date in _span_days(
-                    it.get('date'), it.get('end_date')):
-                score += 0.3
-            if score > best_score:
-                best, best_score = it, score
-        shown = {'row': title, 'day': shown_date, 'time': r.get('time') or ''}
-        if best is None:
-            mismatches.append(dict(shown, kind='no_checked_item'))
+        idx = r['item']
+        shown = {'item_index': idx,
+                 'row': r['fields'].get('title', '')}
+        if idx is None or not 0 <= idx < len(items):
+            mismatches.append(dict(shown, kind='extra_row',
+                                   why='no_checked_item'))
             continue
-        matched += 1
-        want = {'item': best.get('title'), 'date': best.get('date') or '',
-                'end_date': best.get('end_date') or '',
-                'time': best.get('time') or ''}
-        if not best.get('printed'):
-            mismatches.append(dict(
-                shown, **want, kind='left_out_item_displayed',
-                why=best.get('drop_reason') or ''))
+        item = items[idx]
+        seen[idx] = seen.get(idx, 0) + 1
+        if not item.get('printed'):
+            mismatches.append(dict(shown, kind='extra_row',
+                                   why=item.get('drop_reason')
+                                   or 'left_out'))
             continue
-        if shown_date:
-            if not best.get('date'):
-                mismatches.append(dict(shown, **want,
-                                       kind='date_shown_for_undated_item'))
-            elif shown_date not in _span_days(best['date'],
-                                              best.get('end_date')):
-                mismatches.append(dict(shown, **want, kind='wrong_date'))
-        if shown_clocks:
-            item_clocks = _clock_minutes(best.get('time'))
-            if not item_clocks:
-                mismatches.append(dict(shown, **want,
-                                       kind='time_shown_for_item_without_time'))
-            elif not (shown_clocks & item_clocks):
-                mismatches.append(dict(shown, **want, kind='wrong_time'))
-    return {'rows': len(rows), 'matched': matched,
+        want = row_view(item, today)
+        got = r['fields']
+        for field, kind in (('title', 'wrong_title'), ('date', 'wrong_date'),
+                            ('time', 'wrong_time'), ('place', 'wrong_place'),
+                            ('status', 'wrong_status'), ('kid', 'wrong_kid')):
+            if (got.get(field) or '') != want[field]:
+                mismatches.append(dict(
+                    shown, kind=kind, item=item.get('title'),
+                    expected=want[field], shown_text=got.get(field) or ''))
+        a = r['attrs']
+        for attr, key in (('data-date', 'date'), ('data-end', 'end_date'),
+                          ('data-time', 'time'), ('data-place', 'place')):
+            if (a.get(attr) or '') != (item.get(key) or ''):
+                mismatches.append(dict(
+                    shown, kind='wrong_' + ('end_date' if key == 'end_date'
+                                            else key),
+                    item=item.get('title'), expected=item.get(key) or '',
+                    shown_text=a.get(attr) or ''))
+        if (a.get('data-status') or '') != (item.get('status') or 'current'):
+            mismatches.append(dict(shown, kind='wrong_status',
+                                   item=item.get('title'),
+                                   expected=item.get('status') or 'current',
+                                   shown_text=a.get('data-status') or ''))
+        if got.get('date'):
+            hits = {h['date'][:10] for h in date_reader.find_dates(
+                got['date'], anchor=_day(item.get('date')) or today)
+                if h.get('date')}
+            if hits != _span_days_ends(item):
+                mismatches.append(dict(
+                    shown, kind='wrong_date', item=item.get('title'),
+                    expected=sorted(_span_days_ends(item)),
+                    shown_text=got['date'], why='re-read'))
+        if (got.get('time') or item.get('time')) and _clock_minutes(
+                got.get('time')) != _clock_minutes(item.get('time')):
+            mismatches.append(dict(shown, kind='wrong_time',
+                                   item=item.get('title'),
+                                   expected=item.get('time') or '',
+                                   shown_text=got.get('time') or '',
+                                   why='re-read'))
+        if not _expected_section_ok(r['section'], item, today):
+            mismatches.append(dict(shown, kind='wrong_section',
+                                   item=item.get('title'),
+                                   shown_text=r['section']))
+    expected = [i for i, it in enumerate(items) if it.get('printed')]
+    for i in expected:
+        n = seen.get(i, 0)
+        if n == 0:
+            mismatches.append({'kind': 'missing_item', 'item_index': i,
+                               'item': items[i].get('title')})
+        elif n > 1:
+            mismatches.append({'kind': 'duplicate_item', 'item_index': i,
+                               'item': items[i].get('title'), 'rows': n})
+    return {'rows': len(rows), 'expected': len(expected),
+            'matched': sum(1 for i in expected if seen.get(i) == 1),
             'mismatches': mismatches}
+
+
+def _span_days_ends(item):
+    """The first and last day a row's date text states (the two ends of a
+    span, or the one day)."""
+    first = (item.get('date') or '')[:10]
+    last = (item.get('end_date') or '')[:10] or first
+    return {d for d in (first, last) if d}
 
 
 # ---------------------------------------------------------------------------
 # The engine
 # ---------------------------------------------------------------------------
 
+def ineligible_reasons(parsed):
+    """Why this letter may not count in the bake-off (empty = eligible).
+
+    A letter is eligible only when every check passed AND every source it
+    cites was read completely: the model answered, the audit ran and found
+    nothing, no title states an unverified date or clock, and every cited
+    email's `evidence_complete` is True (not False, not unknown). The
+    bake-off records the grade of an ineligible letter but never lets it
+    pass."""
+    parsed = parsed or {}
+    reasons = []
+    if parsed.get('error'):
+        reasons.append('build_error: ' + str(parsed['error'])[:120])
+        return reasons
+    stats = parsed.get('_simple_stats') or {}
+    items = parsed.get('_simple_items') or []
+    if not items:
+        reasons.append('no_items')
+    audit = parsed.get('_simple_audit')
+    if audit is None:
+        reasons.append('audit_not_run')
+    else:
+        if audit.get('error') or stats.get('audit_error'):
+            reasons.append('audit_error')
+        n = len(audit.get('mismatches') or [])
+        if n:
+            reasons.append(f'display_mismatch: {n}')
+    if stats.get('title_claim_unverified'):
+        reasons.append('title_claim_unverified: '
+                       f'{stats["title_claim_unverified"]}')
+    cited = {}
+    for it in items:
+        gid = it.get('gmail_id')
+        if gid and it.get('evidence_complete') is not True:
+            cited[gid] = it.get('evidence_complete')
+    if cited:
+        reasons.append('source_evidence_incomplete: ' + ', '.join(
+            f'{g} ({"unknown" if v is None else "incomplete"})'
+            for g, v in sorted(cited.items())))
+    return reasons
+
+
 def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
                         model=None, fetch_original=None, client=None,
                         previous_run=_LOAD, parent_actions_list=None):
-    """One model call over the family's emails -> a parsed dict the 2.0
-    renderer eats, with `_simple_stats` and `_simple_trace` (every stage:
-    source inventory, prompt, raw answer, checked items with the reason for
-    each change). Never raises: any failure comes back as {'error': ...}
-    (with the trace so far). `client`, `fetch_original`, `previous_run` and
-    `parent_actions_list` are injectable for tests."""
+    """One model call over the family's emails -> a parsed dict with the
+    checked items (`_simple_items`), `_simple_stats` and `_simple_trace`
+    (every stage: source inventory, prompt, raw answer, checked items with
+    the reason for each change, the source ledger). Never raises: any
+    failure comes back as {'error': ...} (with the trace so far).
+    `client`, `fetch_original`, `previous_run` and `parent_actions_list`
+    are injectable for tests."""
     started = time.time()
-    trace = {'version': 2, 'user': str(user_email or ''),
+    trace = {'version': 3, 'user': str(user_email or ''),
              'user_id': str(user_id), 'today': today_iso}
     try:
         import llm_client
@@ -1158,27 +1981,41 @@ def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
         except Exception:
             user = None
         tz = _zone((user or {}).get('timezone'))
+        trace['timezone'] = tz.key
         stats = {'quote_found': 0, 'quote_failed': 0, 'date_in_quote': 0,
                  'time_in_quote': 0, 'blanked_dates': 0, 'blanked_times': 0,
                  'prose_claim_unverified': 0, 'title_claim_unverified': 0,
-                 'display_mismatch': 0, 'failures': 0}
+                 'prose_unassessed': 0, 'display_mismatch': 0, 'failures': 0}
 
         prev = (load_previous_run(user_email, today_iso, user_id=user_id)
                 if previous_run is _LOAD else previous_run)
         have = {_email_id(e) for e in emails or [] if isinstance(e, dict)}
         have.discard('')
         source = memory_source(db, user_id, today_iso, prev)
+        prev_ledger = source[0]
+        # An answer that fails or comes back empty never overwrites the
+        # ledger: it is carried forward as it was.
+        trace['source_ledger'] = prev_ledger
         remembered, mem_stats = memory_emails(
             db, user_id, today_iso, have, fetch_original=fetch_original,
             source=source)
+        fetch_ok = mem_stats.pop('fetch_ok')
+        fetch_failed = mem_stats.pop('fetch_failed')
         stats.update(mem_stats)
-        trace['memory'] = {'source': source[1], 'ids': source[0],
-                           'run': (prev or {}).get('stamp')
-                           if isinstance(prev, dict) else None}
+        trace['memory'] = {'source': source[1], 'ids': memory_plan(
+            prev_ledger, have, today_iso), 'fetch_ok': fetch_ok,
+            'fetch_failed': fetch_failed,
+            'run': (prev or {}).get('stamp')
+            if isinstance(prev, dict) else None}
         threads, numbered, info = prepare_emails(
             list(emails or []) + remembered, user_email, tz)
         trace['inventory'] = info.pop('inventory')
         stats.update(info)
+        # The emails the model read that today's window did not hold: the
+        # judge grades against these too.
+        read_ids = {m['id'] for m in numbered.values()}
+        parsed_sources = [e for e in remembered
+                          if _email_id(e) in read_ids]
 
         actions = (parent_actions_list if parent_actions_list is not None
                    else parent_actions(db, user_id, today_iso))
@@ -1215,13 +2052,25 @@ def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
         stats['dropped_status'] = drops['status']
         stats['failures'] = stats['title_claim_unverified']
         stats['seconds'] = round(time.time() - started, 1)
+        if items:
+            trace['source_ledger'] = update_ledger(
+                prev_ledger, items, numbered, today_iso, fetch_ok,
+                fetch_failed)
+        else:
+            trace['empty_answer'] = True
         trace['checked_items'] = items
+        trace['prose_unassessed'] = [
+            dict(u, item=i, title=it.get('title'))
+            for i, it in enumerate(items)
+            for u in it.get('prose_unassessed') or []]
         trace['stats'] = stats
         parsed['_simple_stats'] = stats
         parsed['_simple_items'] = items
         parsed['_simple_trace'] = trace
         parsed['_simple_draft'] = raw_draft(raw_items, numbered)
+        parsed['_simple_sources'] = parsed_sources
         parsed['_today'] = today_iso
+        parsed['_timezone'] = tz.key
         parsed['_model'] = model
         print('[simple-letter] ' + ' '.join(
             f'{k}={v}' for k, v in stats.items()))
@@ -1232,21 +2081,26 @@ def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
                 '_simple_trace': trace}
 
 
-def render_simple_letter(db, user_id, parsed, now=None):
-    """(html, text, subject) through the same 2.0 renderer a live letter
-    uses, then the post-render audit. Nothing is sent or saved. The audit
-    result goes into `parsed['_simple_audit']` and the stats
-    (`display_rows`, `display_mismatch`, `failures`)."""
-    import oneshot_digest
-    html, text, subject = oneshot_digest.render_oneshot_html(
-        db, user_id, parsed, strict_shadow=True, now=now)
+def render_simple_letter(parsed, now=None):
+    """(html, text, subject) printed by this module's own renderer from the
+    checked items, then read back and audited both ways (`audit_render`).
+    Nothing is sent or saved. The audit result goes into
+    `parsed['_simple_audit']`, the stats (`display_rows`,
+    `display_mismatch`, `failures`) and `parsed['_simple_eligibility']`.
+    `now` is accepted for callers that pass a clock; the letter's day is
+    `parsed['_today']`."""
+    items = parsed.get('_simple_items') or []
+    today_iso = parsed.get('_today') or (
+        (now or datetime.now()).date().isoformat())
+    subject = letter_subject(items, today_iso)
+    html = render_simple_html(items, today_iso, subject)
+    text = render_simple_text(items, today_iso)
     stats = parsed.setdefault('_simple_stats', {})
     try:
-        audit = audit_render(html, parsed.get('_simple_items') or [],
-                             parsed.get('_today') or '')
+        audit = audit_render(html, items, today_iso)
     except Exception as exc:
         audit = {'error': f'{type(exc).__name__}: {exc}'[:200],
-                 'rows': 0, 'matched': 0, 'mismatches': []}
+                 'rows': 0, 'matched': 0, 'expected': 0, 'mismatches': []}
         print(f'[simple-letter] audit failed: {audit["error"]}')
     stats['display_rows'] = audit.get('rows', 0)
     stats['display_mismatch'] = len(audit.get('mismatches') or [])
@@ -1255,6 +2109,9 @@ def render_simple_letter(db, user_id, parsed, now=None):
     stats['failures'] = (stats.get('title_claim_unverified', 0)
                          + stats['display_mismatch'] + stats['audit_error'])
     parsed['_simple_audit'] = audit
+    reasons = ineligible_reasons(parsed)
+    parsed['_simple_eligibility'] = {'eligible': not reasons,
+                                     'reasons': reasons}
     if stats['display_mismatch']:
         print('[simple-letter] display_mismatch ' + json.dumps(
             audit['mismatches'][:5], separators=(',', ':'), default=str))
@@ -1274,6 +2131,7 @@ def build_artifact(parsed, html='', subject=''):
     art = dict(parsed.get('_simple_trace') or {})
     art['stats'] = parsed.get('_simple_stats') or art.get('stats') or {}
     art['audit'] = parsed.get('_simple_audit')
+    art['eligibility'] = parsed.get('_simple_eligibility')
     art['subject'] = subject
     art['html_sha256'] = hashlib.sha256(
         (html or '').encode('utf-8')).hexdigest() if html else ''
