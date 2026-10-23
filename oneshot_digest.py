@@ -17805,9 +17805,24 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
     if not out['countable']:
         reasons.append('only %d of %d shuffles graded'
                        % (len(shuffles), JUDGE_SHUFFLES))
-    if window.get('dropped') or window.get('trimmed_to'):
-        reasons.append('judge window dropped %s email(s), trimmed_to=%s'
-                       % (window.get('dropped'), window.get('trimmed_to')))
+    if window.get('cited_dropped') or window.get('trimmed_to'):
+        # A cited email the judge could not read, or bodies shortened
+        # below what the writers saw: a row's facts cannot be checked.
+        reasons.append('judge window dropped %s cited email(s), '
+                       'trimmed_to=%s' % (window.get('cited_dropped'),
+                                          window.get('trimmed_to')))
+    # Uncited mail dropped for room (the least kid-relevant first) and
+    # carried originals that could not be fetched limit what "missing" can
+    # prove. Every writer is graded on the same window, so this is
+    # reported as coverage on every verdict rather than voiding the night:
+    # Oct 20's windows each dropped 44-76 uncited emails, and voiding those
+    # would leave no night that could ever be graded.
+    out['coverage'] = {
+        'uncited_dropped': int(window.get('dropped') or 0)
+        - int(window.get('cited_dropped') or 0),
+        'carried_missing': max(0, int(window.get('carried_wanted') or 0)
+                               - int(window.get('carried_fetched') or 0)),
+    }
     if reasons:
         _incomplete('; '.join(reasons))
     out['shuffle_agree'] = (
@@ -17823,7 +17838,7 @@ def bakeoff_verdict_log(verdict):
     v = verdict or {}
     line = {k: v.get(k) for k in (
         'user', 'night', 'judge_vendor', 'judge_model', 'judge_is_contestant',
-        'shuffle_agree', 'excluded', 'window', 'error', 'verdict',
+        'shuffle_agree', 'excluded', 'window', 'coverage', 'error', 'verdict',
         'incomplete_reason', 'shuffle_errors') if k in v}
     letters, findings = {}, []
     for s in (v.get('shuffles') or [])[:1]:

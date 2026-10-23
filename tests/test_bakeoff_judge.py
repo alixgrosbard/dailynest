@@ -2136,13 +2136,38 @@ def test_a_trimmed_judge_window_is_an_incomplete_verdict(monkeypatch):
     big = [_email(i, subject=f'Jack note {i}', body='Jack ' + 'word ' * 400)
            for i in range(1, 5)]
     monkeypatch.setattr(od, '_JUDGE_WINDOW_CHARS', 2500)
-    letters = {'grok-4.6:final': [_row('x')], 'new:final': [_row('y')]}
+    # Every email is cited by a row, so none can be dropped as uncited:
+    # the window has to shorten bodies, and a row's facts can't be checked.
+    letters = {'grok-4.6:final': [_row(f'x{i}', source_id=f'g{i}')
+                                  for i in range(1, 5)],
+               'new:final': [_row('y', source_id='g1')]}
     judge = _FakeJudge(_empty_reply())
     out = od.bakeoff_judge('a@b.com', big, KIDS, letters, today_iso=TODAY,
                            vendor='anthropic', client_for=lambda v: judge)
     assert out['verdict'] == 'incomplete'
     assert 'window' in out['incomplete_reason']
     assert out['passes'] == {} and out['countable'] is False
+
+
+def test_dropping_uncited_mail_is_coverage_not_an_incomplete_night(
+        monkeypatch):
+    """Oct 20's judge windows each dropped 44-76 uncited emails to fit.
+    Voiding those nights would leave none that could ever be graded, so
+    uncited drops are reported as coverage; every writer is graded on the
+    same window."""
+    big = [_email(i, subject=f'Jack note {i}', body='Jack ' + 'word ' * 60)
+           for i in range(1, 9)]
+    one = od._judge_window_total([od._judge_entry(big[0])])
+    monkeypatch.setattr(od, '_JUDGE_WINDOW_CHARS', one * 3 + 10)
+    letters = {'grok-4.6:final': [_row('x')], 'new:final': [_row('y')]}
+    judge = _FakeJudge(_empty_reply())
+    out = od.bakeoff_judge('a@b.com', big, KIDS, letters, today_iso=TODAY,
+                           vendor='anthropic', client_for=lambda v: judge)
+    assert out['window']['dropped'] > 0
+    assert out['window']['cited_dropped'] == 0
+    assert out['window']['trimmed_to'] is None
+    assert out['verdict'] == 'complete'
+    assert out['coverage']['uncited_dropped'] == out['window']['dropped']
 
 
 def test_a_complete_verdict_says_so():
