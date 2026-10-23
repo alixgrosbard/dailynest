@@ -47,9 +47,35 @@ def _letter(db, user_id, children, today='2026-10-17'):
     return '\n'.join([html or '', text or '', subject or ''])
 
 
+# The dashboard shows the next seven days by the real clock. These tests'
+# items are dated Oct 20, 2026, so the clock is held on the day the tests
+# were written; without it they fail once that day is past.
+DASHBOARD_NOW = (2026, 10, 18, 10, 0)
+
+
+def _held_clock():
+    import datetime as _datetime_mod
+    from unittest.mock import patch
+
+    class _HeldClock(_datetime_mod.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            held = cls(*DASHBOARD_NOW)
+            return held if tz is None else held.replace(tzinfo=tz)
+
+    from contextlib import ExitStack
+    import web_server as _ws
+    stack = ExitStack()
+    stack.enter_context(patch.object(_datetime_mod, 'datetime', _HeldClock))
+    # web_server bound `datetime` at import; hold that name too.
+    stack.enter_context(patch.object(_ws, 'datetime', _HeldClock))
+    return stack
+
+
 def _dashboard(db, user_id):
     from web_server import _build_on_deck_items
-    items = _build_on_deck_items(db, user_id)
+    with _held_clock():
+        items = _build_on_deck_items(db, user_id)
     return ' '.join((item.get('item_text') or '') for item in items)
 
 
@@ -69,7 +95,7 @@ def _dashboard_page(db, user_id, monkeypatch):
     monkeypatch.setattr(Database, '__init__', patched)
     pages = []
     for query in ('/dashboard', '/dashboard?home_v4=1'):
-        with ws.app.test_request_context(query):
+        with ws.app.test_request_context(query), _held_clock():
             session['user_id'] = user_id
             page = ws.dashboard()
         if hasattr(page, 'get_data'):
