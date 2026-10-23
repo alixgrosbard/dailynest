@@ -631,7 +631,20 @@ ONESHOT_TRIAL_MODELS = frozenset({
     'grok-4.7',
     'gpt-5.6-sol',
     'gpt-6.1-sol',
+    # Founder 2026-10-23: "test opus 5.5 on DailyNest to see if it writes
+    # the digests better. Give it space to reason on its own." Shadows and
+    # the bake-off only; the live writer is unchanged.
+    'claude-opus-5-5',
 })
+
+# Trial writers sent straight to Anthropic with ANTHROPIC_API_KEY. The
+# Grok switch remaps every other claude-* name to Grok, so these skip that
+# remap; otherwise the "Opus" letter would quietly be written by Grok.
+DIRECT_CLAUDE_TRIAL_MODELS = frozenset({'claude-opus-5-5'})
+
+
+def is_direct_claude_trial(model):
+    return (model or '').strip().lower() in DIRECT_CLAUDE_TRIAL_MODELS
 
 # Writer bake-off thinking (founder 2026-10-02: "I want Sol and grok4.7 to
 # really use its reasoning to make the best possible digests"). These
@@ -646,6 +659,9 @@ WRITER_TRIAL_REASONING = {
     'grok-4.7': 'high',
     'gpt-6.1-sol': 'high',
     'gpt-5.6-sol': 'high',
+    # Opus 5.5 always thinks; effort sets how much. Its default is medium,
+    # so ask for high explicitly.
+    'claude-opus-5-5': 'high',
 }
 WRITER_TRIAL_MAX_TOKENS = 40000
 WRITER_TRIAL_TIMEOUT = 1200.0
@@ -679,6 +695,10 @@ _ONESHOT_MODEL_ALIASES = {
     'grok-latest': 'grok-4.7',
     'grok-4-6': 'grok-4.6',
     'grok-4-7': 'grok-4.7',
+    'opus': 'claude-opus-5-5',
+    'opus-5-5': 'claude-opus-5-5',
+    'opus-5.5': 'claude-opus-5-5',
+    'opus5.5': 'claude-opus-5-5',
 }
 
 
@@ -799,6 +819,8 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
             vendor = writer_vendor()
         except Exception:
             vendor = 'anthropic'
+        if is_direct_claude_trial(model):
+            vendor = 'anthropic'
         if vendor == 'xai':
             kw['system'] = stable
             kw['extra_headers'] = {'x-grok-conv-id': prompt_cache_key(stable)}
@@ -808,7 +830,12 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     effort = writer_trial_reasoning(model)
     if effort:
         from llm_client import is_openai_model
-        if is_openai_model(model):
+        if is_direct_claude_trial(model):
+            # Thinking is always on for Opus 5.5 (adaptive); effort is the
+            # only knob. No temperature: it 400s on this model. Sent in
+            # extra_body so an older SDK build still passes it through.
+            kw['extra_body'] = {'output_config': {'effort': effort}}
+        elif is_openai_model(model):
             kw['reasoning_effort'] = effort
         else:
             kw['extra_body'] = {'reasoning_effort': effort}
@@ -4373,7 +4400,7 @@ def _config_model():
 def _oneshot_model(model=None):
     """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
     from llm_client import is_openai_model, resolve_model
-    if model and is_openai_model(model):
+    if model and (is_openai_model(model) or is_direct_claude_trial(model)):
         # A bake-off trial id. resolve_model would remap it to Grok.
         return model
     return resolve_model(model or _config_model())
@@ -4395,6 +4422,13 @@ def _oneshot_client(model):
     letters that way this morning).
     """
     from llm_client import is_openai_model, make_client
+    if is_direct_claude_trial(model):
+        import anthropic
+        key = (os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+        if not key:
+            raise RuntimeError(f'{model} needs ANTHROPIC_API_KEY')
+        return anthropic.Anthropic(api_key=key, timeout=WRITER_TRIAL_TIMEOUT,
+                                   max_retries=0)
     if is_openai_model(model):
         from llm_client import make_openai_writer_client
         return make_openai_writer_client(
@@ -16133,6 +16167,9 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
     Each writer gives the judge two letters, its draft and its final."""
     models = [m for m in (models or WRITER_BAKEOFF_MODELS) if m]
     judge = _norm_judge_vendor(judge)
+    if judge == 'auto' and any(is_direct_claude_trial(m) for m in models):
+        # Claude must not grade a Claude letter; ChatGPT judges this run.
+        judge = 'openai'
     results = []
     if emails is None:
         try:

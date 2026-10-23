@@ -25403,6 +25403,9 @@ def admin_writer_bakeoff():
         if is_openai_model(m) and not (
                 os.environ.get('OPENAI_API_KEY') or '').strip():
             problems.append(f'{m} needs the ChatGPT key')
+        if oneshot_digest.is_direct_claude_trial(m) and not (
+                os.environ.get('ANTHROPIC_API_KEY') or '').strip():
+            problems.append(f'{m} needs the Claude key')
     db = Database()
     families = []
     missing = []
