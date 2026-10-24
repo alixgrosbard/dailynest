@@ -1625,10 +1625,23 @@ def test_only_an_explicit_link_to_a_shown_email_retires_it():
     assert parsed['_simple_items'][1]['resolves_ids'] == ['fee1']
     # The fees item itself still cites fee1 as current, so it stays open.
     assert run2['source_ledger']['fee1']['status'] == 'open'
+    # Even linked, the slip's receipt settles the SLIP, not the fee the
+    # fees email asked for: the link is recorded, the fee stays owed.
     only_slip, _c, run3 = _day_run([linked], [SCHOOL_FEES, SLIP_DONE],
                                    lambda u, g: None, run1, '2026-10-21')
-    assert run3['source_ledger']['fee1']['status'] == 'resolved'
+    assert run3['source_ledger']['fee1']['status'] == 'open'
     assert run3['source_ledger']['fee1']['resolved_by'] == ['slip1']
+    # A receipt for the fee itself, linked back, does retire it.
+    paid = _email('paid1', 'Payment received', 'We received your payment: '
+                  'annual school fees paid in full.',
+                  sent='2026-10-22T15:00:00')
+    fee_done = dict(FEE_ITEM, email=2, status='done', resolves=[1],
+                    status_quote='annual school fees paid in full',
+                    date_quote='')
+    _p, _c, run4 = _day_run([fee_done], [SCHOOL_FEES, paid],
+                            lambda u, g: None, run1, '2026-10-22')
+    assert run4['source_ledger']['fee1']['status'] == 'resolved'
+    assert run4['source_ledger']['fee1']['resolved_by'] == ['paid1']
 
 
 # --- Astra's fourth review (Notion, Oct 24) ---------------------------------
@@ -1692,7 +1705,7 @@ def test_one_receipt_never_retires_an_email_that_asked_for_two_things():
                      'status': 'open', 'resolved_by': [],
                      'fetch_failures': 0, 'first_failure': '',
                      'titles': ['form museum permission return'],
-                     'open_titles': ['form museum permission return'],
+                     'open_titles': ['|form museum permission return'],
                      'thread': '', 'subject': 'Form'}}
     numbered = {1: {'id': 'got1', 'email': got}}
     item = {'gmail_id': 'got1', 'title': 'Return museum permission form',
@@ -1836,3 +1849,45 @@ def test_a_closed_source_is_reread_beside_its_receipt_for_21_days():
     plan = sl.memory_plan(ledger, set(), '2026-10-30')
     assert 'orig1' in plan and 'rcpt1' in plan
     assert 'old1' not in plan and 'oldr' not in plan
+
+
+
+def test_replaying_the_identical_completion_is_a_no_op():
+    """Astra's exact repro (PR review, Oct 24): day 3 returns the IDENTICAL
+    receipt item and link with the original fetched again. The fee stays."""
+    both, fee, form = _fee_form_day1()
+    _p, _c, run1 = _day_run([fee, form], [both], lambda u, g: None, None,
+                            '2026-10-20')
+    got = _email('got1', 'Form received', 'We received your museum '
+                 'permission form for the trip on October 28.',
+                 sent='2026-10-21T15:00:00')
+    done = dict(form, email=2, status='done', resolves=[1],
+                status_quote='We received your museum permission form',
+                date_quote='the trip on October 28')
+    fetch = lambda u, g: dict(both) if g == 'both1' else None  # noqa: E731
+    _p, _c, run2 = _day_run([dict(done)], [got], fetch, run1, '2026-10-21')
+    _p, _c, run3 = _day_run([dict(done)], [got], fetch, run2, '2026-10-22')
+    e = run3['source_ledger']['both1']
+    assert e['status'] == 'open' and e['open_titles'] == ['|class fee pay']
+    assert sl.memory_plan(run3['source_ledger'], {'got1'},
+                          '2026-10-23')[0] == 'both1'
+
+
+def test_a_new_receipt_with_other_words_never_closes_the_last_task():
+    """The count of what remains never decides which task a receipt
+    settles: after the form is closed, a DIFFERENT receipt worded
+    differently does not close the fee."""
+    ledger = {'both1': {'first_seen': '2026-10-20', 'last_seen': '2026-10-21',
+                        'status': 'open', 'resolved_by': ['got1'],
+                        'fetch_failures': 0, 'first_failure': '',
+                        'titles': [], 'open_titles': ['|class fee pay'],
+                        'thread': '', 'subject': 'Trip and fees'}}
+    other = _email('got2', 'Thanks', 'Thanks, all set for the trip.')
+    item = {'gmail_id': 'got2', 'title': 'Trip paperwork complete',
+            'kid': '', 'status': 'done', 'status_proven': True,
+            'kind': 'todo', 'resolves_ids': ['both1'], 'date': ''}
+    after = sl.update_ledger(ledger, [item], {1: {'id': 'got2',
+                                                  'email': other}},
+                             '2026-10-22')
+    assert after['both1']['status'] == 'open'
+    assert after['both1']['open_titles'] == ['|class fee pay']

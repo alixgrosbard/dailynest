@@ -814,10 +814,9 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
         repeat = by in oe['resolved_by']
         if not repeat:
             oe['resolved_by'].append(by)
-        carried = oe.get('open_titles')
-        if carried is None:
-            carried = oe.get('titles') or []
-        carried = set(carried)
+        legacy = oe.get('open_titles') is None
+        carried = set((oe.get('titles') or []) if legacy
+                      else oe['open_titles'])
         if other in votes:
             # Cited this run too: its own items already decided, but the
             # linked obligation is closed there as well.
@@ -827,12 +826,14 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
                 oe['status'] = 'resolved'
                 oe['resolved_on'] = today_iso
             continue
-        # A link closes ONE obligation: its own (same kid, same task) when
-        # the source recorded it, else the source's only one. A source that
-        # still owes something else stays open.
+        # A link closes ONE obligation: its own (same kid, same task). How
+        # many remain never says which one a receipt settles, so nothing
+        # else is closed, and replaying it is a no-op. Only a source saved
+        # before obligations were recorded (no `open_titles`) falls back to
+        # "its only one", and only the first time this receipt links there.
         if ob in carried:
             carried.discard(ob)
-        elif len(carried) <= 1 and not repeat:
+        elif legacy and len(carried) <= 1 and not repeat:
             carried = set()
         oe['open_titles'] = sorted(carried)
         if not carried and oe.get('status') != 'resolved':
