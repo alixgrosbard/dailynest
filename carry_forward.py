@@ -475,6 +475,8 @@ def _letter_row(row, kind, origin=None):
             'title': title,
             'date': _day(start),
             'time': clock,
+            'end_time': row.get('end_time'),
+            'all_day': row.get('all_day'),
             'end_date': _day(row.get('end_time')) or '',
             'child': child,
             'location': str(row.get('location') or '').strip(),

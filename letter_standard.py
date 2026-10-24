@@ -357,6 +357,15 @@ def parse(html: str, sent_at: Optional[datetime] = None,
         end_iso = ''
         if ' to ' in day_label:
             end_iso = _resolve_day(day_label.split(' to ', 1)[1], day)
+        elif row_kind == 'event' and ' to ' in clock:
+            # Timed multi-day rows print the last day in their own clock
+            # span ("10:00 AM to Oct 22"). Read only that explicit date,
+            # never a title, detail, draft field or clock-only endpoint.
+            end_label = clock.split(' to ', 1)[1]
+            end_match = _DAY_LABEL_RE.match(end_label)
+            if end_match and (end_match.end() == len(end_label)
+                              or end_label[end_match.end()].isspace()):
+                end_iso = _resolve_day(end_label, day)
         # Kid pills: only the row's OWN title table, not a nested row's.
         own = inner
         nested_at = own.find(_ROW_OPEN)
