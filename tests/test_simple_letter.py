@@ -1469,18 +1469,29 @@ def test_a_failed_fetch_is_retried_then_cleared_or_dropped():
     e = run3['source_ledger']['memA1111']
     assert e['fetch_failures'] == 0 and e['first_failure'] == ''
     assert run3['memory']['fetch_ok'] == ['memA1111']
-    # Three failures in a row and it is dropped.
+    # An OPEN source that keeps failing is an unresolved obligation: it
+    # survives the retry limit, stays in the plan, and every run that
+    # cannot read it is ineligible (Astra, Oct 24).
     run = saved
-    for day in ('2026-10-22', '2026-10-23', '2026-10-24'):
-        _p, _c, run = _day_run(answer, [CONCERT], lambda u, g: None, run,
-                               day)
-    assert 'memA1111' not in run['source_ledger']
-    # ... and so is an entry that has failed for 21 days.
+    for day in ('2026-10-22', '2026-10-23', '2026-10-24', '2026-10-25'):
+        p, _c, run = _day_run(answer, [CONCERT], lambda u, g: None, run,
+                              day)
+        assert 'memory_unavailable: 1' in p['_simple_eligibility'][
+            'reasons']
+    assert run['source_ledger']['memA1111']['fetch_failures'] == 4
+    assert 'memA1111' in sl.memory_plan(run['source_ledger'], set(),
+                                        '2026-10-26')
+    # A RESOLVED source (a resolver kept for context) does drop after three
+    # failures or 21 days of failing.
+    gone = {'memX': dict(saved['source_ledger']['memA1111'],
+                         status='resolved', fetch_failures=3,
+                         first_failure='2026-10-21')}
+    assert sl.update_ledger(gone, [], {}, '2026-10-23') == {}
     stale = {'memX': dict(saved['source_ledger']['memA1111'],
-                          fetch_failures=1, first_failure='2026-09-01',
+                          status='resolved', fetch_failures=1,
+                          first_failure='2026-09-01',
                           last_seen='2026-10-20')}
-    kept = sl.update_ledger(stale, [], {}, '2026-10-23')
-    assert kept == {}
+    assert sl.update_ledger(stale, [], {}, '2026-10-23') == {}
 
 
 def test_memory_plan_wants_open_sources_failures_and_resolvers_newest_first():
@@ -1616,3 +1627,74 @@ def test_only_an_explicit_link_to_a_shown_email_retires_it():
                                    lambda u, g: None, run1, '2026-10-21')
     assert run3['source_ledger']['fee1']['status'] == 'resolved'
     assert run3['source_ledger']['fee1']['resolved_by'] == ['slip1']
+
+
+# --- Astra's fourth review (Notion, Oct 24) ---------------------------------
+
+FORM = _email('form1', 'Museum trip', 'Please return the museum permission '
+              'form by October 28.', sent='2026-10-21T15:00:00')
+
+
+def test_a_deadline_quote_never_proves_a_task_is_done():
+    """The model marks the form done but quotes only the deadline: the
+    status is not proven, so the form stays in the letter."""
+    claim = {'kind': 'todo', 'title': 'Return museum permission form',
+             'kid': '', 'date': '2026-10-28', 'time': '', 'place': '',
+             'note': '', 'email': 1, 'status': 'done',
+             'date_quote': 'return the museum permission form by October 28'}
+    parsed, _ = _build([claim], [FORM])
+    it = parsed['_simple_items'][0]
+    assert it['status_proven'] is False and it['printed'] is True
+    # The same claim with the email's own words for "done" is proven.
+    receipt = _email('form1', 'Museum trip', 'We received your museum '
+                     'permission form. Trip is October 28.',
+                     sent='2026-10-21T15:00:00')
+    proven = dict(claim, status_quote='We received your museum permission '
+                  'form', date_quote='Trip is October 28')
+    parsed, _ = _build([proven], [receipt])
+    assert parsed['_simple_items'][0]['status_proven'] is True
+    assert parsed['_simple_items'][0]['printed'] is False
+
+
+def test_one_receipt_never_retires_an_email_that_asked_for_two_things():
+    both = _email('both1', 'Trip and fees', 'Please pay the class fee by '
+                  'Friday, Oct 30 and return the museum permission form by '
+                  'October 28.', sent='2026-10-20T15:00:00')
+    got = _email('got1', 'Form received', 'We received your museum '
+                 'permission form for the trip on October 28.',
+                 sent='2026-10-21T15:00:00')
+    fee = {'kind': 'todo', 'title': 'Pay class fee', 'kid': '',
+           'date': '2026-10-30', 'time': '', 'place': '', 'note': '',
+           'email': 1, 'date_quote': 'pay the class fee by Friday, Oct 30'}
+    form = {'kind': 'todo', 'title': 'Return museum permission form',
+            'kid': '', 'date': '2026-10-28', 'time': '', 'place': '',
+            'note': '', 'email': 1,
+            'date_quote': 'return the museum permission form by October 28'}
+    _p, _c, run1 = _day_run([fee, form], [both], lambda u, g: None, None,
+                            '2026-10-20')
+    assert len(run1['source_ledger']['both1']['open_titles']) == 2
+    # Day 2: only the receipt is in the window; the original is fetched
+    # from memory (EMAIL 1, older), the receipt is EMAIL 2, and the model
+    # reports only the form, linked back to the original.
+    done = dict(form, email=2, status='done', resolves=[1],
+                status_quote='We received your museum permission form',
+                date_quote='the trip on October 28')
+    fetch = lambda u, g: dict(both) if g == 'both1' else None  # noqa: E731
+    _p, _c, run2 = _day_run([done], [got], fetch, run1, '2026-10-21')
+    ledger = run2['source_ledger']
+    assert ledger['both1']['status'] == 'open'
+    assert ledger['both1']['resolved_by'] == ['got1']
+    assert 'both1' in sl.memory_plan(ledger, {'got1'}, '2026-10-22')
+    # An email that asked for exactly one thing IS retired by its link.
+    one = {'only1': {'first_seen': '2026-10-20', 'last_seen': '2026-10-20',
+                     'status': 'open', 'resolved_by': [],
+                     'fetch_failures': 0, 'first_failure': '',
+                     'titles': ['form museum permission return'],
+                     'open_titles': ['form museum permission return'],
+                     'thread': '', 'subject': 'Form'}}
+    numbered = {1: {'id': 'got1', 'email': got}}
+    item = {'gmail_id': 'got1', 'title': 'Return museum permission form',
+            'status': 'done', 'status_proven': True, 'kind': 'todo',
+            'resolves_ids': ['only1'], 'date': '2026-10-28'}
+    after = sl.update_ledger(one, [item], numbered, '2026-10-21')
+    assert after['only1']['status'] == 'resolved'

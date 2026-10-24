@@ -714,11 +714,16 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
     * an item that is current/moved keeps its source open; an item the
       email itself says is done, cancelled or expired (a proven
       `status_quote`) or that is already past marks its source resolved, and
-      so does every earlier source the AI explicitly linked to that item
-      (`resolves_ids`), with the citing email recorded as the resolver; a
-      shared thread or a similar title never retires a source;
-    * a remembered email that failed to fetch gains a failure (kept until
-      three failures or 21 days); one that fetched clears them;
+      so does an earlier source the AI explicitly linked to that item
+      (`resolves_ids`), with the citing email recorded as the resolver, but
+      only when that source carried at most one open obligation
+      (`open_titles`): one receipt never retires an email that asked for
+      two things; a shared thread or a similar title never retires a
+      source;
+    * a remembered email that failed to fetch gains a failure; one that
+      fetched clears them. An OPEN source is never dropped for failing (it
+      is an unresolved obligation and stays in the plan); a resolved one is
+      dropped after three failures or 21 days;
     * old entries age out.
     Pure: returns a new dict."""
     today = _day(today_iso) or _date.today()
@@ -738,6 +743,8 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
             e['fetch_failures'] = int(e.get('fetch_failures') or 0) + 1
             e['first_failure'] = e.get('first_failure') or today_iso
     votes = {}
+    open_now = {}
+    links = []
     for it in items or []:
         gid = it.get('gmail_id')
         if not gid or gid.startswith(_NO_FETCH_PREFIXES):
@@ -760,28 +767,53 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
                     and last < today)
                 or it.get('drop_reason', '').startswith('status:'))
         votes.setdefault(gid, []).append('resolved' if over else 'open')
+        bucket = open_now.setdefault(gid, set())
+        if not over and key:
+            bucket.add(key)
         if over and status in _OVER_STATUSES and it.get('status_proven'):
             # Another source is retired ONLY through the explicit link the
             # AI gave for this item (`resolves_ids`, emails it was shown).
             # A shared thread or a similar title proves nothing: one
             # newsletter thread can carry a fee and a permission slip.
             for other in it.get('resolves_ids') or []:
-                oe = ledger.get(other)
-                if oe is None or other == gid:
-                    continue
-                oe['status'] = 'resolved'
-                if gid not in oe['resolved_by']:
-                    oe['resolved_by'].append(gid)
+                if other != gid:
+                    links.append((other, gid))
             if gid not in e['resolved_by']:
                 e['resolved_by'].append(gid)
     for gid, v in votes.items():
         ledger[gid]['status'] = 'open' if 'open' in v else 'resolved'
+        # The obligations this source still carries, as cited this run.
+        ledger[gid]['open_titles'] = sorted(open_now.get(gid) or ())
+    for other, by in links:
+        oe = ledger.get(other)
+        if oe is None or other in votes:
+            # Cited this run: its own items decide (an open fee keeps it).
+            if oe is not None and by not in oe['resolved_by']:
+                oe['resolved_by'].append(by)
+            continue
+        # Not cited this run. A link closes ONE obligation, so the source is
+        # retired only when it carried at most one; an email that asked for
+        # a fee and a permission form stays open after the form's receipt.
+        carried = oe.get('open_titles')
+        if carried is None:
+            carried = oe.get('titles') or []
+        if by not in oe['resolved_by']:
+            oe['resolved_by'].append(by)
+        if len(carried) <= 1:
+            oe['status'] = 'resolved'
+            oe['open_titles'] = []
     keep = {}
     for gid, e in ledger.items():
+        fails = int(e.get('fetch_failures') or 0)
+        if e.get('status') == 'open' and fails:
+            # An open source we could not read is an unresolved obligation:
+            # it is never aged or failed out. It stays in the plan, and each
+            # run that cannot read it says so (`memory_unread`).
+            keep[gid] = e
+            continue
         seen = _day(e.get('last_seen')) or today
         if (today - seen).days > LEDGER_KEEP_DAYS:
             continue
-        fails = int(e.get('fetch_failures') or 0)
         if fails >= LEDGER_MAX_FETCH_FAILURES:
             continue
         first = _day(e.get('first_failure'))
@@ -1241,8 +1273,11 @@ def verify_item(item, numbered, tz, stats, today_iso=''):
             {'subject': msg['subject'], 'sender': msg['sender'],
              'body': msg['text']}, cap=len(msg['text']) + 1)
         quote_ok = bool(quote) and quote_verifies(quote, evidence)
-        out['status_proven'] = quote_ok or (
-            bool(status_quote) and quote_verifies(status_quote, evidence))
+        # A status (done, cancelled, moved, expired) is proven only by the
+        # email's own words FOR that status, never by the date quote: "return
+        # the form by October 28" is a deadline, not proof the form went in.
+        out['status_proven'] = bool(status_quote) and quote_verifies(
+            status_quote, evidence)
     sent = msg['sent'] if msg is not None else None
     anchor = sent.astimezone(tz).date() if sent else None
     # Prose is read the way the parent reads it: from the letter's day.
