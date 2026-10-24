@@ -1698,3 +1698,67 @@ def test_one_receipt_never_retires_an_email_that_asked_for_two_things():
             'resolves_ids': ['only1'], 'date': '2026-10-28'}
     after = sl.update_ledger(one, [item], numbered, '2026-10-21')
     assert after['only1']['status'] == 'resolved'
+
+
+# --- Astra's fifth review (Notion, Oct 24, 9:21am ET) -----------------------
+
+def _fee_form_day1():
+    both = _email('both1', 'Trip and fees', 'Please pay the class fee by '
+                  'Friday, Oct 30 and return the museum permission form by '
+                  'October 28.', sent='2026-10-20T15:00:00')
+    fee = {'kind': 'todo', 'title': 'Pay class fee', 'kid': '',
+           'date': '2026-10-30', 'time': '', 'place': '', 'note': '',
+           'email': 1, 'date_quote': 'pay the class fee by Friday, Oct 30'}
+    form = {'kind': 'todo', 'title': 'Return museum permission form',
+            'kid': '', 'date': '2026-10-28', 'time': '', 'place': '',
+            'note': '', 'email': 1,
+            'date_quote': 'return the museum permission form by October 28'}
+    return both, fee, form
+
+
+def test_an_obligation_the_letter_forgot_today_is_still_remembered():
+    """Day 1 lists the fee and the form; day 2 mentions only the form; day 3
+    a real receipt closes the form. The fee is still owed, so the original
+    email stays open and in the next plan."""
+    both, fee, form = _fee_form_day1()
+    _p, _c, run1 = _day_run([fee, form], [both], lambda u, g: None, None,
+                            '2026-10-20')
+    _p, _c, run2 = _day_run([dict(form)], [both], lambda u, g: None, run1,
+                            '2026-10-21')
+    assert len(run2['source_ledger']['both1']['open_titles']) == 2
+    got = _email('got1', 'Form received', 'We received your museum '
+                 'permission form for the trip on October 28.',
+                 sent='2026-10-22T15:00:00')
+    done = dict(form, email=2, status='done', resolves=[1],
+                status_quote='We received your museum permission form',
+                date_quote='the trip on October 28')
+    fetch = lambda u, g: dict(both) if g == 'both1' else None  # noqa: E731
+    _p, _c, run3 = _day_run([done], [got], fetch, run2, '2026-10-22')
+    ledger = run3['source_ledger']
+    assert ledger['both1']['status'] == 'open'
+    assert ledger['both1']['open_titles'] == ['|class fee pay']
+    assert 'both1' in sl.memory_plan(ledger, {'got1'}, '2026-10-23')
+
+
+def test_the_same_task_for_two_children_is_two_obligations():
+    shared = _email('kids1', 'Forms', 'Please return the museum permission '
+                    'forms for Lucie and Jack by October 28.',
+                    sent='2026-10-20T15:00:00')
+    base = {'kind': 'todo', 'title': 'Return museum permission form',
+            'date': '2026-10-28', 'time': '', 'place': '', 'note': '',
+            'email': 1, 'date_quote': 'Lucie and Jack by October 28'}
+    lucie, jack = dict(base, kid='Lucie'), dict(base, kid='Jack')
+    _p, _c, run1 = _day_run([lucie, jack], [shared], lambda u, g: None,
+                            None, '2026-10-20')
+    assert len(run1['source_ledger']['kids1']['open_titles']) == 2
+    got = _email('lucie1', 'Form received', "We received Lucie's museum "
+                 'permission form for October 28.',
+                 sent='2026-10-21T15:00:00')
+    done = dict(lucie, email=2, status='done', resolves=[1],
+                status_quote="We received Lucie's museum permission form",
+                date_quote='permission form for October 28')
+    fetch = lambda u, g: dict(shared) if g == 'kids1' else None  # noqa: E731
+    _p, _c, run2 = _day_run([done], [got], fetch, run1, '2026-10-21')
+    e = run2['source_ledger']['kids1']
+    assert e['status'] == 'open'
+    assert e['open_titles'] == ['jack|form museum permission return']

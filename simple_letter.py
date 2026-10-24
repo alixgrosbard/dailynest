@@ -661,6 +661,14 @@ def _title_words(title):
                      if w not in stop and len(w) > 1)
 
 
+def obligation_key(item):
+    """One obligation: the kid it is for plus the task's own words, so the
+    same task for two children is two obligations."""
+    kid = str((item or {}).get('kid') or '').strip().lower()
+    key = _title_key((item or {}).get('title'))
+    return f'{kid}|{key}' if key else ''
+
+
 def _title_key(title):
     return ' '.join(sorted(_title_words(title)))
 
@@ -743,7 +751,7 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
             e['fetch_failures'] = int(e.get('fetch_failures') or 0) + 1
             e['first_failure'] = e.get('first_failure') or today_iso
     votes = {}
-    open_now = {}
+    open_now, closed_now = {}, {}
     links = []
     for it in items or []:
         gid = it.get('gmail_id')
@@ -767,9 +775,11 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
                     and last < today)
                 or it.get('drop_reason', '').startswith('status:'))
         votes.setdefault(gid, []).append('resolved' if over else 'open')
-        bucket = open_now.setdefault(gid, set())
-        if not over and key:
-            bucket.add(key)
+        # One obligation = this kid + this task: Lucie's form and Jack's
+        # form from one email are two, and one receipt closes only its own.
+        ob = obligation_key(it)
+        if ob:
+            (closed_now if over else open_now).setdefault(gid, set()).add(ob)
         if over and status in _OVER_STATUSES and it.get('status_proven'):
             # Another source is retired ONLY through the explicit link the
             # AI gave for this item (`resolves_ids`, emails it was shown).
@@ -777,31 +787,48 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
             # newsletter thread can carry a fee and a permission slip.
             for other in it.get('resolves_ids') or []:
                 if other != gid:
-                    links.append((other, gid))
+                    links.append((other, gid, ob))
             if gid not in e['resolved_by']:
                 e['resolved_by'].append(gid)
     for gid, v in votes.items():
-        ledger[gid]['status'] = 'open' if 'open' in v else 'resolved'
-        # The obligations this source still carries, as cited this run.
-        ledger[gid]['open_titles'] = sorted(open_now.get(gid) or ())
-    for other, by in links:
+        e = ledger[gid]
+        # The source's open obligations are REMEMBERED, not replaced by
+        # today's list: a fee the letter forgot to mention today is still
+        # owed. Only an item that is over (proven done, cancelled, expired,
+        # or past) removes its own obligation.
+        carried = set(e.get('open_titles') or ())
+        still = (carried | open_now.get(gid, set())) - closed_now.get(
+            gid, set())
+        e['open_titles'] = sorted(still)
+        e['status'] = 'open' if (still or 'open' in v) else 'resolved'
+    for other, by, ob in links:
         oe = ledger.get(other)
-        if oe is None or other in votes:
-            # Cited this run: its own items decide (an open fee keeps it).
-            if oe is not None and by not in oe['resolved_by']:
-                oe['resolved_by'].append(by)
+        if oe is None:
             continue
-        # Not cited this run. A link closes ONE obligation, so the source is
-        # retired only when it carried at most one; an email that asked for
-        # a fee and a permission form stays open after the form's receipt.
+        if by not in oe['resolved_by']:
+            oe['resolved_by'].append(by)
         carried = oe.get('open_titles')
         if carried is None:
             carried = oe.get('titles') or []
-        if by not in oe['resolved_by']:
-            oe['resolved_by'].append(by)
-        if len(carried) <= 1:
+        carried = set(carried)
+        if other in votes:
+            # Cited this run too: its own items already decided, but the
+            # linked obligation is closed there as well.
+            carried.discard(ob)
+            oe['open_titles'] = sorted(carried)
+            if not carried and oe['status'] != 'open':
+                oe['status'] = 'resolved'
+            continue
+        # A link closes ONE obligation: its own (same kid, same task) when
+        # the source recorded it, else the source's only one. A source that
+        # still owes something else stays open.
+        if ob in carried:
+            carried.discard(ob)
+        elif len(carried) <= 1:
+            carried = set()
+        oe['open_titles'] = sorted(carried)
+        if not carried:
             oe['status'] = 'resolved'
-            oe['open_titles'] = []
     keep = {}
     for gid, e in ledger.items():
         fails = int(e.get('fetch_failures') or 0)
