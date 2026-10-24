@@ -665,13 +665,6 @@ def _title_key(title):
     return ' '.join(sorted(_title_words(title)))
 
 
-def _same_title(a_key, b_key):
-    wa, wb = set(a_key.split()), set(b_key.split())
-    if not wa or not wb:
-        return False
-    return wa == wb or len(wa & wb) / len(wa | wb) >= 0.75
-
-
 def ledger_from_ids(ids, today_iso):
     """A bootstrap ledger: every id seen once today, open."""
     return {str(g): {'first_seen': today_iso, 'last_seen': today_iso,
@@ -721,8 +714,9 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
     * an item that is current/moved keeps its source open; an item the
       email itself says is done, cancelled or expired (a proven
       `status_quote`) or that is already past marks its source resolved, and
-      so does every earlier source for the same item (same title, or the
-      same thread), with the citing email recorded as the resolver;
+      so does every earlier source the AI explicitly linked to that item
+      (`resolves_ids`), with the citing email recorded as the resolver; a
+      shared thread or a similar title never retires a source;
     * a remembered email that failed to fetch gains a failure (kept until
       three failures or 21 days); one that fetched clears them;
     * old entries age out.
@@ -767,15 +761,17 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
                 or it.get('drop_reason', '').startswith('status:'))
         votes.setdefault(gid, []).append('resolved' if over else 'open')
         if over and status in _OVER_STATUSES and it.get('status_proven'):
-            for other, oe in ledger.items():
-                if other == gid:
+            # Another source is retired ONLY through the explicit link the
+            # AI gave for this item (`resolves_ids`, emails it was shown).
+            # A shared thread or a similar title proves nothing: one
+            # newsletter thread can carry a fee and a permission slip.
+            for other in it.get('resolves_ids') or []:
+                oe = ledger.get(other)
+                if oe is None or other == gid:
                     continue
-                if (oe.get('thread') and oe.get('thread') == e['thread']) or (
-                        key and any(_same_title(key, t)
-                                    for t in oe.get('titles') or [])):
-                    oe['status'] = 'resolved'
-                    if gid not in oe['resolved_by']:
-                        oe['resolved_by'].append(gid)
+                oe['status'] = 'resolved'
+                if gid not in oe['resolved_by']:
+                    oe['resolved_by'].append(gid)
             if gid not in e['resolved_by']:
                 e['resolved_by'].append(gid)
     for gid, v in votes.items():
@@ -860,7 +856,8 @@ def memory_emails(db, user_id, today_iso, have_ids, fetch_original=None,
     (ledger, name, titles) tuple from `memory_source`, read here when not
     given."""
     stats = {'memory_ids': 0, 'memory_fetched': 0, 'memory_failed': 0,
-             'memory_incomplete': 0, 'memory_source': 'none',
+             'memory_incomplete': 0, 'memory_unread': 0,
+             'memory_unread_ids': [], 'memory_source': 'none',
              'fetch_ok': [], 'fetch_failed': []}
     out = []
     ledger, name, _titles = source or memory_source(
@@ -890,6 +887,11 @@ def memory_emails(db, user_id, today_iso, have_ids, fetch_original=None,
         out.append(em)
         stats['memory_fetched'] += 1
         stats['fetch_ok'].append(gid)
+    # Every planned memory source not read (failed, over the cap, out of
+    # time) is part of the source manifest the letter did not see.
+    stats['memory_unread'] = len(ids) - stats['memory_fetched']
+    stats['memory_unread_ids'] = [g for g in ids
+                                  if g not in stats['fetch_ok']]
     return out, stats
 
 
@@ -1081,13 +1083,18 @@ def build_prompt(today_iso, tz, children, threads, last_titles,
         'moved, cancelled, done (already handled) or expired (the '
         'opportunity is over). For moved, cancelled, done or expired give '
         '"status_quote": the exact words from the email that say so.',
+        '- When done, cancelled or expired, also give "resolves": the '
+        'EMAIL numbers of EARLIER emails that asked for this same thing '
+        '(the invitation a confirmation answers). Only ones about this '
+        'exact item; leave it empty when unsure.',
         '- Give an old date (role old_date) only as a record of what '
         'changed; the item for the new date is its own item.',
         '- JSON only: {"items":[{"kind":"event|todo|change","title":"...",'
         '"kid":"name or blank","date":"YYYY-MM-DD or blank","end_date":"",'
         '"time":"h:mm AM/PM or blank","place":"","note":"one short line",'
         '"email":N,"date_quote":"...","role":"event_day","status":"current",'
-        '"status_quote":""}]}  "change" = a cancellation or schedule '
+        '"status_quote":"","resolves":[]}]}  "change" = a cancellation '
+        'or schedule '
         'change.',
         '',
     ]
@@ -1199,9 +1206,25 @@ def verify_item(item, numbered, tz, stats, today_iso=''):
         'role': item.get('role') or '', 'status': item.get('status')
         or 'current', 'status_proven': False, 'changes': [],
         'evidence_complete': None, 'source_truncated': False,
-        'attachment_failures': [],
+        'attachment_failures': [], 'citation': 'resolved',
+        'resolves_ids': [],
     }
     msg = numbered.get(item['email'])
+    if msg is None:
+        # The row names no email the model was shown: nothing backs it.
+        # It is kept for the record, and the letter is not eligible.
+        out['citation'] = 'unresolved'
+        out['changes'].append({'field': 'email', 'old': item['email'],
+                               'new': '', 'why': 'no_such_email'})
+        _bump(stats, 'unresolved_citation')
+    else:
+        # An explicit link the AI gives to the earlier emails this item
+        # settles. Only emails it was shown, never the item's own.
+        for n in item.get('resolves') or []:
+            other = numbered.get(n)
+            if other is not None and other['id'] != msg['id'] and \
+                    other['id'] not in out['resolves_ids']:
+                out['resolves_ids'].append(other['id'])
     quote = item['date_quote']
     status_quote = item.get('status_quote') or ''
     evidence, quote_ok = '', False
@@ -1334,8 +1357,22 @@ def _clean_items(data):
             'role': role if role in ROLES else '',
             'status': status if status in STATUSES else 'current',
             'status_quote': str(it.get('status_quote') or '').strip(),
+            'resolves': _email_numbers(it.get('resolves')),
         })
     return out
+
+
+def _email_numbers(value):
+    """A model's list of EMAIL numbers, as ints (anything else dropped)."""
+    out = []
+    for v in value if isinstance(value, list) else []:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0 and n not in out:
+            out.append(n)
+    return out[:10]
 
 
 # ---------------------------------------------------------------------------
@@ -1917,6 +1954,12 @@ def _span_days_ends(item):
 # The engine
 # ---------------------------------------------------------------------------
 
+def _evidence_word(v):
+    if v is None:
+        return 'unknown'
+    return 'dropped' if v == 'dropped' else 'incomplete'
+
+
 def ineligible_reasons(parsed):
     """Why this letter may not count in the bake-off (empty = eligible).
 
@@ -1947,15 +1990,38 @@ def ineligible_reasons(parsed):
     if stats.get('title_claim_unverified'):
         reasons.append('title_claim_unverified: '
                        f'{stats["title_claim_unverified"]}')
-    cited = {}
+    unresolved = [it.get('title') for it in items
+                  if not it.get('gmail_id')
+                  or it.get('citation') == 'unresolved']
+    if unresolved:
+        # Every row must name an email the model was shown. A row that
+        # cites nothing is unsupported however plausible it reads.
+        reasons.append(f'unresolved_citation: {len(unresolved)}')
+    # Completeness is measured from the intended source manifest: every
+    # email the letter was meant to read (window and memory), whether or
+    # not any row cites it. An unread attachment or an unfetched memory
+    # source can hide an obligation no row mentions.
+    trace = parsed.get('_simple_trace') or {}
+    incomplete = {}
     for it in items:
         gid = it.get('gmail_id')
         if gid and it.get('evidence_complete') is not True:
-            cited[gid] = it.get('evidence_complete')
-    if cited:
+            incomplete[gid] = it.get('evidence_complete')
+    for row in trace.get('inventory') or []:
+        gid = row.get('id')
+        if not gid or row.get('excluded'):
+            continue
+        if row.get('dropped_for_budget'):
+            incomplete[gid] = 'dropped'
+        elif row.get('evidence_complete') is not True:
+            incomplete.setdefault(gid, row.get('evidence_complete'))
+    if incomplete:
         reasons.append('source_evidence_incomplete: ' + ', '.join(
-            f'{g} ({"unknown" if v is None else "incomplete"})'
-            for g, v in sorted(cited.items())))
+            f'{g} ({_evidence_word(v)})'
+            for g, v in sorted(incomplete.items())))
+    unread = int(stats.get('memory_unread') or 0)
+    if unread:
+        reasons.append(f'memory_unavailable: {unread}')
     return reasons
 
 
@@ -1985,7 +2051,8 @@ def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
         stats = {'quote_found': 0, 'quote_failed': 0, 'date_in_quote': 0,
                  'time_in_quote': 0, 'blanked_dates': 0, 'blanked_times': 0,
                  'prose_claim_unverified': 0, 'title_claim_unverified': 0,
-                 'prose_unassessed': 0, 'display_mismatch': 0, 'failures': 0}
+                 'prose_unassessed': 0, 'display_mismatch': 0,
+                 'unresolved_citation': 0, 'failures': 0}
 
         prev = (load_previous_run(user_email, today_iso, user_id=user_id)
                 if previous_run is _LOAD else previous_run)
@@ -2001,10 +2068,11 @@ def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
             source=source)
         fetch_ok = mem_stats.pop('fetch_ok')
         fetch_failed = mem_stats.pop('fetch_failed')
+        unread_ids = mem_stats.pop('memory_unread_ids', [])
         stats.update(mem_stats)
         trace['memory'] = {'source': source[1], 'ids': memory_plan(
             prev_ledger, have, today_iso), 'fetch_ok': fetch_ok,
-            'fetch_failed': fetch_failed,
+            'fetch_failed': fetch_failed, 'unread': unread_ids,
             'run': (prev or {}).get('stamp')
             if isinstance(prev, dict) else None}
         threads, numbered, info = prepare_emails(
@@ -2050,7 +2118,8 @@ def build_simple_letter(db, user_id, user_email, emails, children, today_iso,
         stats['dropped_past'] = drops['past']
         stats['dropped_old_date'] = drops['old_date']
         stats['dropped_status'] = drops['status']
-        stats['failures'] = stats['title_claim_unverified']
+        stats['failures'] = (stats['title_claim_unverified']
+                             + stats['unresolved_citation'])
         stats['seconds'] = round(time.time() - started, 1)
         if items:
             trace['source_ledger'] = update_ledger(
@@ -2107,6 +2176,7 @@ def render_simple_letter(parsed, now=None):
     stats['audit_error'] = 1 if audit.get('error') else 0
     # An audit that could not run is a failure, never a clean pass.
     stats['failures'] = (stats.get('title_claim_unverified', 0)
+                         + stats.get('unresolved_citation', 0)
                          + stats['display_mismatch'] + stats['audit_error'])
     parsed['_simple_audit'] = audit
     reasons = ineligible_reasons(parsed)

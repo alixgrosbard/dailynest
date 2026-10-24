@@ -398,6 +398,7 @@ def test_missing_ids_are_fetched_and_present_ones_are_not():
     assert [e['gmail_id'] for e in got] == ['memA1111']
     assert stats == {'memory_ids': 2, 'memory_fetched': 1,
                      'memory_failed': 1, 'memory_incomplete': 1,
+                     'memory_unread': 1, 'memory_unread_ids': ['memB2222'],
                      'memory_source': 'bootstrap_delivered',
                      'fetch_ok': ['memA1111'], 'fetch_failed': ['memB2222']}
 
@@ -1383,7 +1384,8 @@ def test_a_resolution_is_remembered_after_it_leaves_the_window():
     done = dict(rsvp, email=2, status='done',
                 status_quote='your RSVP for the birthday party on Saturday, '
                              'Nov 7 is confirmed',
-                date_quote='RSVP for the birthday party on Saturday, Nov 7')
+                date_quote='RSVP for the birthday party on Saturday, Nov 7',
+                resolves=[1])
     p2, _c, run2 = _day_run([done], [INVITE, CONFIRM], lambda u, g: None,
                             run1, '2026-10-21')
     ledger2 = run2['source_ledger']
@@ -1508,3 +1510,109 @@ def test_a_run_saved_before_the_ledger_existed_still_has_memory():
     assert sorted(ledger) == ['memA1111', 'memB2222']
     assert all(e['status'] == 'open' for e in ledger.values())
     assert titles == ['Remembered 0', 'Remembered 1']
+
+
+# --- Astra's third review ---------------------------------------------------
+
+def test_a_row_citing_no_email_is_an_ineligible_unresolved_citation():
+    """The concert is real; 'Register for robotics club' cites EMAIL 999,
+    which does not exist. The row is kept for the record, with nothing
+    claimed, and the letter cannot count."""
+    ghost = {'kind': 'todo', 'title': 'Register for robotics club',
+             'kid': '', 'date': '', 'time': '', 'place': '', 'note': '',
+             'email': 999, 'date_quote': ''}
+    parsed, _ = _build([_item(), ghost], [CONCERT])
+    _render(parsed)
+    it = parsed['_simple_items'][1]
+    assert it['citation'] == 'unresolved' and it['gmail_id'] == ''
+    assert parsed['_simple_stats']['unresolved_citation'] == 1
+    elig = parsed['_simple_eligibility']
+    assert elig['eligible'] is False
+    assert 'unresolved_citation: 1' in elig['reasons']
+
+
+def test_an_unread_uncited_flyer_makes_the_letter_ineligible():
+    """No row cites the flyer, but its PDF could not be read: an obligation
+    in it could be missing, so the letter is not fully checked."""
+    flyer = dict(_email('g2', 'Flyer', 'See the attached flyer',
+                        sent='2026-10-19T15:00:00'),
+                 pdf_extraction_failed=True)
+    parsed, _ = _build([_item(email=2)], [CONCERT, flyer])
+    _render(parsed)
+    assert parsed['_simple_items'][0]['gmail_id'] == 'g1'
+    reasons = parsed['_simple_eligibility']['reasons']
+    assert any(r.startswith('source_evidence_incomplete') and 'g2' in r
+               for r in reasons)
+
+
+def test_an_unfetched_memory_source_makes_the_letter_ineligible():
+    saved = {'today': '2026-10-21', 'user': 'mom@example.com',
+             'user_id': 'u1', 'checked_items': [],
+             'source_ledger': {'memA1111': {
+                 'first_seen': '2026-10-19', 'last_seen': '2026-10-20',
+                 'status': 'open', 'resolved_by': [], 'fetch_failures': 0,
+                 'first_failure': '', 'titles': [], 'thread': '',
+                 'subject': 'Old'}}}
+    parsed, _c, run = _day_run([_item()], [CONCERT], lambda u, g: None,
+                               saved, '2026-10-22')
+    assert parsed['_simple_stats']['memory_unread'] == 1
+    assert run['memory']['unread'] == ['memA1111']
+    assert 'memory_unavailable: 1' in parsed['_simple_eligibility'][
+        'reasons']
+
+
+SCHOOL_FEES = _email('fee1', 'Weekly school newsletter',
+                     'Reminder: pay annual school fees by Friday, Oct 30.',
+                     sent='2026-10-20T15:00:00', thread='news')
+SLIP_DONE = _email('slip1', 'Re: Weekly school newsletter',
+                   'Thanks, we received your museum permission slip for '
+                   'the trip on Tuesday, Oct 27.',
+                   sent='2026-10-21T15:00:00', thread='news')
+FEE_ITEM = {'kind': 'todo', 'title': 'Pay annual school fees', 'kid': '',
+            'date': '2026-10-30', 'time': '', 'place': '', 'note': '',
+            'email': 1, 'date_quote': 'pay annual school fees by Friday, '
+            'Oct 30'}
+SLIP_ITEM = {'kind': 'todo', 'title': 'Return museum permission slip',
+             'kid': '', 'date': '2026-10-27', 'time': '', 'place': '',
+             'note': '', 'email': 2, 'status': 'done',
+             'status_quote': 'we received your museum permission slip',
+             'date_quote': 'the trip on Tuesday, Oct 27'}
+
+
+def test_a_shared_thread_never_retires_another_obligation():
+    """Fees and a permission slip on one newsletter thread: confirming the
+    slip proves nothing about the fees, which stay open and are fetched
+    again tomorrow."""
+    _p1, _c, run1 = _day_run([dict(FEE_ITEM)], [SCHOOL_FEES],
+                             lambda u, g: None, None, '2026-10-20')
+    assert run1['source_ledger']['fee1']['thread'] == run1[
+        'source_ledger']['fee1']['thread'] != ''
+    # Day 2: the window holds only the slip confirmation; the model reports
+    # only the slip, done.
+    slip = dict(SLIP_ITEM, email=1)
+    _p2, _c, run2 = _day_run([slip], [SLIP_DONE], lambda u, g: None, run1,
+                             '2026-10-21')
+    ledger = run2['source_ledger']
+    assert ledger['slip1']['status'] == 'resolved'
+    assert ledger['fee1']['status'] == 'open'
+    assert ledger['fee1']['resolved_by'] == []
+    assert 'fee1' in sl.memory_plan(ledger, set(), '2026-10-22')
+
+
+def test_only_an_explicit_link_to_a_shown_email_retires_it():
+    _p1, _c, run1 = _day_run([dict(FEE_ITEM)], [SCHOOL_FEES],
+                             lambda u, g: None, None, '2026-10-20')
+    # The AI links the slip to EMAIL 1 (the fees mail): linked, so the fee
+    # source is retired, and the slip is recorded as its resolver.
+    linked = dict(SLIP_ITEM, resolves=[1, 2, 999])
+    parsed, _c, run2 = _day_run([dict(FEE_ITEM), linked],
+                                [SCHOOL_FEES, SLIP_DONE],
+                                lambda u, g: None, run1, '2026-10-21')
+    # Its own email and an email it was never shown are never links.
+    assert parsed['_simple_items'][1]['resolves_ids'] == ['fee1']
+    # The fees item itself still cites fee1 as current, so it stays open.
+    assert run2['source_ledger']['fee1']['status'] == 'open'
+    only_slip, _c, run3 = _day_run([linked], [SCHOOL_FEES, SLIP_DONE],
+                                   lambda u, g: None, run1, '2026-10-21')
+    assert run3['source_ledger']['fee1']['status'] == 'resolved'
+    assert run3['source_ledger']['fee1']['resolved_by'] == ['slip1']

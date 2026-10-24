@@ -2293,14 +2293,16 @@ def test_graded_and_ungraded_counts_ride_every_verdict():
     letters = {'grok-4.6:final': [_row('x')], 'new:final': [_row('y')]}
     ok = _judge(letters, [_email(1)])
     assert ok['verdict'] == 'complete'
-    assert ok['graded'] == {'rows': 2, 'emails': 1}
+    # Rows that name no email are counted apart, never as graded.
+    assert ok['graded'] == {'rows': 0, 'emails': 1}
+    assert ok['ungraded']['unsourced_rows'] == 2
     assert ok['ungraded']['rows'] == 0 and ok['ungraded']['emails'] == 0
     failed = od.bakeoff_judge(
         'a@b.com', [_email(1)], KIDS, letters, today_iso=TODAY,
         vendor='anthropic',
         client_for=lambda v: _FakeJudge(RuntimeError('judge down')))
     assert failed['verdict'] == 'incomplete'
-    assert failed['graded'] == {'rows': 2, 'emails': 1}
+    assert failed['graded'] == {'rows': 0, 'emails': 1}
     assert 'ungraded' in failed
 
 
@@ -2312,8 +2314,9 @@ def test_the_verdict_log_carries_the_counts_and_the_partial_reason():
     out = _judge(letters, [flyer])
     line = od.bakeoff_verdict_log(out)
     assert line['verdict'] == 'partial' and line['partial_reason']
-    assert line['graded']['rows'] == 1
+    assert line['graded']['rows'] == 0
     assert line['ungraded']['rows'] == 1
+    assert line['ungraded']['unsourced_rows'] == 1
     assert 'row_list' not in line['ungraded']
 
 
@@ -2321,8 +2324,8 @@ def test_the_verdict_log_carries_the_counts_and_the_partial_reason():
 
 def test_an_ineligible_writer_is_graded_for_the_record_and_never_passes():
     letters = {'grok-4.6:final': [_row('Soccer')],
-               'simple:final': [_row('Soccer')],
-               'simple:draft': [_row('Soccer')]}
+               'simple:final': [_row('Soccer', source_id='g1')],
+               'simple:draft': [_row('Soccer', source_id='g1')]}
     elig = {'simple:final': {'eligible': False,
                              'reasons': ['audit_error']},
             'simple:draft': {'eligible': False, 'reasons': ['audit_error']}}
@@ -2345,7 +2348,7 @@ def test_an_ineligible_writer_is_graded_for_the_record_and_never_passes():
 
 def test_an_eligible_writer_is_unaffected():
     letters = {'grok-4.6:final': [_row('Soccer')],
-               'simple:final': [_row('Soccer')]}
+               'simple:final': [_row('Soccer', source_id='g1')]}
     out = _judge(letters, [_email(1)], eligibility={
         'simple:final': {'eligible': True, 'reasons': []}})
     assert 'ineligible' not in out
@@ -2500,3 +2503,79 @@ def test_an_audit_that_raises_means_the_simple_letter_is_not_a_pass(
     assert not verdict['passes'].get('simple:final')
     assert od.bakeoff_pass_rule([dict(verdict, family='f')]).get(
         'simple:final') is not True
+
+
+# --- Astra's third review: citations, manifest, zoned clocks ---------------
+
+def test_an_unchanged_foreign_clock_is_a_wrong_time():
+    """7:00 PM Pacific shown as 7:00 PM for an Eastern family is wrong (10
+    PM is right), even though the judge's two clocks are equal and the
+    quote states the row's raw clock."""
+    rows = [_row('Parent webinar', date='2026-10-29', time='7:00 PM')]
+    f = {'row': 1, 'email': 1, 'quote': PACIFIC_QUOTE,
+         'letter_time': '7:00 PM', 'email_time': '7:00 PM'}
+    g = od.grade_judged_letter(
+        {'wrong_time': [f]}, rows, _entries([PACIFIC_EMAIL]), TODAY, 0, KIDS,
+        tz='America/New_York')
+    assert [(x['letter_time'], x['email_time']) for x in g['wrong_time']
+            ] == [('7:00 PM', '10:00 PM')]
+    # Wrong conversion and right conversion still behave the same.
+    assert [x['email_time'] for x in _zoned('8:00 PM')['wrong_time']] == [
+        '10:00 PM']
+    assert _zoned('10:00 PM')['wrong_time'] == []
+
+
+def test_a_same_zone_equal_clock_is_still_not_a_finding():
+    rows = [_row('Soccer', date='2026-10-10', time='9:00 AM')]
+    em = _email(1, subject='Soccer', body='Soccer Saturday at 9:00 AM')
+    f = {'row': 1, 'email': 1, 'quote': 'Soccer Saturday at 9:00 AM',
+         'letter_time': '9:00 AM', 'email_time': '9:00 AM'}
+    g = od.grade_judged_letter({'wrong_time': [f]}, rows, _entries([em]),
+                               TODAY, 0, KIDS, tz='America/New_York')
+    assert g['wrong_time'] == []
+
+
+def test_a_contract_letter_row_that_names_no_email_is_never_a_pass():
+    """The candidate's invented 'Register for robotics club' cites nothing:
+    with clean judge replies the letter is still ineligible and passes
+    nothing."""
+    concert = _email(1, subject='Concert', body='Concert Oct 29 at 7 PM')
+    letters = {'grok-4.6:final': [_row('Concert', source_id='g1')],
+               'simple:final': [_row('Concert', source_id='g1'),
+                                _row('Register for robotics club',
+                                     kind='todo')]}
+    out = _judge(letters, [concert],
+                 eligibility={'simple:final': {'eligible': True,
+                                               'reasons': []}})
+    assert out['ineligible']['simple:final'] == ['unsourced_row']
+    assert out['gates']['simple:final']['passes_vs_baseline'] is not True
+    assert out['passes'].get('simple:final') is not True
+    assert out['ungraded']['unsourced_rows'] == 1
+
+
+def test_an_unreadable_uncited_flyer_makes_the_night_partial():
+    """A complete concert email and an uncited flyer whose PDF failed: no
+    row cites the flyer, but an obligation in it could be missing from
+    both letters, so recall is unmeasured."""
+    concert = _email(1, subject='Concert', body='Concert Oct 29 at 7 PM')
+    flyer = dict(_email(2, subject='Flyer', body='See the attached flyer'),
+                 pdf_extraction_failed=True)
+    letters = {'grok-4.6:final': [_row('Concert', source_id='g1')],
+               'new:final': [_row('Concert', source_id='g1')]}
+    out = _judge(letters, [concert, flyer])
+    assert out['ungraded']['rows'] == 0
+    assert out['ungraded']['emails'] == 1
+    assert out['verdict'] == 'partial'
+    assert 'not fully readable' in out['partial_reason']
+    assert out['passes'] == {} and out['countable'] is False
+
+
+def test_a_writer_that_could_not_read_its_memory_makes_the_night_partial():
+    concert = _email(1, subject='Concert', body='Concert Oct 29 at 7 PM')
+    letters = {'grok-4.6:final': [_row('Concert', source_id='g1')],
+               'simple:final': [_row('Concert', source_id='g1')]}
+    out = _judge(letters, [concert], eligibility={'simple:final': {
+        'eligible': False, 'reasons': ['memory_unavailable: 1']}})
+    assert out['verdict'] == 'partial'
+    assert 'memory_unavailable: 1' in out['partial_reason']
+    assert out['passes'] == {}

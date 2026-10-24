@@ -17092,7 +17092,7 @@ def _verify_wrong_time(f, rows, entries, today_iso, children=None,
         return None
     letter = sl._clock_minutes(f.get('letter_time'))
     email = sl._clock_minutes(f.get('email_time'))
-    if len(letter) != 1 or len(email) != 1 or letter == email:
+    if len(letter) != 1 or len(email) != 1:
         return None
     row = rows[n - 1]
     row_clocks = sl._clock_minutes(row.get('time'))
@@ -17106,11 +17106,18 @@ def _verify_wrong_time(f, rows, entries, today_iso, children=None,
                           row.get('detail') or '', children=children):
         return None
     written = sl._clock_minutes(quote)
-    if not (email & written) or (letter & written):
+    if not (email & written):
         return None
     tz = (ctx or {}).get('tz')
     foreign = [z for z in sl._zone_names(quote)
                if tz is None or z != tz.key]
+    # Same-zone quote: raw clocks compare directly, so an equal clock or a
+    # quote that also states the row's clock is not a finding. A foreign
+    # zone quote is compared only AFTER conversion: the row copying the
+    # source clock unchanged ("7:00 PM Pacific" shown as 7:00 PM for an
+    # Eastern family) is exactly the mistake to catch.
+    if not foreign and (letter == email or (letter & written)):
+        return None
     out = {'row': n, 'email': e_no, 'quote': quote[:200],
            'letter_time': sl._format_minutes(min(letter)),
            'email_time': sl._format_minutes(min(email))}
@@ -17853,18 +17860,25 @@ def judge_coverage(letters, entries):
     """What the judge could and could not check, from the rows and the
     window alone. A row that cites an email the window lacks, or one whose
     evidence is not complete, is `ungraded`: no finding about it can be
-    trusted to be absent. Returns
-    {'graded_rows', 'ungraded_rows' (a list), 'emails_complete',
-    'emails_incomplete' (a list)}."""
+    trusted to be absent. A row that names no email at all is
+    `unsourced` and never counts as graded. Returns
+    {'graded_rows', 'ungraded_rows' (a list), 'unsourced_rows' (a list),
+    'emails_complete', 'emails_incomplete' (a list)}."""
     by_id = {e['id']: e for e in entries if e['id']}
     state = {gid: _entry_evidence(e) for gid, e in by_id.items()}
     ungraded = []
+    unsourced = []
     total = 0
     for name, rows in sorted(letters.items()):
         for i, r in enumerate(rows, 1):
             total += 1
             sid = r.get('source_id')
             if not sid:
+                # A row that names no email is never "graded against its
+                # source": it is counted apart, and a letter held to the
+                # source contract (`eligibility`) is not eligible with one.
+                unsourced.append({'letter': name, 'row': i,
+                                  'title': str(r.get('title') or '')[:80]})
                 continue
             if sid not in by_id:
                 ungraded.append({'letter': name, 'row': i,
@@ -17879,7 +17893,8 @@ def judge_coverage(letters, entries):
                                  'source_id': sid,
                                  'why': 'cited email evidence incomplete: '
                                  + why})
-    return {'graded_rows': total - len(ungraded), 'ungraded_rows': ungraded,
+    return {'graded_rows': total - len(ungraded) - len(unsourced),
+            'ungraded_rows': ungraded, 'unsourced_rows': unsourced,
             'emails_complete': sum(1 for ok, _w in state.values() if ok),
             'emails_incomplete': [
                 {'id': gid, 'subject': str(by_id[gid]['em'].get(
@@ -17969,6 +17984,18 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
         return _incomplete(out['error'])
     out['graded'] = {'rows': coverage['graded_rows'],
                      'emails': coverage['emails_complete']}
+    # A letter held to the source contract (it has an `eligibility` entry)
+    # may not carry a row that names no email: that row is unsupported.
+    for u in coverage['unsourced_rows']:
+        name = u['letter']
+        if name in (eligibility or {}):
+            why = ineligible.setdefault(name, [])
+            tag = 'unsourced_row'
+            if tag not in why:
+                why.append(tag)
+    if ineligible:
+        out['ineligible'] = ineligible
+    out['ungraded']['unsourced_rows'] = len(coverage['unsourced_rows'])
     out['ungraded'].update(
         rows=len(coverage['ungraded_rows']),
         row_list=coverage['ungraded_rows'][:50],
@@ -18061,6 +18088,24 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
     if coverage['ungraded_rows']:
         partial.append('%d row(s) cite mail the judge could not fully read'
                        % len(coverage['ungraded_rows']))
+    # Completeness comes from the source manifest, not from the rows: an
+    # email in the window the judge could not fully read (a failed
+    # attachment, cut text) can hide an obligation no letter mentions, and
+    # so can carried or remembered mail that could not be fetched.
+    if coverage['emails_incomplete']:
+        partial.append('%d email(s) in the window not fully readable'
+                       % len(coverage['emails_incomplete']))
+    carried_missing = max(0, int(window.get('carried_wanted') or 0)
+                          - int(window.get('carried_fetched') or 0))
+    if carried_missing:
+        partial.append('%d cited email(s) could not be fetched'
+                       % carried_missing)
+    for n, v in (eligibility or {}).items():
+        unread = [r for r in (v or {}).get('reasons') or []
+                  if str(r).startswith(('memory_unavailable',
+                                        'source_evidence_incomplete'))]
+        if unread:
+            partial.append(f'{n}: ' + '; '.join(unread)[:120])
     if out['ungraded']['uncited_dropped']:
         partial.append('%d uncited email(s) dropped for room'
                        % out['ungraded']['uncited_dropped'])
