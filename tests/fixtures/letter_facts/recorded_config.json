@@ -1,0 +1,7 @@
+{
+  "about": "Flag values the live site runs, for the full-path mode of letter_facts_eval.py. Only \"values\" is applied, on top of every flag's code default. Fill it from /admin/flags with `python letter_facts_eval.py import-flags <saved /admin/flags JSON> --by=\"who, when\"`; never type values in by hand. A flag that /admin/flags does not list, or reports only as a count, runs at its code default and is not proof of the live value.",
+  "recorded_by": "nobody yet. Written 2026-10-20 by a Claude Code session with every value left at its code default; Alix pastes the live /admin/flags output with import-flags to fill it.",
+  "recorded_at": "",
+  "values": {},
+  "not_recordable": {}
+}

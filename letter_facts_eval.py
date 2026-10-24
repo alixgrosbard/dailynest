@@ -58,10 +58,30 @@ reads; the same keys apply (``date``, ``end_date``, ``time_has``,
 ``location_has`` ...). ``source_mailbox`` and ``calendar`` are provenance,
 not displayed facts, and are read from the stored record on both.
 
+Two modes (Astra's plan, Oct 19). The **component** mode above switches
+off every model step after the writer, so it proves those steps' code and
+nothing about the path the live site takes. The **full path** mode
+(``--full-path``) runs each case with every flag at its CODE default plus
+the values recorded from the live site (``recorded_config.json``), calls
+the engine the way main.py does (checker on, opening-letter reads on),
+gathers the mail through the live loader instead of handing it in, and
+answers each model step from ``canned_replies.json``. A step with no
+canned reply is an error. On a one-brain letter the checker and the
+opening-letter deep review are never reached (the one-brain branch
+returns before them, on the live site too), so the steps the full path
+adds are the opening letters' second read, the date second read and the
+same-fact judge. It has its own baseline
+(``baseline_full_path.json``) under the same rules. See "the full path"
+below for what it does and does not prove.
+
     python letter_facts_eval.py run        # every case, pass or fail, why
     python letter_facts_eval.py diff       # today's run against the baseline
     python letter_facts_eval.py baseline   # save today's counts (reviewed change;
                                            # refuses to raise any type's count)
+    ... --full-path                        # any of the three, in the full path
+    python letter_facts_eval.py seed-canned        # neutral reply for each new step
+    python letter_facts_eval.py record --full-path # live only: save real replies
+    python letter_facts_eval.py import-flags FLAGS.json --by="who, when"
 
 Nothing here sends, reads a real inbox, or touches the production database:
 each case builds in its own temporary SQLite file.
@@ -85,6 +105,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE_DIR = os.path.join(HERE, 'tests', 'fixtures', 'letter_facts')
 CASES_PATH = os.path.join(FIXTURE_DIR, 'cases.json')
 BASELINE_PATH = os.path.join(FIXTURE_DIR, 'baseline.json')
+# The full-path mode (see "Two modes" in the module doc) keeps its own
+# baseline, its own canned model replies and the recorded flag values.
+FULL_BASELINE_PATH = os.path.join(FIXTURE_DIR, 'baseline_full_path.json')
+CANNED_PATH = os.path.join(FIXTURE_DIR, 'canned_replies.json')
+RECORDED_CONFIG_PATH = os.path.join(FIXTURE_DIR, 'recorded_config.json')
+
+COMPONENT = 'component'
+FULL_PATH = 'full_path'
+MODES = (COMPONENT, FULL_PATH)
 
 TYPES = ('wrong_date', 'wrong_time', 'wrong_place', 'wrong_todo',
          'made_up_ask', 'date_missing', 'repeat', 'cross_account', 'recall')
@@ -148,10 +177,15 @@ def load_cases() -> List[dict]:
     return cases
 
 
-def load_baseline() -> dict:
-    if not os.path.exists(BASELINE_PATH):
+def baseline_path(mode: str = COMPONENT) -> str:
+    return FULL_BASELINE_PATH if mode == FULL_PATH else BASELINE_PATH
+
+
+def load_baseline(mode: str = COMPONENT) -> dict:
+    path = baseline_path(mode)
+    if not os.path.exists(path):
         return {}
-    with open(BASELINE_PATH, encoding='utf-8') as fh:
+    with open(path, encoding='utf-8') as fh:
         return json.load(fh)
 
 
@@ -252,9 +286,560 @@ def writer_identity() -> dict:
         return {'vendor': 'unknown', 'model': '', 'error': repr(exc)}
 
 
-def build_case(case: dict) -> dict:
+# ------------------------------------------------------- the full path
+#
+# Astra's consolidated plan (Oct 19): the component run above switches off
+# the first letters' second read, the same-fact judge, the date second
+# read, reminder memory, the clean letter and the checker, even with the
+# real writer on, so it proves the steps it runs and says nothing about the
+# complete path the live site takes. The full path closes that gap:
+#
+# * Every flag takes its CODE default. Each environment variable the code
+#   reads (a scan of the repo's own ``os.environ`` / ``getenv`` reads) is
+#   cleared for the build, except the test suite's own safety switches and
+#   the temporary database. Then ``recorded_config.json`` is laid on top:
+#   the values Alix pastes from /admin/flags, which is the only way to know
+#   what the live site actually runs (it cannot be read from a test).
+# * The build is called the way main.py calls it for a scheduled letter:
+#   ``check=True`` and ``first_double_check=True``.
+# * Every model client the build creates is a stand-in. In canned mode it
+#   answers each call from ``canned_replies.json`` (per case, per step, in
+#   call order) and never reaches a network. A step the build reaches with
+#   no canned reply left is an ERROR for that case, never a skip and never
+#   a pass, because the steps are fail-open: a missing reply would
+#   otherwise read exactly like a clean one. Under LETTER_FACTS_LIVE_WRITER=1
+#   the steps call the real models, and every reply is recorded on the
+#   result so a live run can replace the hand-written canned replies.
+# * The checker (run_check) and the opening-letter deep review are NEVER
+#   reached on a one-brain letter, in either mode and on the live site: the
+#   one-brain branch of run_oneshot_digest returns before them. On these
+#   letters the second reader's house (CHECK_VENDOR) is used only by the
+#   readers that build its client: the opening letters' second read, the
+#   date second read and the same-fact judge. The canned replies carry no
+#   checker or deep-review entries for that reason, and a stale entry for
+#   either would fail the build.
+# * A live model call that fails (timeout, 401, an account with no credit)
+#   is recorded as an error for that step and re-raised into the step,
+#   which then fails open as it would on the site; the case is an ERROR.
+# * The school-calendar web lookup is canned in BOTH modes: the schools in
+#   the fixture are invented, and a live web search would find a real school
+#   of the same name and store its calendar. Its canned reply is what the
+#   lookup returns when nothing is found.
+
+FULL_PATH_HARNESS_VERSION = 1
+
+# Not product switches: the suite's own "never send, never schedule"
+# guards and where the temporary database lives. Everything else the code
+# reads from the environment is cleared in the full path.
+_FULL_PATH_KEEP = frozenset({
+    'CODE_TEST_SENDS_DISABLED', 'RENDER_PROBES_DISABLED',
+    'EXTRACT_TRIALS_DISABLED', 'SCHEDULER_DISABLED', 'ACCOUNT_DIAG_DISABLED',
+    'DATABASE_PATH', 'DATABASE_BACKEND', 'DATABASE_URL', 'PG_TEST_URL',
+    'LETTER_FACTS_LIVE_WRITER', 'LETTER_FACTS_MODE',
+})
+_KEY_NAMES = ('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY')
+# Canned mode stands in for a site that HAS its keys (production does), so
+# the code takes the branch that builds a client instead of the "no key,
+# skip" branch. Every client constructor is replaced, so this string can
+# never reach a provider.
+CANNED_KEY = 'letter-facts-canned-not-a-key'
+# The cases are one-brain letters and the component run already forces the
+# one-brain engine on. Its code default is OFF and the live site turns it on
+# in Render (CLAUDE.md: widened to every 2.0 family 2026-09-03), so with no
+# recorded config the full path would build a letter no family gets. It is
+# the ONE value the harness forces, it is reported on every result, and a
+# recorded config that disagrees with it stops the run.
+FULL_PATH_FORCED = {'ONESHOT_ONE_BRAIN_TWO_LAYER': '1'}
+# The one network step that is canned in both modes (see above).
+ALWAYS_CANNED = ('school_calendar_lookup',)
+
+# A flag can be read through a constant (``FLAG = 'X'`` then
+# ``os.environ.get(FLAG)``) or a helper (``_killsw_on('X')``), so "a name
+# the code reads" is any quoted SCREAMING_SNAKE literal in the repo's
+# Python. The process's own variables are never touched.
+_NAME_LITERAL_RE = re.compile(r"""['"]([A-Z][A-Z0-9_]{2,})['"]""")
+_PROCESS_ENV_RE = re.compile(
+    r'^(PATH|HOME|USER|LOGNAME|SHELL|PWD|OLDPWD|TERM|LANG|LANGUAGE|TZ|HOSTNAME'
+    r'|TMPDIR|TEMP|TMP|CI|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE'
+    r'|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|NO_PROXY|ALL_PROXY'
+    r'|https?_proxy|no_proxy|VIRTUAL_ENV)$'
+    r'|^(PYTHON|PYTEST_|LC_|GITHUB_|RUNNER_|ACTIONS_|PIP_|XDG_)')
+_ENV_NAMES_CACHE: List[str] = []
+
+
+def code_env_names() -> List[str]:
+    """Every SCREAMING_SNAKE name the repo's own Python quotes: the set an
+    environment variable must be in for the code to be able to read it."""
+    if _ENV_NAMES_CACHE:
+        return list(_ENV_NAMES_CACHE)
+    names = set()
+    for root, dirs, files in os.walk(HERE):
+        dirs[:] = [d for d in dirs if not d.startswith('.')
+                   and d not in ('node_modules', 'venv', '.venv', '__pycache__')]
+        for f in files:
+            if not f.endswith('.py'):
+                continue
+            try:
+                with open(os.path.join(root, f), encoding='utf-8',
+                          errors='ignore') as fh:
+                    names.update(_NAME_LITERAL_RE.findall(fh.read()))
+            except OSError:
+                continue
+    _ENV_NAMES_CACHE.extend(sorted(names))
+    return list(_ENV_NAMES_CACHE)
+
+
+def load_recorded_config() -> dict:
+    """The flag values recorded from the live site. Only ``values`` is
+    applied; every other key is a note for the reader."""
+    if not os.path.exists(RECORDED_CONFIG_PATH):
+        return {'values': {}}
+    with open(RECORDED_CONFIG_PATH, encoding='utf-8') as fh:
+        data = json.load(fh)
+    vals = data.get('values') or {}
+    if not isinstance(vals, dict):
+        raise ValueError('recorded_config.json: "values" must be an object')
+    for k, v in vals.items():
+        if not re.fullmatch(r'[A-Z][A-Z0-9_]{2,}', str(k)):
+            raise ValueError(f'recorded_config.json: {k!r} is not a flag name')
+        if k in _KEY_NAMES:
+            raise ValueError('recorded_config.json must never hold an API key')
+        if not isinstance(v, str):
+            raise ValueError(f'recorded_config.json: {k} must be a string, '
+                             'as Render stores it')
+    data['values'] = dict(vals)
+    return data
+
+
+def full_path_config() -> dict:
+    """What the full path sets, in one place for the result and the
+    baseline: the recorded values, and how many code reads were cleared."""
+    rec = load_recorded_config()
+    return {'recorded': dict(rec.get('values') or {}),
+            'forced': dict(FULL_PATH_FORCED),
+            'recorded_by': rec.get('recorded_by') or '',
+            'recorded_at': rec.get('recorded_at') or ''}
+
+
+def _apply_full_path_env(stack: ExitStack, live: bool) -> dict:
+    """Clear every environment variable the code reads (so each flag is its
+    code default), then apply the recorded values. Canned mode sets a
+    placeholder for every provider key; live mode keeps the real ones."""
+    stack.enter_context(patch.dict(os.environ))
+    cleared = []
+    readable = set(code_env_names())
+    for name in list(os.environ):
+        if name not in readable or name in _FULL_PATH_KEEP:
+            continue
+        if _PROCESS_ENV_RE.match(name):
+            continue
+        if live and name in _KEY_NAMES:
+            continue
+        os.environ.pop(name, None)
+        cleared.append(name)
+    if not live:
+        for k in _KEY_NAMES:
+            os.environ[k] = CANNED_KEY
+    applied = load_recorded_config().get('values') or {}
+    for k, v in FULL_PATH_FORCED.items():
+        if k in applied and applied[k].strip() != v:
+            raise ValueError(
+                f'recorded_config.json says {k}={applied[k]!r} but the full '
+                f'path forces {v!r}; the cases need re-checking against the '
+                'recorded engine before this can change')
+        os.environ[k] = v
+    for k, v in applied.items():
+        os.environ[k] = v
+    return {'cleared': sorted(cleared), 'applied': dict(applied),
+            'forced': dict(FULL_PATH_FORCED)}
+
+
+def load_canned() -> dict:
+    if not os.path.exists(CANNED_PATH):
+        return {}
+    with open(CANNED_PATH, encoding='utf-8') as fh:
+        data = json.load(fh)
+    return data.get('cases') or {}
+
+
+class CannedReplyMissing(RuntimeError):
+    """A full-path step asked for a model reply the case does not have."""
+
+
+# Which step a model call belongs to: the innermost frame of the call that
+# sits in one of these modules (or functions) names it.
+_STEP_MODULES = {
+    'first_letter_read': 'second_read',
+    'same_fact_judge': 'same_fact_judge',
+    'date_second_read': 'date_second_read',
+    'carry_forward': 'carry_forward_filter',
+    'digest_spotcheck': 'deep_review',
+    'reminder_memory': 'reminder_memory',
+}
+_STEP_FUNCS = {
+    ('oneshot_digest', 'run_check'): 'checker',
+    ('oneshot_digest', 'run_pre_send_deep_review'): 'deep_review',
+    ('oneshot_digest', 'run_first_send_double_check'): 'deep_review',
+}
+_SEAM_FRAMES = {('oneshot_digest', '_messages_create'),
+                ('oneshot_digest', '_create_once')}
+# The engine functions that ARE the writer: the brief, its chunks, its
+# JSON nudge and its source-correction retry. A model call from any other
+# engine function is NOT assumed to be the writer (Astra, PR 691 review):
+# it is an "other:" step, which has no canned reply and so errors.
+_WRITER_FUNCS = frozenset({
+    '_brief_daily', '_brief_chunk', '_brief_gathered', 'run_oneshot',
+    '_extract_json_or_nudge', '_normalize_and_bind_sources',
+})
+
+
+def step_of_call() -> str:
+    import inspect
+    first_other = ''
+    found = ''
+    writer = False
+    frame = inspect.currentframe()
+    try:
+        f = frame.f_back
+        while f is not None:
+            mod = os.path.splitext(os.path.basename(f.f_code.co_filename))[0]
+            func = f.f_code.co_name
+            # The OUTERMOST named step wins: the opening-letter deep review
+            # reads through run_check, and that call is the deep review's.
+            if (mod, func) in _STEP_FUNCS:
+                found = _STEP_FUNCS[(mod, func)]
+            elif mod in _STEP_MODULES:
+                found = _STEP_MODULES[mod]
+            if mod == 'oneshot_digest' and func in _WRITER_FUNCS:
+                writer = True
+            if (not found and not first_other and mod not in ('letter_facts_eval', 'llm_client')
+                    and (mod, func) not in _SEAM_FRAMES):
+                first_other = f'{mod}.{func}'
+            f = f.f_back
+    finally:
+        del frame
+    if found:
+        return found
+    if writer:
+        return 'writer'
+    return 'other:' + (first_other or 'unknown')
+
+
+def caller_of_call() -> str:
+    """The innermost engine function behind a model call, for the report
+    (which writer call this was: the brief, a look-back, a rescue)."""
+    import inspect
+    frame = inspect.currentframe()
+    try:
+        f = frame.f_back
+        while f is not None:
+            mod = os.path.splitext(os.path.basename(f.f_code.co_filename))[0]
+            if (mod not in ('letter_facts_eval', 'llm_client', 'mock')
+                    and (mod, f.f_code.co_name) not in _SEAM_FRAMES):
+                return f'{mod}.{f.f_code.co_name}'
+            f = f.f_back
+    finally:
+        del frame
+    return ''
+
+
+def _text_response(text: str, model: str = ''):
+    return SimpleNamespace(
+        content=[SimpleNamespace(type='text', text=text)], usage=None,
+        stop_reason='end_turn', model=model, id='letter-facts-canned')
+
+
+# What each step's model says when it finds nothing to change, in the
+# shape that step parses. Used ONLY by ``seed-canned`` to write a reply the
+# reviewer can read; never served silently at run time. Each is marked
+# ``hand-written`` in canned_replies.json until a live run replaces it.
+NEUTRAL_REPLIES = {
+    'checker': {'flag': []},
+    'deep_review': {'findings': []},
+    'second_read': {'additions': [], 'details': [], 'twins': []},
+    'date_second_read': {'rows': []},
+    'same_fact_judge': {'pairs': []},
+    'carry_forward_filter': {'drop': []},
+    'school_calendar_lookup': {'outcome': 'nothing', 'stored': False,
+                               '_candidate': None, 'winner': None,
+                               'calendar': None, 'reason': ''},
+}
+NEUTRAL_NOTE = ('hand-written neutral reply: the step finds nothing to '
+                'change. Not a model recording; replace it with a reviewed '
+                'reply from `letter_facts_eval.py record --full-path`.')
+
+
+class StepRecorder:
+    """Every model step a full-path build reached, the reply it got, and
+    every step that asked for a canned reply the case does not have."""
+
+    def __init__(self, case: dict, canned: dict, live: bool):
+        self.case_id = case['id']
+        self.writer_payload = case.get('writer')
+        self.canned = canned or {}
+        self.live = live
+        self.calls: List[dict] = []
+        self.missing: List[str] = []
+        self.inbox: List[dict] = []
+        self.discover = False
+        self.discovered: List[str] = []
+        self._cursor: Dict[str, int] = {}
+
+    def canned_reply(self, step: str) -> str:
+        if step == 'writer' and self.writer_payload is not None:
+            self.calls.append({'step': 'writer', 'n': 0, 'source': 'case writer rows'})
+            return json.dumps(self.writer_payload)
+        replies = self.canned.get(step)
+        n = self._cursor.get(step, 0)
+        self._cursor[step] = n + 1
+        if not isinstance(replies, list) or n >= len(replies):
+            have = len(replies) if isinstance(replies, list) else 0
+            if self.discover and step in NEUTRAL_REPLIES:
+                # seed-canned only: note it and answer neutrally so the
+                # build can go on to show the next step it reaches.
+                self.discovered.append(step)
+                self.calls.append({'step': step, 'n': n, 'source': 'seeded'})
+                return json.dumps(NEUTRAL_REPLIES[step])
+            why = (f'{step} call {n + 1} has no canned reply '
+                   f'({have} recorded for this case)')
+            self.missing.append(why)
+            self.calls.append({'step': step, 'n': n, 'source': 'MISSING'})
+            raise CannedReplyMissing(why)
+        entry = replies[n]
+        text = entry['text'] if isinstance(entry, dict) else str(entry)
+        self.calls.append({'step': step, 'n': n, 'source': 'canned'})
+        return text
+
+    def record_live(self, step: str, text: str, model: str = ''):
+        n = self._cursor.get(step, 0)
+        self._cursor[step] = n + 1
+        self.calls.append({'step': step, 'n': n, 'source': 'live',
+                           'model': model, 'text': text})
+
+    def steps(self) -> List[str]:
+        return [c['step'] for c in self.calls]
+
+    def unused(self) -> List[str]:
+        """Canned replies no call asked for: a step the build used to reach
+        and no longer does. The full path then proves less than it says,
+        so the test file fails on these until the fixture is updated."""
+        out = []
+        for step, replies in sorted(self.canned.items()):
+            n = len(replies) if isinstance(replies, list) else 0
+            used = self._cursor.get(step, 0)
+            if n > used:
+                out.append(f'{step}: {n - used} of {n} canned repl'
+                           f'{"y" if n == 1 else "ies"} never asked for')
+        return out
+
+
+class _CannedMessages:
+    def __init__(self, recorder: StepRecorder):
+        self._rec = recorder
+
+    def create(self, **kw):
+        return _text_response(self._rec.canned_reply(step_of_call()),
+                              str(kw.get('model') or ''))
+
+
+class _CannedClient:
+    """Stands in for every Anthropic, xAI and OpenAI client in canned mode."""
+
+    vendor = 'canned'
+
+    def __init__(self, recorder: StepRecorder):
+        self.messages = _CannedMessages(recorder)
+
+
+class _RecordingMessages:
+    def __init__(self, inner, recorder: StepRecorder):
+        self._inner = inner
+        self._rec = recorder
+
+    def create(self, **kw):
+        step = step_of_call()
+        try:
+            resp = self._inner.create(**kw)
+        except Exception as exc:  # noqa: BLE001
+            # A timeout, a 401 or an empty account: the step will fail open
+            # and the letter will read as if it found nothing. On the
+            # release gate that is an error for this step, never a pass.
+            self._rec.missing.append(
+                f'{step}: the live model call failed ({type(exc).__name__}: '
+                f'{str(exc)[:160]})')
+            self._rec.calls.append({'step': step, 'n': 0, 'source': 'FAILED',
+                                    'model': str(kw.get('model') or '')})
+            raise
+        try:
+            from llm_client import response_text
+            text = response_text(resp)
+        except Exception:  # noqa: BLE001
+            text = ''
+        self._rec.record_live(step, text, str(kw.get('model') or ''))
+        return resp
+
+
+class _RecordingClient:
+    def __init__(self, inner, recorder: StepRecorder):
+        self._inner = inner
+        self.messages = _RecordingMessages(inner.messages, recorder)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class _WriterStandInMessages:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def create(self, **kw):
+        o = self._owner
+        # The engine hands the WRITER's client to some readers too (the
+        # opening-letter deep review when no separate checker is on), so
+        # the step is named from the call, never assumed from the client.
+        step = step_of_call()
+        if step == 'writer':
+            o.recorder.calls.append({'step': 'writer', 'n': 0,
+                                     'source': 'case writer rows',
+                                     'via': caller_of_call()})
+            return _ns_response(o.recorder.writer_payload)
+        if o.live:
+            # Live: that reader talks to the real writer house, as it would
+            # on the site.
+            if o._real is None:
+                import llm_client
+                o._real = llm_client.make_client(timeout=180.0)
+            return o._real.messages.create(**kw)
+        return _text_response(o.recorder.canned_reply(step),
+                              str(kw.get('model') or ''))
+
+
+class _WriterStandIn:
+    """The client the build is handed for its writer. The writer's call
+    gets the case's rows; any other step that borrows this client gets its
+    canned reply (or, live, the real writer-house model)."""
+
+    vendor = 'canned-writer'
+
+    def __init__(self, recorder: StepRecorder, live: bool):
+        self.recorder = recorder
+        self.live = live
+        self._real = None
+        self.messages = _WriterStandInMessages(self)
+
+
+def _install_full_path_models(stack: ExitStack, recorder: StepRecorder,
+                              od, live: bool) -> None:
+    """Replace every model client constructor the build can reach."""
+    import llm_client
+    import school_calendar
+
+    def canned_lookup(payload, seconds, command=None):
+        result = json.loads(recorder.canned_reply('school_calendar_lookup'))
+        # The real lookup echoes which school it was asked about; the
+        # canned answer carries only what it found.
+        school = str((payload or {}).get('school') or '')
+        result.setdefault('school', school)
+        result.setdefault('domain', str((payload or {}).get('domain') or ''))
+        result.setdefault('school_key', school_calendar.school_key(school))
+        return result
+    stack.enter_context(patch.object(school_calendar, '_run_discovery_process',
+                                     canned_lookup))
+
+    real_messages_create = od._messages_create
+
+    def dispatch(client, **kw):
+        if isinstance(client, _WriterStandIn):
+            return client.messages.create(**kw)
+        return real_messages_create(client, **kw)
+    stack.enter_context(patch.object(od, '_messages_create', dispatch))
+
+    # The inbox is the fixture. A read of one original by id is answered
+    # from it, the way Gmail would answer; any other Gmail read (a search,
+    # a credentials load) is outside what the case can answer, so it is
+    # recorded as a missing reply and the case errors.
+    import amendment_source_context as asc
+    import auth as _auth
+
+    def fixture_original(mailbox_user_id, source_id):
+        recorder.calls.append({'step': 'gmail_original', 'n': 0,
+                               'source': 'fixture inbox'})
+        for em in recorder.inbox:
+            if str(em.get('gmail_id')) == str(source_id):
+                out = dict(em)
+                out['source_mailbox_user_id'] = str(mailbox_user_id)
+                out['raw_html'] = ''
+                return out
+        return None
+    stack.enter_context(patch.object(asc, 'fetch_original_source',
+                                     fixture_original))
+
+    def no_credentials(user_id, *a, **k):
+        why = 'gmail: a read outside the fixture inbox asked for credentials'
+        recorder.missing.append(why)
+        recorder.calls.append({'step': 'gmail', 'n': 0, 'source': 'MISSING'})
+        return None
+    stack.enter_context(patch.object(_auth, 'get_user_credentials',
+                                     no_credentials))
+
+    factories = ('make_client', 'make_anthropic_check_client',
+                 'make_openai_check_client', 'make_openai_writer_client')
+    if live:
+        for name in factories:
+            real = getattr(llm_client, name)
+
+            def wrapped(*a, _real=real, _name=name, **k):
+                try:
+                    return _RecordingClient(_real(*a, **k), recorder)
+                except Exception as exc:  # noqa: BLE001
+                    # No key, or the step switched off by a recorded flag:
+                    # the step will fail open, which on a live run reads
+                    # exactly like "found nothing". Name it.
+                    step = step_of_call()
+                    recorder.missing.append(
+                        f'{step}: the real client could not be built '
+                        f'({_name}: {exc})')
+                    recorder.calls.append({'step': step, 'n': 0,
+                                           'source': 'MISSING'})
+                    raise
+            stack.enter_context(patch.object(llm_client, name, wrapped))
+        return
+    for name in factories:
+        stack.enter_context(patch.object(
+            llm_client, name, lambda *a, **k: _CannedClient(recorder)))
+    # Any client built straight from an SDK, outside llm_client.
+    try:
+        import anthropic
+        stack.enter_context(patch.object(anthropic, 'Anthropic',
+                                         lambda *a, **k: _CannedClient(recorder)))
+    except ImportError:
+        pass
+    try:
+        import openai
+        stack.enter_context(patch.object(openai, 'OpenAI',
+                                         lambda *a, **k: _CannedClient(recorder)))
+    except ImportError:
+        pass
+    # Belt and braces: nothing in canned mode may open a socket.
+    import socket
+
+    def no_network(self, address, *a, **k):
+        recorder.missing.append(f'network: tried to connect to {address!r}')
+        raise OSError('letter facts canned mode: no network')
+    stack.enter_context(patch.object(socket.socket, 'connect', no_network))
+
+
+def build_case(case: dict, mode: str = COMPONENT) -> dict:
     """Run the real one-brain build for one case. Returns the finished
-    ``parsed`` letter, the rendered HTML, and the rows read back."""
+    ``parsed`` letter, the rendered HTML, and the rows read back.
+
+    ``mode`` is ``component`` (the steps after the writer, every other
+    model call off) or ``full_path`` (code defaults plus the recorded
+    flags, every model step answered from the case's canned replies, or
+    by the real models under LETTER_FACTS_LIVE_WRITER=1)."""
+    if mode not in MODES:
+        raise ValueError(f'unknown mode {mode!r}')
+    full = mode == FULL_PATH
     import oneshot_digest as od
     from database import Database
     from datetime import timedelta
@@ -268,7 +853,14 @@ def build_case(case: dict) -> dict:
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='letter-facts-'))
         live = bool(case.get('needs_model') and live_writer_enabled())
-        _apply_env(stack, case, live=live)
+        recorder = None
+        env_report = {}
+        if full:
+            env_report = _apply_full_path_env(stack, live=live_writer_enabled())
+            for k, v in (case.get('env') or {}).items():
+                os.environ[k] = v
+        else:
+            _apply_env(stack, case, live=live)
         stack.enter_context(patch.dict(os.environ, {
             'DATABASE_PATH': os.path.join(tmp, 'facts.db')}))
         db = Database(os.path.join(tmp, 'facts.db'))
@@ -278,10 +870,17 @@ def build_case(case: dict) -> dict:
 
         writer_payload = case.get('writer')
         client = None if live else object()
-        if not live:
-            if writer_payload is None:
-                raise ValueError(f"{case['id']}: no writer rows and not a live run")
-
+        if not live and writer_payload is None:
+            raise ValueError(f"{case['id']}: no writer rows and not a live run")
+        if full:
+            recorder = StepRecorder(case, load_canned().get(case['id']) or {},
+                                    live=live_writer_enabled())
+            recorder.discover = _SEEDING[0]
+            _install_full_path_models(stack, recorder, od,
+                                      live=live_writer_enabled())
+            if client is not None:
+                client = _WriterStandIn(recorder, live=live_writer_enabled())
+        elif not live:
             def fake_writer(_client, **_kw):
                 return _ns_response(writer_payload)
             stack.enter_context(patch.object(od, '_messages_create', fake_writer))
@@ -291,10 +890,31 @@ def build_case(case: dict) -> dict:
                                          lambda *a, **k: None))
         stack.enter_context(patch.object(od, '_lookback_already_claimed',
                                          lambda *a, **k: True))
+        # The full path calls the engine the way main.py calls it for a
+        # scheduled letter: the checker on, the opening-letter reads on.
+        source_kwargs = {'emails': emails}
+        if full:
+            # The live site GATHERS its mail; it is never handed in. Several
+            # steps run only on a gathered letter (the date second read, the
+            # original-email fetch behind the date check), so the full path
+            # serves the fixture through the same loader a paired household
+            # uses instead of passing emails=.
+            recorder.inbox = [dict(e) for e in emails]
+            source_kwargs = {'live_source_loader':
+                             lambda _kind, _day: [dict(e) for e in emails]}
         parsed = od.run_oneshot_digest(
-            db, uid, emails=emails, persist=True, as_of=letter_day,
-            check=False, client=client, caller_prefix='letter_facts_eval',
-            school_retry_emails=[], school_retry_may1_emails=[])
+            db, uid, persist=True, as_of=letter_day,
+            check=full, first_double_check=full, client=client,
+            caller_prefix='letter_facts_eval',
+            school_retry_emails=[], school_retry_may1_emails=[],
+            **source_kwargs)
+        trace = {}
+        if full:
+            trace = {'model_calls': [dict(c) for c in recorder.calls],
+                     'canned_missing': list(recorder.missing),
+                     'seeded': list(recorder.discovered),
+                     'canned_unused': recorder.unused(),
+                     'env': env_report}
         if not isinstance(parsed, dict) or parsed.get('error'):
             err = (parsed.get('error') if isinstance(parsed, dict)
                    else 'build returned nothing') or 'build returned an error'
@@ -307,7 +927,7 @@ def build_case(case: dict) -> dict:
                     parsed.get('action_items') or [])
             return {'error': err, 'error_code': code, 'parsed': parsed,
                     'html': '', 'rows': [], 'hidden': [],
-                    'rows_returned_with_error': len(leaked)}
+                    'rows_returned_with_error': len(leaked), **trace}
 
         from digest_sender import DigestSender
         import letter_standard
@@ -323,8 +943,15 @@ def build_case(case: dict) -> dict:
         rows = [_row_view(r, parsed) for r in letter['rows']]
         hidden = [_row_view(r, parsed) for r in letter['hidden_rows']]
         stored = _stored_rows(db, uid)
+        if full:
+            # The renderer can make model calls of its own; count them too.
+            trace = {'model_calls': [dict(c) for c in recorder.calls],
+                     'canned_missing': list(recorder.missing),
+                     'seeded': list(recorder.discovered),
+                     'canned_unused': recorder.unused(),
+                     'env': env_report}
         return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': hidden,
-                'stored': stored, 'error': '',
+                'stored': stored, 'error': '', **trace,
                 'writer': writer_identity() if live else {'vendor': 'canned',
                                                           'model': ''}}
 
@@ -576,7 +1203,7 @@ def is_account_isolation_refusal(built: dict) -> bool:
     return True
 
 
-def run_case(case: dict) -> dict:
+def run_case(case: dict, mode: str = COMPONENT) -> dict:
     """One case. ``status`` is one of pass / fail / error / skipped.
 
     ``fail`` means the letter said something it must not, or left out
@@ -590,33 +1217,46 @@ def run_case(case: dict) -> dict:
                 'failures': ['needs a real writer; set LETTER_FACTS_LIVE_WRITER=1'],
                 'rows': [], 'writer': {'vendor': 'none', 'model': ''}}
     try:
-        built = build_case(case)
+        built = build_case(case, mode=mode)
     except Exception as exc:  # noqa: BLE001
         import traceback
         return {'id': case['id'], 'type': case['type'], 'status': 'error',
                 'failures': [f'crashed: {exc!r}', traceback.format_exc()[-800:]],
-                'rows': []}
+                'rows': [], 'mode': mode}
+    # Full path: a step the build reached with no canned reply was answered
+    # by an exception the step swallowed (every step is fail-open), so the
+    # letter reads as if that step found nothing. That is never a pass.
+    missing = built.get('canned_missing') or []
+    if missing:
+        return {'id': case['id'], 'type': case['type'], 'status': 'error',
+                'failures': [f'step not answered: {m}' for m in missing],
+                'rows': built.get('rows') or [], 'mode': mode,
+                'model_calls': built.get('model_calls') or []}
+    extra = {'mode': mode}
+    if mode == FULL_PATH:
+        extra['model_calls'] = built.get('model_calls') or []
+        extra['canned_unused'] = built.get('canned_unused') or []
     if built.get('error'):
         if is_account_isolation_refusal(built) and case.get('fail_closed_ok'):
             return {'id': case['id'], 'type': case['type'], 'status': 'pass',
                     'failures': [], 'rows': [],
                     'note': f'build refused to send (account isolation): '
-                            f'{built["error"]}'}
+                            f'{built["error"]}', **extra}
         why = f'build failed: {built["error"]}'
         if case.get('fail_closed_ok'):
             why += (' (not the structured account-isolation refusal, so this '
                     'is an error, not a pass)')
         return {'id': case['id'], 'type': case['type'], 'status': 'error',
-                'failures': [why], 'rows': []}
+                'failures': [why], 'rows': [], **extra}
     try:
         fails = check_expectations(case, built)
     except Exception as exc:  # noqa: BLE001
         return {'id': case['id'], 'type': case['type'], 'status': 'error',
-                'failures': [f'grading crashed: {exc!r}'], 'rows': []}
+                'failures': [f'grading crashed: {exc!r}'], 'rows': [], **extra}
     return {'id': case['id'], 'type': case['type'],
             'status': 'pass' if not fails else 'fail', 'failures': fails,
             'rows': built.get('rows') or [], 'stored': built.get('stored') or [],
-            'writer': built.get('writer') or {}}
+            'writer': built.get('writer') or {}, **extra}
 
 
 def live_run_gaps(results: List[dict]) -> List[str]:
@@ -640,8 +1280,8 @@ def live_run_gaps(results: List[dict]) -> List[str]:
     return gaps
 
 
-def run_all(cases=None) -> List[dict]:
-    return [run_case(c) for c in (cases or load_cases())]
+def run_all(cases=None, mode: str = COMPONENT) -> List[dict]:
+    return [run_case(c, mode=mode) for c in (cases or load_cases())]
 
 
 def counts(results: List[dict]) -> Dict[str, dict]:
@@ -666,6 +1306,18 @@ def counts(results: List[dict]) -> Dict[str, dict]:
 def errors(results: List[dict]) -> List[dict]:
     """Every case that could not be graded. Any entry fails the build."""
     return [r for r in results if r['status'] == 'error']
+
+
+def steps_reached(results: List[dict]) -> Dict[str, List[str]]:
+    """Full path only: case id -> the model steps its build called, in
+    order (``second_read``, ``date_second_read``, ``checker`` ...)."""
+    out = {}
+    for r in results:
+        calls = r.get('model_calls')
+        if calls is None:
+            continue
+        out[r['id']] = [c['step'] for c in calls]
+    return out
 
 
 def compare_to_baseline(results: List[dict], baseline: dict) -> List[str]:
@@ -721,13 +1373,13 @@ def baseline_regressions(new: dict, old: dict) -> List[str]:
     return worse
 
 
-def baseline_on_main() -> dict:
+def baseline_on_main(mode: str = COMPONENT) -> dict:
     """The baseline as committed on main (``origin/main`` first, then a local
     ``main``), or {} when neither can be read or the file is not there yet.
     The workflow fetches main before the tests run so this works on a
     shallow checkout."""
     import subprocess
-    rel = os.path.relpath(BASELINE_PATH, HERE).replace(os.sep, '/')
+    rel = os.path.relpath(baseline_path(mode), HERE).replace(os.sep, '/')
     for ref in ('origin/main', 'main'):
         try:
             out = subprocess.run(
@@ -744,7 +1396,8 @@ def baseline_on_main() -> dict:
 
 
 def write_baseline(results: List[dict], allow_worse: bool = False,
-                   reveals: Dict[str, str] = None) -> dict:
+                   reveals: Dict[str, str] = None,
+                   mode: str = COMPONENT) -> dict:
     """Save today's counts. Refuses when any type would allow more
     failures than the committed file does, unless ``allow_worse`` (which CI
     still rejects against main) or the rise is exactly the cases a newer
@@ -762,7 +1415,8 @@ def write_baseline(results: List[dict], allow_worse: bool = False,
         'recorded_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
         'rule': 'a later change may not raise the failing count of any type; '
                 'lower it, then save the new baseline in a reviewed change',
-        'harness': HARNESS_VERSION,
+        'harness': (FULL_PATH_HARNESS_VERSION if mode == FULL_PATH
+                    else HARNESS_VERSION),
         'harness_reveals': reveals,
         'types': {t: {'failing': now[t]['failing'],
                       'of': now[t]['failing'] + now[t]['passing'],
@@ -770,14 +1424,18 @@ def write_baseline(results: List[dict], allow_worse: bool = False,
                       'failing_ids': sorted(now[t]['failing_ids'])}
                   for t in TYPES},
     }
-    existing = load_baseline()
+    if mode == FULL_PATH:
+        payload['mode'] = FULL_PATH
+        payload['config'] = full_path_config()
+        payload['steps_reached'] = steps_reached(results)
+    existing = load_baseline(mode)
     worse = baseline_regressions(payload, existing) if existing else []
     if worse and not allow_worse:
         raise RuntimeError('refusing to raise the baseline: ' + '; '.join(worse)
                            + ' (pass --allow-worse to override locally; CI '
                              'still rejects it against main)')
     os.makedirs(FIXTURE_DIR, exist_ok=True)
-    with open(BASELINE_PATH, 'w', encoding='utf-8') as fh:
+    with open(baseline_path(mode), 'w', encoding='utf-8') as fh:
         json.dump(payload, fh, indent=2, sort_keys=False)
         fh.write('\n')
     return payload
@@ -788,6 +1446,10 @@ def _print_results(results: List[dict]) -> None:
         mark = {'pass': 'PASS', 'fail': 'FAIL', 'skipped': 'SKIP',
                 'error': 'ERROR'}[r['status']]
         print(f'{mark:<5} {r["type"]:<14} {r["id"]}')
+        if r.get('model_calls'):
+            print('      . model steps: '
+                  + ', '.join(f"{c['step']} ({c.get('source')})"
+                              for c in r['model_calls']))
         if r.get('note'):
             print(f'      . {r["note"]}')
         w = r.get('writer') or {}
@@ -810,9 +1472,162 @@ def _print_results(results: List[dict]) -> None:
         print(f'LIVE RUN GAP: {g}')
 
 
+def config_from_admin_flags(flags_json: dict, recorded_by: str) -> dict:
+    """Turn the JSON /admin/flags returns into recorded_config.json.
+
+    /admin/flags never echoes a raw value, so only what it resolves can be
+    recorded: an on/off switch that is SET becomes "1" or "0", an int its
+    number, a three-state switch its resolved value. A switch that is not
+    set is left out, because its code default is what the site runs. A list
+    of accounts reports only a count, so it cannot be copied; those are
+    named under ``not_recordable`` and the full path runs them at their code
+    default, which the result says."""
+    flags = (flags_json or {}).get('flags')
+    if not isinstance(flags, dict):
+        raise ValueError('expected the /admin/flags JSON, with a "flags" object')
+    values, not_recordable = {}, {}
+    for name, st in sorted(flags.items()):
+        if not isinstance(st, dict) or not st.get('set'):
+            continue
+        if name in _KEY_NAMES:
+            continue
+        if 'count' in st:
+            not_recordable[name] = (f"a list of {st.get('count')} value(s); "
+                                    '/admin/flags reports only the count')
+        elif 'allowed' in st:
+            if st.get('value') is None:
+                not_recordable[name] = 'enum did not resolve on the site'
+            else:
+                values[name] = str(st['value'])
+        elif 'on' in st:
+            values[name] = '1' if st.get('on') else '0'
+        elif 'value' in st:
+            if st.get('value') is None:
+                not_recordable[name] = 'int did not parse on the site'
+            else:
+                values[name] = str(st['value'])
+        else:
+            not_recordable[name] = 'unknown shape'
+    return {
+        'about': RECORDED_CONFIG_ABOUT,
+        'recorded_by': recorded_by,
+        'recorded_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'values': values,
+        'not_recordable': not_recordable,
+    }
+
+
+RECORDED_CONFIG_ABOUT = (
+    'Flag values the live site runs, for the full-path mode of '
+    'letter_facts_eval.py. Only "values" is applied, on top of every '
+    "flag's code default. Fill it from /admin/flags with "
+    '`python letter_facts_eval.py import-flags <saved /admin/flags JSON> '
+    '--by="who, when"`; never type values in by hand. A flag that '
+    '/admin/flags does not list, or reports only as a count, runs at its '
+    'code default and is not proof of the live value.')
+
+
+_SEEDING = [False]
+
+
+def seed_canned(cases=None) -> Dict[str, Dict[str, int]]:
+    """Add a hand-written neutral reply for every step a case reaches and
+    has no canned reply for. Never changes an existing reply. Returns
+    case id -> step -> how many replies were added."""
+    cases = cases or load_cases()
+    data = {'about': '', 'cases': {}}
+    if os.path.exists(CANNED_PATH):
+        with open(CANNED_PATH, encoding='utf-8') as fh:
+            data = json.load(fh)
+    data['about'] = CANNED_ABOUT
+    store = data.setdefault('cases', {})
+    added: Dict[str, Dict[str, int]] = {}
+    _SEEDING[0] = True
+    try:
+        for c in cases:
+            if c.get('needs_model'):
+                # The writer is real on these, so only the always-canned
+                # lookup can be seeded: one per registered school, which it
+                # asks before the writer runs.
+                if store.get(c['id'], {}).get('school_calendar_lookup'):
+                    continue
+                kids = c.get('kids') or [{'school': 'Hillcrest Elementary'}]
+                schools = {k.get('school') for k in kids if k.get('school')}
+                for _ in schools or {''}:
+                    store.setdefault(c['id'], {}).setdefault(
+                        'school_calendar_lookup', []).append(
+                        {'text': json.dumps(
+                            NEUTRAL_REPLIES['school_calendar_lookup']),
+                         'recorded_by': NEUTRAL_NOTE})
+                added.setdefault(c['id'], {})['school_calendar_lookup'] = len(
+                    schools or {''})
+                continue
+            built = build_case(c, mode=FULL_PATH)
+            for step in built.get('seeded') or []:
+                store.setdefault(c['id'], {}).setdefault(step, []).append(
+                    {'text': json.dumps(NEUTRAL_REPLIES[step]),
+                     'recorded_by': NEUTRAL_NOTE})
+                added.setdefault(c['id'], {})
+                added[c['id']][step] = added[c['id']].get(step, 0) + 1
+    finally:
+        _SEEDING[0] = False
+    data['cases'] = {k: store[k] for k in sorted(store)}
+    with open(CANNED_PATH, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=2)
+        fh.write('\n')
+    return added
+
+
+CANNED_ABOUT = (
+    'Model replies the full-path mode of letter_facts_eval.py serves, per '
+    'case and per step, in call order. A step the build reaches with no '
+    'reply left here makes that case an ERROR. Each reply says who wrote '
+    'it: "hand-written neutral reply" means a person wrote the answer a '
+    'step gives when it finds nothing to change, so the canned run proves '
+    'the full path RUNS with every step reached and the deterministic code '
+    'around each step; it does not prove what a real model would change. '
+    'A live run (LETTER_FACTS_LIVE_WRITER=1, `record --full-path`) writes '
+    'real replies to canned_replies.recorded.json for review.')
+
+
+def recorded_replies(results: List[dict]) -> dict:
+    """From a LIVE full-path run: every real model reply, per case and
+    step, in the shape ``canned_replies.json`` reads. A reviewer copies
+    the cases they have read into the canned file; nothing is copied
+    automatically, because a canned reply decides what the canned run
+    proves."""
+    out: Dict[str, Dict[str, list]] = {}
+    for r in results:
+        for c in r.get('model_calls') or []:
+            if c.get('source') != 'live' or c['step'] in ALWAYS_CANNED:
+                continue
+            out.setdefault(r['id'], {}).setdefault(c['step'], []).append(
+                {'text': c.get('text') or '',
+                 'recorded_by': f"live run, model {c.get('model') or '?'}",
+                 'recorded_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')})
+    return {'about': 'Real replies from a live full-path run. Review each '
+                     'one before copying it into canned_replies.json.',
+            'cases': out}
+
+
+def _write_recorded_replies(results: List[dict]) -> int:
+    if not live_writer_enabled():
+        print('record needs LETTER_FACTS_LIVE_WRITER=1 and --full-path')
+        return 2
+    path = (os.environ.get('LETTER_FACTS_RECORD_PATH')
+            or os.path.join(FIXTURE_DIR, 'canned_replies.recorded.json'))
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump(recorded_replies(results), fh, indent=2)
+        fh.write('\n')
+    _print_results(results)
+    print(f'\nlive replies written to {path}')
+    return 0
+
+
 def main(argv: List[str]) -> int:
     allow_worse = '--allow-worse' in argv
-    argv = [a for a in argv if a != '--allow-worse']
+    mode = FULL_PATH if '--full-path' in argv else COMPONENT
+    argv = [a for a in argv if a not in ('--allow-worse', '--full-path')]
     # --reveal=CASE_ID:why this case fails now that the harness is honest
     reveals: Dict[str, str] = {}
     for a in list(argv):
@@ -825,32 +1640,55 @@ def main(argv: List[str]) -> int:
     cases = load_cases()
     if only:
         cases = [c for c in cases if c['id'] in only]
-    results = run_all(cases)
+    if cmd == 'import-flags':
+        by = ''
+        for a in list(argv):
+            if a.startswith('--by='):
+                by = a[len('--by='):].strip()
+        src = [a for a in argv[2:] if not a.startswith('--')]
+        if not src or not by:
+            print('usage: letter_facts_eval.py import-flags FLAGS.json --by="who, when"')
+            return 2
+        with open(src[0], encoding='utf-8') as fh:
+            payload = config_from_admin_flags(json.load(fh), by)
+        with open(RECORDED_CONFIG_PATH, 'w', encoding='utf-8') as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write('\n')
+        print(f"{len(payload['values'])} value(s) recorded, "
+              f"{len(payload['not_recordable'])} not recordable")
+        return 0
+    if cmd == 'seed-canned':
+        added = seed_canned(cases)
+        print(json.dumps(added, indent=2))
+        return 0
+    results = run_all(cases, mode=mode)
     if cmd == 'run':
         _print_results(results)
         return 0
+    if cmd == 'record':
+        return _write_recorded_replies(results)
     if cmd == 'baseline':
         if only:
             print('refusing to write a baseline from a subset of cases')
             return 2
         try:
             payload = write_baseline(results, allow_worse=allow_worse,
-                                     reveals=reveals)
+                                     reveals=reveals, mode=mode)
         except RuntimeError as exc:
             _print_results(results)
             print(f'\n{exc}')
             return 1
         _print_results(results)
-        print(f'\nbaseline written to {BASELINE_PATH}')
+        print(f'\nbaseline written to {baseline_path(mode)}')
         print(json.dumps(payload['types'], indent=2))
         return 0
     if cmd == 'diff':
         _print_results(results)
-        worse = compare_to_baseline(results, load_baseline())
-        on_main = baseline_on_main()
+        worse = compare_to_baseline(results, load_baseline(mode))
+        on_main = baseline_on_main(mode)
         if on_main:
             worse += [f'baseline file vs main: {w}'
-                      for w in baseline_regressions(load_baseline(), on_main)]
+                      for w in baseline_regressions(load_baseline(mode), on_main)]
         print()
         if errors(results) or live_run_gaps(results):
             return 1
