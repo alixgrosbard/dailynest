@@ -1509,10 +1509,12 @@ def test_memory_plan_wants_open_sources_failures_and_resolvers_newest_first():
         'sms-1': {'status': 'open', 'last_seen': '2026-10-22'},
     }
     plan = sl.memory_plan(ledger, {'open1'}, '2026-10-23')
-    assert plan == ['open2', 'res1', 'bad1']
+    # Open and failing sources first; then a source resolved in the last 21
+    # days AND its resolver, so the original is reread beside its receipt.
+    assert plan == ['open2', 'bad1', 'done1', 'res1']
     assert sl.memory_plan(ledger, set(), '2026-10-23', limit=2) == [
-        'open2', 'res1']
-    assert 'gone' not in plan and 'done1' not in plan
+        'open2', 'open1']
+    assert 'gone' not in plan and 'oldres' not in plan
 
 
 def test_a_run_saved_before_the_ledger_existed_still_has_memory():
@@ -1762,3 +1764,75 @@ def test_the_same_task_for_two_children_is_two_obligations():
     e = run2['source_ledger']['kids1']
     assert e['status'] == 'open'
     assert e['open_titles'] == ['jack|form museum permission return']
+
+
+
+# --- Astra's sixth review (Notion, Oct 24, 5:20pm ET) -----------------------
+
+def test_a_repeated_receipt_never_closes_what_it_left_open():
+    """Day 1 fee + form; day 2 the form receipt closes the form and leaves
+    the fee; day 3 the SAME receipt is read again (and linked again). The
+    fee stays owed and the original stays in the plan."""
+    both, fee, form = _fee_form_day1()
+    _p, _c, run1 = _day_run([fee, form], [both], lambda u, g: None, None,
+                            '2026-10-20')
+    got = _email('got1', 'Form received', 'We received your museum '
+                 'permission form for the trip on October 28.',
+                 sent='2026-10-21T15:00:00')
+    done = dict(form, email=2, status='done', resolves=[1],
+                status_quote='We received your museum permission form',
+                date_quote='the trip on October 28')
+    fetch = lambda u, g: dict(both) if g == 'both1' else None  # noqa: E731
+    _p, _c, run2 = _day_run([done], [got], fetch, run1, '2026-10-21')
+    assert run2['source_ledger']['both1']['open_titles'] == [
+        '|class fee pay']
+    # Day 3: the receipt again, in the window again, linked again. The
+    # model's receipt item uses other words, so it matches nothing.
+    again = dict(done, title='Museum form received')
+    _p, _c, run3 = _day_run([again], [got], fetch, run2, '2026-10-22')
+    e = run3['source_ledger']['both1']
+    assert e['status'] == 'open' and e['open_titles'] == ['|class fee pay']
+    assert 'both1' in sl.memory_plan(run3['source_ledger'], {'got1'},
+                                     '2026-10-23')
+
+
+def test_a_repeated_receipt_for_one_child_never_closes_the_other():
+    shared = _email('kids1', 'Forms', 'Please return the museum permission '
+                    'forms for Lucie and Jack by October 28.',
+                    sent='2026-10-20T15:00:00')
+    base = {'kind': 'todo', 'title': 'Return museum permission form',
+            'date': '2026-10-28', 'time': '', 'place': '', 'note': '',
+            'email': 1, 'date_quote': 'Lucie and Jack by October 28'}
+    lucie, jack = dict(base, kid='Lucie'), dict(base, kid='Jack')
+    _p, _c, run1 = _day_run([lucie, jack], [shared], lambda u, g: None,
+                            None, '2026-10-20')
+    got = _email('lucie1', 'Form received', "We received Lucie's museum "
+                 'permission form for October 28.',
+                 sent='2026-10-21T15:00:00')
+    done = dict(lucie, email=2, status='done', resolves=[1],
+                status_quote="We received Lucie's museum permission form",
+                date_quote='permission form for October 28')
+    fetch = lambda u, g: dict(shared) if g == 'kids1' else None  # noqa: E731
+    _p, _c, run2 = _day_run([done], [got], fetch, run1, '2026-10-21')
+    _p, _c, run3 = _day_run([dict(done, title='Form received')], [got],
+                            fetch, run2, '2026-10-22')
+    e = run3['source_ledger']['kids1']
+    assert e['status'] == 'open'
+    assert e['open_titles'] == ['jack|form museum permission return']
+
+
+def test_a_closed_source_is_reread_beside_its_receipt_for_21_days():
+    """A closure is not final at once: for 21 days the original is fetched
+    with its receipt, so the AI can reopen a wrong closure and the judge
+    still sees the evidence."""
+    ledger = {
+        'orig1': {'status': 'resolved', 'last_seen': '2026-10-20',
+                  'resolved_on': '2026-10-21', 'resolved_by': ['rcpt1']},
+        'rcpt1': {'status': 'resolved', 'last_seen': '2026-10-21',
+                  'resolved_by': ['rcpt1']},
+        'old1': {'status': 'resolved', 'last_seen': '2026-09-01',
+                 'resolved_on': '2026-09-02', 'resolved_by': ['oldr']},
+    }
+    plan = sl.memory_plan(ledger, set(), '2026-10-30')
+    assert 'orig1' in plan and 'rcpt1' in plan
+    assert 'old1' not in plan and 'oldr' not in plan

@@ -726,8 +726,8 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
       (`resolves_ids`), with the citing email recorded as the resolver, but
       only when that source carried at most one open obligation
       (`open_titles`): one receipt never retires an email that asked for
-      two things; a shared thread or a similar title never retires a
-      source;
+      two things, and a receipt read again on a later day closes nothing
+      more; a shared thread or a similar title never retires a source;
     * a remembered email that failed to fetch gains a failure; one that
       fetched clears them. An OPEN source is never dropped for failing (it
       is an unresolved obligation and stays in the plan); a resolved one is
@@ -800,12 +800,19 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
         still = (carried | open_now.get(gid, set())) - closed_now.get(
             gid, set())
         e['open_titles'] = sorted(still)
+        was = e.get('status')
         e['status'] = 'open' if (still or 'open' in v) else 'resolved'
+        if e['status'] == 'resolved' and was != 'resolved':
+            e['resolved_on'] = today_iso
     for other, by, ob in links:
         oe = ledger.get(other)
         if oe is None:
             continue
-        if by not in oe['resolved_by']:
+        # A resolver email closes at most one obligation in a source, once:
+        # reading the same receipt again tomorrow must not close the fee or
+        # the other child's form it left open the first time.
+        repeat = by in oe['resolved_by']
+        if not repeat:
             oe['resolved_by'].append(by)
         carried = oe.get('open_titles')
         if carried is None:
@@ -818,17 +825,19 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
             oe['open_titles'] = sorted(carried)
             if not carried and oe['status'] != 'open':
                 oe['status'] = 'resolved'
+                oe['resolved_on'] = today_iso
             continue
         # A link closes ONE obligation: its own (same kid, same task) when
         # the source recorded it, else the source's only one. A source that
         # still owes something else stays open.
         if ob in carried:
             carried.discard(ob)
-        elif len(carried) <= 1:
+        elif len(carried) <= 1 and not repeat:
             carried = set()
         oe['open_titles'] = sorted(carried)
-        if not carried:
+        if not carried and oe.get('status') != 'resolved':
             oe['status'] = 'resolved'
+            oe['resolved_on'] = today_iso
     keep = {}
     for gid, e in ledger.items():
         fails = int(e.get('fetch_failures') or 0)
@@ -852,29 +861,36 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
 
 
 def memory_plan(ledger, have_ids, today_iso, limit=None):
-    """The ids to fetch for memory, newest first: every open source, every
-    source whose last fetch failed (retried), and the emails that resolved
-    a source seen in the last 21 days. Ids today's window already holds
-    are left out, and so are texts, uploads and forwards."""
+    """The ids to fetch for memory: first every open source and every
+    source whose last fetch failed (retried), newest first; then, newest
+    first, every source resolved in the last 21 days together with the
+    emails that resolved it. A closure is not final for 21 days: the AI
+    rereads the original beside its receipt (and can reopen it), and the
+    judge still sees the evidence, so a wrong closure is detectable on
+    later days. Ids today's window already holds are left out, and so are
+    texts, uploads and forwards."""
     today = _day(today_iso) or _date.today()
-    wanted = {}
+    first, then = {}, {}
 
-    def add(gid, e):
+    def add(bucket, gid, e):
         if (not gid or gid in have_ids or gid.startswith(_NO_FETCH_PREFIXES)
-                or gid in wanted):
+                or gid in first or gid in then):
             return
-        wanted[gid] = e.get('last_seen') or ''
+        bucket[gid] = e.get('last_seen') or ''
     for gid, e in (ledger or {}).items():
         if e.get('status') == 'open' or int(e.get('fetch_failures') or 0):
-            add(gid, e)
+            add(first, gid, e)
     for gid, e in (ledger or {}).items():
-        seen = _day(e.get('last_seen')) or today
-        if (today - seen).days > LEDGER_RESOLVER_DAYS:
+        when = _day(e.get('resolved_on')) or _day(e.get('last_seen')) or today
+        if (today - when).days > LEDGER_RESOLVER_DAYS:
             continue
+        if e.get('status') == 'resolved' and e.get('resolved_by'):
+            add(then, gid, e)
         for r in e.get('resolved_by') or []:
-            add(r, (ledger or {}).get(r) or e)
-    # Newest first; equal days keep the ledger's own order.
-    order = sorted(wanted, key=lambda g: wanted[g], reverse=True)
+            add(then, r, (ledger or {}).get(r) or e)
+    # Newest first in each group; equal days keep the ledger's own order.
+    order = (sorted(first, key=lambda g: first[g], reverse=True)
+             + sorted(then, key=lambda g: then[g], reverse=True))
     return order[:limit] if limit else order
 
 
