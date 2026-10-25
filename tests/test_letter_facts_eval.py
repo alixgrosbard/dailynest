@@ -31,7 +31,11 @@ import letter_facts_eval as lfe
 
 @pytest.fixture(scope='module')
 def results():
-    return lfe.run_all()
+    # The default engine, whatever the shell has set.
+    from unittest.mock import patch
+    with patch.dict(os.environ):
+        os.environ.pop('LETTER_FACTS_ENGINE', None)
+        return lfe.run_all()
 
 
 def test_every_case_has_a_type_and_at_least_one_expectation():
@@ -245,3 +249,101 @@ def test_a_real_case_grades_the_rendered_row_and_the_stored_row_apart():
     rendered = next(r for r in built['rows'] if r['kind'] == 'event')
     assert rendered['time'] == '10:00 AM'
     assert rendered['draft_time'] == '10:00 AM'
+
+
+# --- the simple engine (LETTER_FACTS_ENGINE=simple) ------------------------
+
+def _case(case_id):
+    return next(c for c in lfe.load_cases() if c['id'] == case_id)
+
+
+SIMPLE_CASE = {
+    'id': 'simple_concert_day', 'type': 'wrong_date',
+    'letter_day': '2026-10-16',
+    'emails': [{'id': 'fest1', 'sent': 'Tue, 13 Oct 2026 15:02:00 -0400',
+                'sender': 'Hillcrest PTO <pto@hillcrest-elem.example>',
+                'subject': 'Fall Concert',
+                'body': 'The Fall Concert is Saturday, October 17 at '
+                        '11:00 a.m. on the back field.'}],
+    'expect': [{'label': 'the concert is Oct 17 at 11',
+                'find': {'kind': 'event', 'title_has': 'Fall Concert'},
+                'date': '2026-10-17', 'time_has': '11:00'}],
+    'expect_stored': [{'label': 'never graded for the simple engine',
+                       'find': {'title_has': 'nothing like this'}}],
+}
+
+
+def _fake_simple_build(date):
+    """A stand-in for the real-model build: one checked Fall Concert."""
+    def build(db, uid, email, emails, children, today_iso, **kw):
+        assert kw['previous_run'] == {'checked_items': []}
+        assert [e['gmail_id'] for e in emails] == ['fest1']
+        item = {'kind': 'event', 'title': 'Fall Concert', 'date': date,
+                'end_date': '', 'time': '11:00 AM', 'place': '',
+                'kid': 'Maya', 'note': '', 'gmail_id': 'fest1',
+                'source_subject': 'Fall Concert', 'source_quote': '',
+                'status': 'current', 'role': 'event_day',
+                'status_proven': False, 'printed': True, 'changes': []}
+        return {'summary': '', 'events': [], 'action_items': [],
+                '_email_count': len(emails), '_simple_letter': True,
+                '_simple_items': [item], '_simple_stats': {},
+                '_today': today_iso}
+    return build
+
+
+def test_the_default_engine_is_recorded_on_every_result(results):
+    assert {r['engine'] for r in results} == {'one_brain'}
+    assert lfe.engine() == 'one_brain'
+
+
+def test_simple_engine_without_a_model_skips_every_case_and_says_so(monkeypatch):
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.delenv('LETTER_FACTS_LIVE_WRITER', raising=False)
+    out = lfe.run_all()
+    assert {r['engine'] for r in out} == {'simple'}
+    assert {r['status'] for r in out} == {'skipped'}
+    assert all('real model' in r['failures'][0] or r.get('not_applicable')
+               for r in out)
+
+
+def test_simple_engine_grades_the_rendered_rows_of_the_real_build(monkeypatch):
+    import simple_letter
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    monkeypatch.setattr(simple_letter, 'build_simple_letter',
+                        _fake_simple_build('2026-10-17'))
+    good = lfe.run_case(SIMPLE_CASE)
+    assert good['status'] == 'pass', good['failures']
+    assert good['engine'] == 'simple' and good['rows']
+    assert 'expect_stored not graded' in good['note']
+    monkeypatch.setattr(simple_letter, 'build_simple_letter',
+                        _fake_simple_build('2026-10-18'))
+    bad = lfe.run_case(SIMPLE_CASE)
+    assert bad['status'] == 'fail' and bad['engine'] == 'simple'
+    assert any('date is 2026-10-18' in f for f in bad['failures'])
+
+
+def test_simple_engine_reports_a_failed_build_as_an_error(monkeypatch):
+    import simple_letter
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    monkeypatch.setattr(simple_letter, 'build_simple_letter',
+                        lambda *a, **k: {'error': 'provider down'})
+    out = lfe.run_case(SIMPLE_CASE)
+    assert out['status'] == 'error' and 'provider down' in out['failures'][0]
+
+
+def test_simple_engine_does_not_apply_to_the_cross_account_cases(monkeypatch):
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    out = lfe.run_case(_case('another_familys_calendar_never_prints'))
+    assert out['status'] == 'skipped' and out['not_applicable'] is True
+    # An inapplicable case is not a live-run gap.
+    assert lfe.live_run_gaps([out]) == ['no case ran against the real writer']
+
+
+def test_simple_engine_never_writes_or_compares_the_baseline(monkeypatch, capsys):
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    for cmd in ('baseline', 'diff'):
+        assert lfe.main(['letter_facts_eval.py', cmd]) == 2
+    assert 'refusing' in capsys.readouterr().out
