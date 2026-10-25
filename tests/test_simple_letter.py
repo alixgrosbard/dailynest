@@ -1481,17 +1481,48 @@ def test_a_failed_fetch_is_retried_then_cleared_or_dropped():
     assert run['source_ledger']['memA1111']['fetch_failures'] == 4
     assert 'memA1111' in sl.memory_plan(run['source_ledger'], set(),
                                         '2026-10-26')
-    # A RESOLVED source (a resolver kept for context) does drop after three
-    # failures or 21 days of failing.
+    # A RESOLVED source we cannot read is missing evidence too (Astra, Oct
+    # 24, 7:54pm ET): the candidate's closure never lets it drop, however
+    # many failures or days. Only a successful read clears the record.
     gone = {'memX': dict(saved['source_ledger']['memA1111'],
                          status='resolved', fetch_failures=3,
                          first_failure='2026-10-21')}
-    assert sl.update_ledger(gone, [], {}, '2026-10-23') == {}
+    assert 'memX' in sl.update_ledger(gone, [], {}, '2026-10-23')
     stale = {'memX': dict(saved['source_ledger']['memA1111'],
                           status='resolved', fetch_failures=1,
                           first_failure='2026-09-01',
-                          last_seen='2026-10-20')}
-    assert sl.update_ledger(stale, [], {}, '2026-10-23') == {}
+                          last_seen='2026-08-20')}
+    kept = sl.update_ledger(stale, [], {}, '2026-10-23')
+    assert 'memX' in sl.memory_plan(kept, set(), '2026-10-23')
+    # A source that fetched fine and nobody cites still ages out.
+    fine = {'memY': dict(saved['source_ledger']['memA1111'],
+                         status='resolved', fetch_failures=0,
+                         last_seen='2026-08-20')}
+    assert sl.update_ledger(fine, [], {}, '2026-10-23') == {}
+
+
+def test_a_wrongly_closed_source_that_goes_missing_keeps_blocking():
+    """Astra's sequence: the candidate wrongly closes a form, then the
+    original becomes unreadable. Every later day stays ineligible, also
+    after three failures, while another item is still printed."""
+    both, fee, form = _fee_form_day1()
+    _p, _c, run1 = _day_run([dict(form)], [both], lambda u, g: None, None,
+                            '2026-10-20')
+    got = _email('got1', 'Form received', 'We received your museum '
+                 'permission form for the trip on October 28.',
+                 sent='2026-10-21T15:00:00')
+    wrong = dict(form, email=2, status='done', resolves=[1],
+                 status_quote='We received your museum permission form',
+                 date_quote='the trip on October 28')
+    fetch = lambda u, g: dict(both) if g == 'both1' else None  # noqa: E731
+    _p, _c, run = _day_run([wrong], [got], fetch, run1, '2026-10-21')
+    assert run['source_ledger']['both1']['status'] == 'resolved'
+    for day in ('2026-10-22', '2026-10-23', '2026-10-24', '2026-10-25'):
+        p, _c, run = _day_run([_item()], [CONCERT, got],
+                              lambda u, g: None, run, day)
+        assert any(r.startswith('memory_unavailable') for r in
+                   p['_simple_eligibility']['reasons']), day
+    assert 'both1' in run['source_ledger']
 
 
 def test_memory_plan_wants_open_sources_failures_and_resolvers_newest_first():

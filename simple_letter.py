@@ -76,8 +76,6 @@ PARENT_ACTION_LINES = 60
 # resolved source's resolution email is still fetched.
 LEDGER_KEEP_DAYS = 45
 LEDGER_RESOLVER_DAYS = 21
-LEDGER_MAX_FETCH_FAILURES = 3
-LEDGER_FAILURE_DAYS = 21
 # Texts, uploads and forwards keep no readable Gmail original to fetch.
 _NO_FETCH_PREFIXES = ('sms-', 'upload-', 'fwd-')
 # What the AI says each item's date IS, and where the item stands.
@@ -729,9 +727,9 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
       two things, and a receipt read again on a later day closes nothing
       more; a shared thread or a similar title never retires a source;
     * a remembered email that failed to fetch gains a failure; one that
-      fetched clears them. An OPEN source is never dropped for failing (it
-      is an unresolved obligation and stays in the plan); a resolved one is
-      dropped after three failures or 21 days;
+      fetched clears them. A source whose last fetch failed is missing
+      evidence and is never dropped, open or closed: it stays in the plan
+      until a fetch succeeds;
     * old entries age out.
     Pure: returns a new dict."""
     today = _day(today_iso) or _date.today()
@@ -841,21 +839,16 @@ def update_ledger(prev, items, numbered, today_iso, fetch_ok=(),
             oe['resolved_on'] = today_iso
     keep = {}
     for gid, e in ledger.items():
-        fails = int(e.get('fetch_failures') or 0)
-        if e.get('status') == 'open' and fails:
-            # An open source we could not read is an unresolved obligation:
-            # it is never aged or failed out. It stays in the plan, and each
-            # run that cannot read it says so (`memory_unread`).
+        if int(e.get('fetch_failures') or 0):
+            # A source we could not read is MISSING EVIDENCE, whatever the
+            # candidate decided about it (open, or closed and due for a
+            # reread). The record is never aged or failed out: it stays in
+            # the plan until a fetch succeeds, and every run that cannot
+            # read it says so (`memory_unread`) and is not eligible.
             keep[gid] = e
             continue
         seen = _day(e.get('last_seen')) or today
         if (today - seen).days > LEDGER_KEEP_DAYS:
-            continue
-        if fails >= LEDGER_MAX_FETCH_FAILURES:
-            continue
-        first = _day(e.get('first_failure'))
-        if fails and first is not None and (today - first).days > (
-                LEDGER_FAILURE_DAYS):
             continue
         keep[gid] = e
     return keep
