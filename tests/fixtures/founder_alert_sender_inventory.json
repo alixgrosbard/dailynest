@@ -652,6 +652,14 @@
       "policy": "Founder notice that review timed out; must not imply human approval."
     },
     {
+      "module": "simple_letter_daily.py",
+      "qualname": "_send_to_founder",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives the labeled once-a-day simple test letter (or a one-line could-not-build note) for the founder's own account; never a customer delivery."
+    },
+    {
       "module": "sms_inbound.py",
       "qualname": "_alert_founder_frustration",
       "callee": "send_alert_email",
