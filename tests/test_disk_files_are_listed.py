@@ -129,6 +129,11 @@ ALLOWLIST = {
         'shadow copies: reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read; shadow_artifact_dir() also names the folder '
         'other modules read their old dot-files from once (inventory: '
         'Digest 2.0 shadow copies)',
+    'simple_letter.py':
+        'simple letter test runs: the run artifact (and its source ledger) '
+        'goes to R2 via report_store beside the shadow copies; this folder '
+        'is only the fallback when the R2 env vars are not set (inventory: '
+        'Digest 2.0 shadow copies)',
     'digest_policy_gate.py':
         'reports: reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read; nightly claims moved to app_state (old claim files '
         'read once) (inventory: four-policy nightly gate)',

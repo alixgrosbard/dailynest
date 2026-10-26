@@ -445,13 +445,21 @@ class TestReadUnitsOnThisRepo(unittest.TestCase):
     """Reads the real repository, so the git plumbing is exercised for
     real rather than only against a fixture."""
 
-    def test_units_are_fewer_than_raw_commits(self):
+    def test_units_cover_every_raw_commit(self):
+        """Every non-merge commit that landed in the window belongs to some
+        unit. (Not "fewer units than commits": a merge inside the window
+        whose member commits are older than the window is one unit with no
+        raw commit in it, which made the old count assertion fail for a
+        few minutes after each such merge's 4-day anniversary.)"""
         units, why = pla.read_units(4)
         if units is None:
             self.skipTest(f'no git history here: {why}')
         commits, _ = pla.read_git_log(4)
         self.assertTrue(units, 'expected some history')
-        self.assertLessEqual(len(units), len(commits or []))
+        covered = set().union(*(u['shas'] for u in units))
+        missing = [c['sha'] for c in commits or []
+                   if c['sha'].lower() not in covered]
+        self.assertEqual(missing, [])
 
     def test_every_unit_carries_itself_in_its_sha_set(self):
         units, why = pla.read_units(4)

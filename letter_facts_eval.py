@@ -63,6 +63,20 @@ not displayed facts, and are read from the stored record on both.
     python letter_facts_eval.py baseline   # save today's counts (reviewed change;
                                            # refuses to raise any type's count)
 
+Engines (Astra, PR 700): ``LETTER_FACTS_ENGINE=simple`` grades the SIMPLE
+letter (``simple_letter.py``) on the same fixed inputs, independently of the
+code that checks its dates. It only makes sense with a real model
+(``LETTER_FACTS_LIVE_WRITER=1``): each case's invented emails, family and
+letter day go to ``simple_letter.build_simple_letter`` (the case's canned
+writer rows are the one-brain pipeline's input and are not used), the letter
+is printed by the simple letter's own renderer, and ``check_expectations``
+grades the rows read back off the RENDERED HTML. Without a live model every
+case is reported as skipped. The simple engine keeps no store, so ``expect_stored``
+does not apply, and the cross-account cases are not applicable to it. Every
+result records its ``engine``. The default engine, the baseline and the
+build gate are unchanged, and ``diff`` / ``baseline`` refuse to run for the
+simple engine (the baseline describes the default one).
+
 Nothing here sends, reads a real inbox, or touches the production database:
 each case builds in its own temporary SQLite file.
 """
@@ -157,6 +171,13 @@ def load_baseline() -> dict:
 
 def live_writer_enabled() -> bool:
     return (os.environ.get('LETTER_FACTS_LIVE_WRITER') or '').strip() == '1'
+
+
+def engine() -> str:
+    """Which letter engine is graded: ``one_brain`` (default, the shipped
+    pipeline) or ``simple`` (``LETTER_FACTS_ENGINE=simple``)."""
+    value = (os.environ.get('LETTER_FACTS_ENGINE') or '').strip().lower()
+    return 'simple' if value == 'simple' else 'one_brain'
 
 
 # ----------------------------------------------------------------- build
@@ -327,6 +348,73 @@ def build_case(case: dict) -> dict:
                 'stored': stored, 'error': '',
                 'writer': writer_identity() if live else {'vendor': 'canned',
                                                           'model': ''}}
+
+
+def build_case_simple(case: dict) -> dict:
+    """The same invented family and mail, through the SIMPLE letter with a
+    real model: build, render, and read the rendered rows back."""
+    import oneshot_digest as od
+    import simple_letter
+    from database import Database
+
+    letter_day = case['letter_day']
+    emails = [_email_dict(i + 1, em) for i, em in enumerate(case.get('emails') or [])]
+    timezone = case.get('timezone') or 'America/New_York'
+    kids = case.get('kids') or [{'name': 'Maya', 'school': 'Hillcrest Elementary',
+                                'grade': 3}]
+    with ExitStack() as stack:
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='letter-facts-'))
+        _apply_env(stack, case, live=True)
+        stack.enter_context(patch.dict(os.environ, {
+            'DATABASE_PATH': os.path.join(tmp, 'facts.db')}))
+        db = Database(os.path.join(tmp, 'facts.db'))
+        uid = _make_family(db, FAMILY_EMAIL, 'Sam', kids, timezone)
+        children = [c for c in (db.get_user_children(uid) or []) if c.get('name')]
+        stack.enter_context(patch.object(od, '_log_oneshot_call',
+                                         lambda *a, **k: None))
+        parsed = simple_letter.build_simple_letter(
+            db, uid, FAMILY_EMAIL, emails, children, letter_day,
+            fetch_original=lambda _u, _g: None,
+            previous_run={'checked_items': []}, parent_actions_list=[])
+        if not isinstance(parsed, dict) or parsed.get('error'):
+            err = (parsed.get('error') if isinstance(parsed, dict)
+                   else 'build returned nothing') or 'build returned an error'
+            return {'error': err, 'error_code': '', 'parsed': parsed,
+                    'html': '', 'rows': [], 'hidden': []}
+        day = date.fromisoformat(letter_day)
+        now = datetime(day.year, day.month, day.day, 7, 0)
+        html, _text, _subject = simple_letter.render_simple_letter(
+            parsed, now=now)
+        # The simple letter prints its own markup: every fact a row shows
+        # is read back off the rendered HTML (`data-item` rows), exactly as
+        # a parent sees it.
+        rows = [_simple_row_view(r) for r in
+                simple_letter.parse_simple_rows(html)]
+        return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': [],
+                'stored': [], 'error': '', 'writer': writer_identity(),
+                'simple_stats': parsed.get('_simple_stats') or {}}
+
+
+def _simple_row_view(r: dict) -> dict:
+    """One printed row of the simple letter, in the shape the expectations
+    read. Date, clock, place and status come from the visible text and
+    attributes of the rendered row, nothing else."""
+    f = r.get('fields') or {}
+    a = r.get('attrs') or {}
+    kind = 'action' if a.get('data-kind') == 'todo' else 'event'
+    description = ' '.join(x for x in (f.get('status'), f.get('note')) if x)
+    view = {
+        'kind': kind, 'title': f.get('title') or '',
+        'date': a.get('data-date') or '', 'end_date': a.get('data-end') or '',
+        'time': f.get('time') or '',
+        'kids': [k for k in (f.get('kid') or '').split(',') if k],
+        'description': description, 'location': f.get('place') or '',
+        'section': r.get('section') or '', 'nested': False,
+        'source_mailbox': '', 'calendar': False,
+        'draft_location': '', 'draft_time': '', 'draft_end_date': '',
+    }
+    view['text'] = ' '.join([view['title'], description, view['time']])
+    return view
 
 
 def _norm(s) -> str:
@@ -577,6 +665,54 @@ def is_account_isolation_refusal(built: dict) -> bool:
 
 
 def run_case(case: dict) -> dict:
+    """One case through the selected engine; ``engine`` is recorded on the
+    result. See ``_run_case_one_brain`` for the statuses."""
+    eng = engine()
+    result = _run_case_simple(case) if eng == 'simple' else (
+        _run_case_one_brain(case))
+    result['engine'] = eng
+    return result
+
+
+def _run_case_simple(case: dict) -> dict:
+    """One case through the simple letter. Needs a real model; without one
+    (or for a case that is about another account's store, which the simple
+    engine does not have) the case is skipped, never passed."""
+    base = {'id': case['id'], 'type': case['type'], 'rows': [],
+            'writer': {'vendor': 'none', 'model': ''}}
+    if case['type'] == 'cross_account' or case.get('fail_closed_ok'):
+        return dict(base, status='skipped', not_applicable=True,
+                    failures=['not applicable: the simple engine keeps no '
+                              'store another account could reach'])
+    if not live_writer_enabled():
+        return dict(base, status='skipped',
+                    failures=['the simple engine needs a real model; set '
+                              'LETTER_FACTS_LIVE_WRITER=1'])
+    try:
+        built = build_case_simple(case)
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        return dict(base, status='error',
+                    failures=[f'crashed: {exc!r}', traceback.format_exc()[-800:]])
+    if built.get('error'):
+        return dict(base, status='error',
+                    failures=[f'build failed: {built["error"]}'])
+    try:
+        # The simple engine stores nothing: only the rendered rows are graded.
+        fails = check_expectations(dict(case, expect_stored=[]), built)
+    except Exception as exc:  # noqa: BLE001
+        return dict(base, status='error',
+                    failures=[f'grading crashed: {exc!r}'])
+    out = dict(base, status='pass' if not fails else 'fail', failures=fails,
+               rows=built.get('rows') or [], writer=built.get('writer') or {},
+               simple=built.get('simple_stats') or {})
+    if case.get('expect_stored'):
+        out['note'] = ('expect_stored not graded: the simple engine keeps '
+                       'no store')
+    return out
+
+
+def _run_case_one_brain(case: dict) -> dict:
     """One case. ``status`` is one of pass / fail / error / skipped.
 
     ``fail`` means the letter said something it must not, or left out
@@ -628,7 +764,7 @@ def live_run_gaps(results: List[dict]) -> List[str]:
         return []
     gaps = []
     for r in results:
-        if r['status'] == 'skipped':
+        if r['status'] == 'skipped' and not r.get('not_applicable'):
             gaps.append(f"{r['id']}: still skipped under LETTER_FACTS_LIVE_WRITER=1")
     live = [r for r in results if (r.get('writer') or {}).get('vendor')
             not in ('', 'canned', 'none', None)]
@@ -784,6 +920,7 @@ def write_baseline(results: List[dict], allow_worse: bool = False,
 
 
 def _print_results(results: List[dict]) -> None:
+    print(f'engine: {engine()}')
     for r in results:
         mark = {'pass': 'PASS', 'fail': 'FAIL', 'skipped': 'SKIP',
                 'error': 'ERROR'}[r['status']]
@@ -822,6 +959,10 @@ def main(argv: List[str]) -> int:
             argv.remove(a)
     cmd = argv[1] if len(argv) > 1 else 'run'
     only = argv[2:] if len(argv) > 2 else []
+    if engine() != 'one_brain' and cmd in ('baseline', 'diff'):
+        print(f'refusing to {cmd} for the {engine()} engine: the baseline '
+              'describes the default engine. Use `run`.')
+        return 2
     cases = load_cases()
     if only:
         cases = [c for c in cases if c['id'] in only]

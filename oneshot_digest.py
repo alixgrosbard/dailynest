@@ -631,7 +631,20 @@ ONESHOT_TRIAL_MODELS = frozenset({
     'grok-4.7',
     'gpt-5.6-sol',
     'gpt-6.1-sol',
+    # Founder 2026-10-23: "test opus 5.5 on DailyNest to see if it writes
+    # the digests better. Give it space to reason on its own." Shadows and
+    # the bake-off only; the live writer is unchanged.
+    'claude-opus-5-5',
 })
+
+# Trial writers sent straight to Anthropic with ANTHROPIC_API_KEY. The
+# Grok switch remaps every other claude-* name to Grok, so these skip that
+# remap; otherwise the "Opus" letter would quietly be written by Grok.
+DIRECT_CLAUDE_TRIAL_MODELS = frozenset({'claude-opus-5-5'})
+
+
+def is_direct_claude_trial(model):
+    return (model or '').strip().lower() in DIRECT_CLAUDE_TRIAL_MODELS
 
 # Writer bake-off thinking (founder 2026-10-02: "I want Sol and grok4.7 to
 # really use its reasoning to make the best possible digests"). These
@@ -646,6 +659,9 @@ WRITER_TRIAL_REASONING = {
     'grok-4.7': 'high',
     'gpt-6.1-sol': 'high',
     'gpt-5.6-sol': 'high',
+    # Opus 5.5 always thinks; effort sets how much. Its default is medium,
+    # so ask for high explicitly.
+    'claude-opus-5-5': 'high',
 }
 WRITER_TRIAL_MAX_TOKENS = 40000
 WRITER_TRIAL_TIMEOUT = 1200.0
@@ -679,6 +695,10 @@ _ONESHOT_MODEL_ALIASES = {
     'grok-latest': 'grok-4.7',
     'grok-4-6': 'grok-4.6',
     'grok-4-7': 'grok-4.7',
+    'opus': 'claude-opus-5-5',
+    'opus-5-5': 'claude-opus-5-5',
+    'opus-5.5': 'claude-opus-5-5',
+    'opus5.5': 'claude-opus-5-5',
 }
 
 
@@ -799,6 +819,8 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
             vendor = writer_vendor()
         except Exception:
             vendor = 'anthropic'
+        if is_direct_claude_trial(model):
+            vendor = 'anthropic'
         if vendor == 'xai':
             kw['system'] = stable
             kw['extra_headers'] = {'x-grok-conv-id': prompt_cache_key(stable)}
@@ -808,7 +830,12 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     effort = writer_trial_reasoning(model)
     if effort:
         from llm_client import is_openai_model
-        if is_openai_model(model):
+        if is_direct_claude_trial(model):
+            # Thinking is always on for Opus 5.5 (adaptive); effort is the
+            # only knob. No temperature: it 400s on this model. Sent in
+            # extra_body so an older SDK build still passes it through.
+            kw['extra_body'] = {'output_config': {'effort': effort}}
+        elif is_openai_model(model):
             kw['reasoning_effort'] = effort
         else:
             kw['extra_body'] = {'reasoning_effort': effort}
@@ -4373,7 +4400,7 @@ def _config_model():
 def _oneshot_model(model=None):
     """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
     from llm_client import is_openai_model, resolve_model
-    if model and is_openai_model(model):
+    if model and (is_openai_model(model) or is_direct_claude_trial(model)):
         # A bake-off trial id. resolve_model would remap it to Grok.
         return model
     return resolve_model(model or _config_model())
@@ -4395,6 +4422,13 @@ def _oneshot_client(model):
     letters that way this morning).
     """
     from llm_client import is_openai_model, make_client
+    if is_direct_claude_trial(model):
+        import anthropic
+        key = (os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+        if not key:
+            raise RuntimeError(f'{model} needs ANTHROPIC_API_KEY')
+        return anthropic.Anthropic(api_key=key, timeout=WRITER_TRIAL_TIMEOUT,
+                                   max_retries=0)
     if is_openai_model(model):
         from llm_client import make_openai_writer_client
         return make_openai_writer_client(
@@ -5162,6 +5196,15 @@ def _window_email_from_details(mid, details):
     for key in ('truncated', 'body_truncated'):
         if key in details:
             row[key] = bool(details.get(key))
+    # What Gmail could and could not read of the attachments, carried
+    # through unchanged so a reader (the simple letter's source bundle, the
+    # bake-off judge) can say whether the evidence is complete. Additive:
+    # nothing else reads these keys off a window email.
+    for key in ('pdf_extraction_failed', 'pdf_no_text',
+                'attachment_extraction_status', 'has_pdf', 'has_ics', 'has_docx',
+                'has_xlsx', 'has_image'):
+        if key in details:
+            row[key] = details[key]
     if 'ics_prose' in details or 'has_ics' in details:
         row['ics_prose'] = details.get('ics_prose') or ''
     if details.get('source_parts'):
@@ -16116,6 +16159,55 @@ def spawn_shadow(user_id, user_email, model=None):
     return t
 
 
+# The literal bake-off name for the simple letter (simple_letter.py).
+SIMPLE_LETTER_WRITER = 'simple'
+
+
+def _simple_letter_shadow(db, user_id, user_email, emails, children,
+                          today_iso):
+    """The simple letter for the bake-off: build, print it with the
+    letter's own renderer, audit what was printed against what was checked
+    (both ways), save the HTML under /admin/oneshot-shadows AND one JSON
+    artifact (`.simple.json`) holding every stage of the run. Nothing is
+    sent or stored for the family. Returns a parsed dict with
+    `_shadow_html`; for the judge `_simple_rows` (the printed rows straight
+    from the checked items), `_writer_draft` (the model's answer before any
+    check), `_simple_sources` (the remembered emails the model read) and
+    `_simple_eligibility`. Never raises."""
+    try:
+        import simple_letter
+        parsed = simple_letter.build_simple_letter(
+            db, user_id, user_email, list(emails or []), children, today_iso)
+        if parsed.get('error'):
+            simple_letter.save_run(
+                user_email, simple_letter.build_artifact(parsed))
+            return parsed
+        html, _text, subject = simple_letter.render_simple_letter(parsed)
+        subject = '[simple letter] ' + (subject or 'DailyNest')
+        try:
+            parsed['_shadow_path'] = save_shadow_artifact(
+                user_email, subject, html)
+        except Exception as e:
+            print(f'[simple-letter] disk save skipped: {e}')
+        simple_letter.save_run(
+            user_email, simple_letter.build_artifact(parsed, html, subject))
+        parsed['_shadow_html'] = html
+        parsed['_shadow_subject'] = subject
+        parsed['_simple_rows'] = simple_letter.simple_rows(
+            parsed.get('_simple_items') or [], today_iso)
+        draft = parsed.pop('_simple_draft', None)
+        if draft:
+            # The model's own answer, before the date check: the judge
+            # grades it beside the checked letter, so a check that blanks a
+            # fact the email states cannot pass as a clean letter.
+            parsed['_writer_draft'] = draft
+        return parsed
+    except Exception as e:
+        print(f'[simple-letter] bake-off failed for {user_email}: '
+              f'{type(e).__name__}: {e}')
+        return {'error': f'{type(e).__name__}: {e}'[:300]}
+
+
 def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
                        base_url='https://dailynest.io', emails=None,
                        judge='auto'):
@@ -16133,6 +16225,9 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
     Each writer gives the judge two letters, its draft and its final."""
     models = [m for m in (models or WRITER_BAKEOFF_MODELS) if m]
     judge = _norm_judge_vendor(judge)
+    if judge == 'auto' and any(is_direct_claude_trial(m) for m in models):
+        # Claude must not grade a Claude letter; ChatGPT judges this run.
+        judge = 'openai'
     results = []
     if emails is None:
         try:
@@ -16179,12 +16274,24 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
             user_email, 'delivered', delivered, [], children,
             show_titles=show_titles), separators=(',', ':')))
     letters = {}
+    extra_emails, eligibility = [], {}
     for model in models:
         started = time.time()
-        parsed = send_shadow_digest(
-            db, user_id, user_email, emails=list(emails or []), days=days,
-            base_url=base_url, model=model, send=False)
-        rows = bakeoff_rows(parsed.get('_shadow_html') or '')
+        if model == SIMPLE_LETTER_WRITER:
+            # Founder 2026-10-23: one model call reads the emails (and the
+            # emails behind yesterday's letter) and writes the whole
+            # letter; code only checks each date against a quote. Same
+            # emails, same judge. Its draft is the model's answer before
+            # that check, so the judge sees what the check changed.
+            parsed = _simple_letter_shadow(
+                db, user_id, user_email, emails, children, today_iso)
+        else:
+            parsed = send_shadow_digest(
+                db, user_id, user_email, emails=list(emails or []),
+                days=days, base_url=base_url, model=model, send=False)
+        simple = model == SIMPLE_LETTER_WRITER
+        rows = (list(parsed.get('_simple_rows') or []) if simple
+                else bakeoff_rows(parsed.get('_shadow_html') or ''))
         report = bakeoff_letter_report(
             user_email, model, rows, delivered, children,
             show_titles=show_titles)
@@ -16192,19 +16299,44 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
         report['error'] = (str(parsed.get('error'))[:300]
                            if parsed.get('error') else None)
         report['emails_read'] = parsed.get('_email_count')
+        if parsed.get('_simple_stats'):
+            report['simple'] = parsed['_simple_stats']
+        if simple:
+            elig = parsed.get('_simple_eligibility') or {
+                'eligible': False, 'reasons': ['eligibility_unknown']}
+            report['eligible'] = bool(elig.get('eligible'))
+            report['ineligible_reasons'] = list(elig.get('reasons') or [])
         print('[writer-bakeoff] ' + json.dumps(report, separators=(',', ':')))
         results.append(report)
         if rows and not report['error']:
-            letters[f'{model}:final'] = bakeoff_final_rows(
-                parsed.get('_shadow_html') or '', parsed, emails,
-                today_iso, rows=rows)
+            if simple:
+                # The printed rows come straight from the checked items,
+                # not parsed back out of HTML.
+                letters[f'{model}:final'] = rows
+                extra_emails += list(parsed.get('_simple_sources') or [])
+            else:
+                letters[f'{model}:final'] = bakeoff_final_rows(
+                    parsed.get('_shadow_html') or '', parsed, emails,
+                    today_iso, rows=rows)
             draft = bakeoff_draft_rows(parsed.get('_writer_draft'), emails)
             if draft:
                 letters[f'{model}:draft'] = draft
+            if simple:
+                # An ineligible writer is graded for the record and never
+                # passes: its draft and final carry the same eligibility.
+                for suffix in ('final', 'draft'):
+                    eligibility[f'{model}:{suffix}'] = {
+                        'eligible': bool(elig.get('eligible')),
+                        'reasons': list(elig.get('reasons') or [])}
     if judge != 'off' and len(letters) >= 2:
+        try:
+            family_tz = (db.get_user(user_id) or {}).get('timezone')
+        except Exception:
+            family_tz = None
         verdict = bakeoff_judge(
             user_email, emails, children, letters, today_iso=today_iso,
-            vendor=judge, user_id=user_id)
+            vendor=judge, user_id=user_id, extra_emails=extra_emails,
+            eligibility=eligibility, family_tz=family_tz)
         print('[writer-bakeoff-judge] ' + json.dumps(
             bakeoff_verdict_log(verdict), separators=(',', ':')))
         save_bakeoff_verdict(user_email, verdict)
@@ -16246,7 +16378,13 @@ _JUDGE_ROLES = ('event_day', 'deadline', 'booking_or_sent_day', 'changed_day')
 # Texts, uploads and forwards keep no readable Gmail original to fetch.
 _JUDGE_NO_FETCH_PREFIXES = ('sms-', 'upload-', 'fwd-')
 # The pass rule's order: each gate is compared to the baseline letter.
-JUDGE_GATES = ('wrong_date', 'wrong_kid', 'missing', 'repeats_junk')
+# wrong_time and missing_fact (Astra, PR 700): a letter that blanks every
+# date and time it is unsure of has no wrong date, so counting wrong dates
+# alone rewards losing facts. A fact the email states for a row that the row
+# does not show is a failure of its own, and it counts against the letter
+# in every gate and in the winner.
+JUDGE_GATES = ('wrong_date', 'wrong_time', 'missing_fact', 'wrong_kid',
+               'missing', 'repeats_junk')
 JUDGE_PASS_MIN_FAMILIES = 3
 JUDGE_PASS_MIN_NIGHTS = 3
 _JUDGE_VERDICT_MARK = '[writer-bakeoff verdict]'
@@ -16335,7 +16473,7 @@ def fit_judge_window(entries, children, cited_ids=(), budget=None):
         return _judge_window_total(alive.values())
 
     def protected(i):
-        return alive[i]['id'] in cited or alive[i]['em'].get('_carried')
+        return alive[i]['id'] in cited
 
     for i in reversed(best_first):
         if total() <= budget:
@@ -16360,15 +16498,18 @@ def fit_judge_window(entries, children, cited_ids=(), budget=None):
 
 
 def build_judge_window(emails, children, cited_ids=(), budget=None,
-                       carried_loader=None):
+                       carried_loader=None, extra_emails=()):
     """The writers' window for the judge, as numbered entries.
 
     Same planner the writers used, so each email carries the same caps.
+    `extra_emails` are emails a writer read that the window itself lacks
+    (the simple letter's remembered mail), added with the bodies that
+    writer read, so the judge grades against the same bundle.
     `carried_loader(missing_ids)` returns the original emails behind rows
-    carried from memory (ids a letter cites that the window lacks); those
-    count INSIDE the budget with the rest, so the whole judge window never
-    exceeds `_JUDGE_WINDOW_CHARS`. What was dropped or shortened is logged.
-    Returns (entries, dropped_subjects, info)."""
+    carried from memory (ids a letter cites that the window and the extras
+    lack); those count INSIDE the budget with the rest, so the whole judge
+    window never exceeds `_JUDGE_WINDOW_CHARS`. What was dropped or
+    shortened is logged. Returns (entries, dropped_subjects, info)."""
     emails = [em for em in (emails or []) if isinstance(em, dict)]
     try:
         planned, _bounds = plan_writer_chunks(
@@ -16379,6 +16520,10 @@ def build_judge_window(emails, children, cited_ids=(), budget=None,
         planned = emails
     entries = [_judge_entry(em) for em in planned if isinstance(em, dict)]
     have = {e['id'] for e in entries if e['id']}
+    for em in extra_emails or ():
+        if isinstance(em, dict) and _email_id(em) and _email_id(em) not in have:
+            have.add(_email_id(em))
+            entries.append(_judge_entry(dict(em, _carried=True, _extra=True)))
     want = []
     for c in cited_ids or ():
         if c and c not in have and c not in want:
@@ -16395,8 +16540,15 @@ def build_judge_window(emails, children, cited_ids=(), budget=None,
     dropped = fit['dropped'] + fit['cited_dropped']
     info = {'planned': len(planned), 'carried_wanted': len(want),
             'carried_fetched': sum(
-                1 for e in entries if e['em'].get('_carried')),
+                1 for e in entries
+                if e['em'].get('_carried') and not e['em'].get('_extra')),
+            'extra': len(list(extra_emails or ())),
             'dropped': len(dropped),
+            # Mail no row cited that was left out for room (recall is
+            # unmeasured), and mail a row cited that could not be kept.
+            'dropped_subjects': [str(x)[:60] for x in fit['dropped'][:60]],
+            'cited_dropped_subjects': [
+                str(x)[:60] for x in fit['cited_dropped'][:60]],
             'cited_dropped': len(fit['cited_dropped']),
             'trimmed_to': fit['trimmed_to'],
             'chars': _judge_window_total(entries)}
@@ -16468,6 +16620,10 @@ def _judge_row_line(n, r, numbers=None):
         bits.append('for ' + r['child'])
     if r.get('time'):
         bits.append(r['time'])
+    if r.get('place'):
+        bits.append('at ' + str(r['place'])[:80])
+    if r.get('status') in ('cancelled', 'moved'):
+        bits.append('status: ' + str(r['status']))
     if r.get('detail'):
         bits.append('detail: ' + str(r['detail'])[:300])
     num = (numbers or {}).get(r.get('source_id') or '')
@@ -16497,7 +16653,11 @@ def bakeoff_judge_prompt(entries, children, labeled, today_iso='',
         letters.append(f'LETTER {label}\n{body}')
     blank = ('{"letters": {"A": {"wrong_date": [{"row": 1, "email": 1, '
              '"quote": "", "letter_date": "YYYY-MM-DD", "email_date": '
-             '"YYYY-MM-DD", "role": "event_day"}], "missing": [{"email": '
+             '"YYYY-MM-DD", "role": "event_day"}], "wrong_time": [{"row": '
+             '1, "email": 1, "quote": "", "letter_time": "h:mm AM/PM", '
+             '"email_time": "h:mm AM/PM"}], "missing_fact": [{"row": 1, '
+             '"email": 1, "quote": "", "field": "date", "value": ""}], '
+             '"missing": [{"email": '
              '1, "quote": "", "what": ""}], "wrong_kid": [{"row": 1, '
              '"email": 1, "quote": "", "letter_kid": "", "right_kid": ""}],'
              ' "junk": [{"row": 1, "email": 1, "quote": "", "why": ""}], '
@@ -16532,6 +16692,20 @@ def bakeoff_judge_prompt(entries, children, labeled, today_iso='',
         "(the row shows the day something was booked, sent or announced "
         "instead of the day it happens), changed_day (the email moved it "
         "and the row shows the old day).\n"
+        "- wrong_time: a row whose clock time contradicts the email. Give "
+        "the row, the email number, a quote that states the right time and "
+        "does NOT also state the time the row shows, letter_time (the time "
+        "the row shows) and email_time (when the thing itself starts). A "
+        "time the email gives in another time zone, shown converted, is "
+        "correct.\n"
+        "- missing_fact: a row that is present but shows no date, time or "
+        "place that the email clearly states for it. Give the row, the "
+        "email number, a quote, field (date, time or place) and value "
+        "(YYYY-MM-DD, h:mm AM/PM, or the place as written). A row that "
+        "already shows the fact is not missing it.\n"
+        "A row's detail line is part of the row: if it states a day, time "
+        "or place the email contradicts, grade the row as wrong in that "
+        "category. A row marked cancelled or moved must match the email.\n"
         "- missing: an important upcoming kid item the email states that "
         "this letter leaves out (email number, quote, what).\n"
         "- wrong_kid: a row labelled for the wrong child (row, email, "
@@ -16914,6 +17088,165 @@ def _verify_wrong_date(f, rows, entries, today_iso, children=None):
             'role': role}
 
 
+def _converted_pairs(quote, row, entry, today_iso, written, tz):
+    """For a quote that names a time zone other than the family's: every
+    (YYYY-MM-DD, minutes) instant the quote can state, as it reads on the
+    FAMILY's clock, from the same helper the simple letter's writer check
+    uses (`simple_letter.candidate_instants`). The day is the quote's own,
+    or the row's when the quote states none. None when the instant cannot
+    be computed (no family zone, no day, no clock)."""
+    import simple_letter as sl
+    if tz is None or not written:
+        return None
+    days = sl.quote_dates(quote, _anchor_for(entry, today_iso))
+    if not days and _iso10(row.get('date')):
+        days = {_iso10(row.get('date'))}
+    if not days:
+        return None
+    return sl.candidate_instants(quote, days, written, tz) or None
+
+
+def _ungraded_time(ctx, n, why):
+    if ctx is not None:
+        ctx.setdefault('ungraded', []).append(
+            {'row': n, 'dimension': 'time', 'why': why})
+
+
+def _verify_wrong_time(f, rows, entries, today_iso, children=None,
+                       ctx=None):
+    """A displayed clock the email contradicts. Same quote discipline as
+    wrong_date: the quote is in the email, is about THIS row, states the
+    email's time, and does not also state the row's time (then the row may
+    be right). A quote that names another time zone states an INSTANT: it
+    is converted to the family's zone on the row's date (`ctx['tz']`), and
+    the row is wrong only if it differs from that converted clock. When the
+    instant cannot be computed the row's time is recorded as ungraded in
+    `ctx['ungraded']` and nothing is claimed either way."""
+    import simple_letter as sl
+    n = _int_in(f.get('row'), 1, len(rows))
+    e_no = _int_in(f.get('email'), 1, len(entries))
+    if n is None or e_no is None:
+        return None
+    letter = sl._clock_minutes(f.get('letter_time'))
+    email = sl._clock_minutes(f.get('email_time'))
+    if len(letter) != 1 or len(email) != 1:
+        return None
+    row = rows[n - 1]
+    row_clocks = sl._clock_minutes(row.get('time'))
+    if not (letter & row_clocks):
+        return None                       # the row must really show it
+    entry = entries[e_no - 1]
+    quote = str(f.get('quote') or '')
+    if not _quote_in_entry(quote, entry):
+        return None
+    if not _shares_a_word(quote, row.get('title') or '',
+                          row.get('detail') or '', children=children):
+        return None
+    written = sl._clock_minutes(quote)
+    if not (email & written):
+        return None
+    tz = (ctx or {}).get('tz')
+    foreign = [z for z in sl._zone_names(quote)
+               if tz is None or z != tz.key]
+    # Same-zone quote: raw clocks compare directly, so an equal clock or a
+    # quote that also states the row's clock is not a finding. A foreign
+    # zone quote is compared only AFTER conversion: the row copying the
+    # source clock unchanged ("7:00 PM Pacific" shown as 7:00 PM for an
+    # Eastern family) is exactly the mistake to catch.
+    if not foreign and (letter == email or (letter & written)):
+        return None
+    out = {'row': n, 'email': e_no, 'quote': quote[:200],
+           'letter_time': sl._format_minutes(min(letter)),
+           'email_time': sl._format_minutes(min(email))}
+    if foreign:
+        pairs = _converted_pairs(quote, row, entry, today_iso, written, tz)
+        if not pairs:
+            _ungraded_time(ctx, n, 'time zone instant not computable')
+            return None
+        row_date = _iso10(row.get('date'))
+        right = {m for d, m in pairs if not row_date or d == row_date}
+        if not right:
+            # The quote states an instant on another day than the row's:
+            # whether the row's time is right depends on a day it does not
+            # show, so nothing is claimed.
+            _ungraded_time(ctx, n, 'converted day differs from the row')
+            return None
+        if letter & right:
+            return None                   # the correct conversion
+        out['email_time'] = sl._format_minutes(min(right))
+        out['converted'] = True
+    return out
+
+
+def _verify_missing_fact(f, rows, entries, today_iso, children=None,
+                         ctx=None):
+    """A row is present but shows no date / time / place its source email
+    clearly states for it. The quote is in the email, is about THIS row and
+    contains the value; the row itself shows nothing for that field. A date
+    must not be a booking day or an old day in the quote, and must not
+    already be past. A time that the quote gives in another zone is
+    converted to the family's zone on the row's date and the converted
+    clock is the value; when it cannot be computed the row's time is
+    recorded as ungraded."""
+    import simple_letter as sl
+    n = _int_in(f.get('row'), 1, len(rows))
+    e_no = _int_in(f.get('email'), 1, len(entries))
+    field = str(f.get('field') or '').strip().lower()
+    value = str(f.get('value') or '').strip()
+    if n is None or e_no is None or field not in (
+            'date', 'time', 'place') or not value:
+        return None
+    row = rows[n - 1]
+    entry = entries[e_no - 1]
+    quote = str(f.get('quote') or '')
+    if not _quote_in_entry(quote, entry) or not _shares_a_word(
+            quote, row.get('title') or '', row.get('detail') or '',
+            children=children):
+        return None
+    shown = _norm_quote(f"{row.get('title') or ''} {row.get('detail') or ''}")
+    if field == 'date':
+        want = _iso10(value)
+        if not want or row.get('date') or (
+                today_iso and want < today_iso[:10]):
+            return None
+        anchor = _anchor_for(entry, today_iso)
+        seg = _date_segments(quote, anchor)
+        if not any(d == want for d, _b, _a in seg):
+            return None
+        if _date_means(seg, want, _BOOKING_CUE) or any(
+                _date_side(b) == 'old' for d, b, _a in seg if d == want):
+            return None
+        value = want
+    elif field == 'time':
+        wanted = sl._clock_minutes(value)
+        written = sl._clock_minutes(quote)
+        if (len(wanted) != 1 or sl._clock_minutes(row.get('time'))
+                or sl._clock_minutes(shown) or not (wanted & written)):
+            return None
+        tz = (ctx or {}).get('tz')
+        foreign = [z for z in sl._zone_names(quote)
+                   if tz is None or z != tz.key]
+        if foreign:
+            pairs = _converted_pairs(quote, row, entry, today_iso, written,
+                                     tz)
+            row_date = _iso10(row.get('date'))
+            right = {m for d, m in pairs or ()
+                     if not row_date or d == row_date}
+            if not right:
+                _ungraded_time(ctx, n, 'time zone instant not computable')
+                return None
+            value = sl._format_minutes(min(right))
+        else:
+            value = sl._format_minutes(min(wanted))
+    else:
+        place = _norm_quote(value)
+        if (not place or _norm_quote(row.get('place')) or place in shown
+                or place not in _norm_quote(quote)):
+            return None
+    return {'row': n, 'email': e_no, 'quote': quote[:200], 'field': field,
+            'value': value[:80]}
+
+
 def _quote_states(what, quote, children=None):
     """The quote is about the thing named: at least half of `what`'s own
     words (kid names, weekdays and the like aside), one at the least."""
@@ -17280,7 +17613,8 @@ def _same_missing(a, b):
     return _bakeoff_same(a['what'], b['what'])
 
 
-_JUDGE_FINDING_LISTS = ('wrong_date', 'missing', 'wrong_kid', 'junk')
+_JUDGE_FINDING_LISTS = ('wrong_date', 'wrong_time', 'missing_fact',
+                        'missing', 'wrong_kid', 'junk')
 
 
 def judge_reply_incomplete(raw_letters, labels):
@@ -17301,13 +17635,33 @@ def judge_reply_incomplete(raw_letters, labels):
     return ''
 
 
+def _family_zone(name):
+    """The family's zone as a ZoneInfo, or None when unknown or unreadable
+    (a zoned time is then reported as ungraded, never guessed)."""
+    if not name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(str(name))
+    except Exception:
+        return None
+
+
 def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
-                        children=None):
+                        children=None, tz=None):
     """One letter's grade from the judge's reply: only findings code could
-    prove survive; the rest are counted in `unverified`."""
+    prove survive; the rest are counted in `unverified`. `tz` is the
+    family's zone (name or ZoneInfo): a time the email gives in another
+    zone is converted to it before it is compared. What code could not
+    compute comes back in `ungraded` instead of passing silently."""
     raw = raw if isinstance(raw, dict) else {}
-    graded = {'unverified': {}, 'repeats': repeats}
+    if isinstance(tz, str):
+        tz = _family_zone(tz)
+    ctx = {'tz': tz, 'ungraded': []}
+    graded = {'unverified': {}, 'repeats': repeats, 'ungraded': []}
     verifiers = (('wrong_date', _verify_wrong_date),
+                 ('wrong_time', _verify_wrong_time),
+                 ('missing_fact', _verify_missing_fact),
                  ('missing', _verify_missing),
                  ('wrong_kid', _verify_wrong_kid),
                  ('junk', _verify_junk))
@@ -17316,8 +17670,10 @@ def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
         items = items if isinstance(items, list) else []
         kept, seen, bad = [], set(), 0
         for f in items[:_JUDGE_CATEGORY_MAX]:
+            extra = {'ctx': ctx} if cat in ('wrong_time',
+                                            'missing_fact') else {}
             v = verify(f, rows, entries, today_iso,
-                       children=children or []) if isinstance(
+                       children=children or [], **extra) if isinstance(
                 f, dict) else None
             if v is None:
                 bad += 1
@@ -17325,6 +17681,11 @@ def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
             if cat == 'missing':
                 if any(_same_missing(v, k) for k in kept):
                     continue
+            elif cat == 'missing_fact':
+                key = (v['row'], v['field'])
+                if key in seen:
+                    continue
+                seen.add(key)
             else:
                 if v['row'] in seen:
                     continue
@@ -17333,11 +17694,14 @@ def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
         graded[cat] = kept
         graded['unverified'][cat] = bad
     graded['writing'] = _int_in(raw.get('writing'), 1, 10)
+    graded['ungraded'] = ctx['ungraded']
     return graded
 
 
 def _gate_counts(g):
     return {'wrong_date': len(g.get('wrong_date') or []),
+            'wrong_time': len(g.get('wrong_time') or []),
+            'missing_fact': len(g.get('missing_fact') or []),
             'wrong_kid': len(g.get('wrong_kid') or []),
             'missing': len(g.get('missing') or []),
             'repeats_junk': int(g.get('repeats') or 0)
@@ -17346,15 +17710,20 @@ def _gate_counts(g):
 
 def _gate_rank_key(g):
     c = _gate_counts(g)
-    return (c['wrong_date'], c['wrong_kid'], c['missing'], c['repeats_junk'],
-            -(g.get('writing') or 0))
+    # Facts first: a wrong date, a wrong time and a fact left out all lose
+    # something the parent needed, so a letter that blanks what it is unsure
+    # of cannot win by having no wrong date.
+    facts = c['wrong_date'] + c['wrong_time'] + c['missing_fact']
+    return (facts, c['wrong_date'], c['wrong_time'], c['wrong_kid'],
+            c['missing'], c['repeats_junk'], -(g.get('writing') or 0))
 
 
 def bakeoff_gate_winner(grades, exclude=()):
-    """The letter that clears the gates best in one shuffle: fewest wrong
-    dates, then wrong kids, then missing items, then repeats + junk;
-    writing score only breaks a tie. Letters in `exclude` (the judge's own
-    company) cannot win."""
+    """The letter that clears the gates best in one shuffle: fewest lost
+    facts (wrong dates + wrong times + facts left off a row), then wrong
+    dates, wrong times, wrong kids, missing items, repeats + junk; writing
+    score only breaks a tie. Letters in `exclude` (the judge's own company)
+    cannot win."""
     names = sorted(n for n in (grades or {}) if n not in exclude)
     if not names:
         return None
@@ -17394,7 +17763,10 @@ def bakeoff_gate_compare(grades, baseline=WRITER_JUDGE_BASELINE):
 
 
 def bakeoff_pass_detail(family_verdicts):
-    """Does each writer pass overall, and why not? A family verdict is
+    """Does each writer pass overall, and why not? A verdict marked
+    `incomplete` (judge error, unreadable or partial answer) or `partial`
+    (some row's evidence missing or cut, mail dropped for room) is ignored
+    here and can never count as a pass. A family verdict is
     {'family', 'night' (ISO), 'passes': {letter: bool}, 'excluded':
     {letter: 'judge_same_company'}}. A letter passes only with at least
     JUDGE_PASS_MIN_FAMILIES distinct families AND JUDGE_PASS_MIN_NIGHTS
@@ -17406,9 +17778,20 @@ def bakeoff_pass_detail(family_verdicts):
     baseline letter, or the letter was not in the run): it is neither a
     pass nor a fail and adds no family or night.
     Returns {letter: {passes, excluded, families, nights, reason}}."""
-    merged, excluded_in = {}, {}
+    merged, excluded_in, skipped = {}, {}, {}
     for v in family_verdicts or []:
         v = v or {}
+        if v.get('verdict') in ('incomplete', 'partial'):
+            for name in (set(v.get('gates') or {})
+                         | set(v.get('passes_if_complete') or {})):
+                counts = skipped.setdefault(
+                    name, {'partial': 0, 'incomplete': 0})
+                counts[v['verdict']] += 1
+            # The judge failed or its answer was unreadable (incomplete),
+            # or it could not fully check every row (partial): this night
+            # is kept for diagnosis and can never be a pass, per night or
+            # in the aggregate.
+            continue
         passes = v.get('passes')
         if not isinstance(passes, dict) or not passes:
             continue
@@ -17446,10 +17829,13 @@ def bakeoff_pass_detail(family_verdicts):
                            f'has {len(nights)}')
         if thin:
             reasons.append('seen on only 1 night: ' + ', '.join(thin))
+        nc = skipped.get(name) or {'partial': 0, 'incomplete': 0}
         out[name] = {
             'passes': bool(counted) and not reasons,
             'excluded': 'judge_same_company' if name in excluded_in else None,
             'families': len(families), 'nights': len(nights),
+            'partial_nights': nc['partial'],
+            'incomplete_nights': nc['incomplete'],
             'reason': '; '.join(reasons)}
     return out
 
@@ -17490,23 +17876,125 @@ def _shuffle_orders(names, seeds):
     return out
 
 
+def _entry_evidence(entry):
+    """(complete, why) for one judge-window entry: the email as the judge
+    read it. Complete only when the metadata positively shows nothing
+    failed or was cut (`simple_letter.evidence_state`); a body shortened to
+    fit the window counts as cut."""
+    import simple_letter as sl
+    _att, failures, truncated, complete = sl.evidence_state(
+        entry['em'], entry['text'])
+    if complete is True:
+        return True, ''
+    if failures:
+        return False, 'attachment: ' + ', '.join(failures)
+    if truncated:
+        return False, 'text truncated'
+    return False, 'extraction status unknown'
+
+
+def judge_coverage(letters, entries):
+    """What the judge could and could not check, from the rows and the
+    window alone. A row that cites an email the window lacks, or one whose
+    evidence is not complete, is `ungraded`: no finding about it can be
+    trusted to be absent. A row that names no email at all is
+    `unsourced` and never counts as graded. Returns
+    {'graded_rows', 'ungraded_rows' (a list), 'unsourced_rows' (a list),
+    'emails_complete', 'emails_incomplete' (a list)}."""
+    by_id = {e['id']: e for e in entries if e['id']}
+    state = {gid: _entry_evidence(e) for gid, e in by_id.items()}
+    ungraded = []
+    unsourced = []
+    total = 0
+    for name, rows in sorted(letters.items()):
+        for i, r in enumerate(rows, 1):
+            total += 1
+            sid = r.get('source_id')
+            if not sid:
+                # A row that names no email is never "graded against its
+                # source": it is counted apart, and a letter held to the
+                # source contract (`eligibility`) is not eligible with one.
+                unsourced.append({'letter': name, 'row': i,
+                                  'title': str(r.get('title') or '')[:80]})
+                continue
+            if sid not in by_id:
+                ungraded.append({'letter': name, 'row': i,
+                                 'title': str(r.get('title') or '')[:80],
+                                 'source_id': sid,
+                                 'why': 'cited email not in the judge window'})
+                continue
+            ok, why = state[sid]
+            if not ok:
+                ungraded.append({'letter': name, 'row': i,
+                                 'title': str(r.get('title') or '')[:80],
+                                 'source_id': sid,
+                                 'why': 'cited email evidence incomplete: '
+                                 + why})
+    return {'graded_rows': total - len(ungraded) - len(unsourced),
+            'ungraded_rows': ungraded, 'unsourced_rows': unsourced,
+            'emails_complete': sum(1 for ok, _w in state.values() if ok),
+            'emails_incomplete': [
+                {'id': gid, 'subject': str(by_id[gid]['em'].get(
+                    'subject') or '')[:60], 'why': why}
+                for gid, (ok, why) in sorted(state.items()) if not ok]}
+
+
 def bakeoff_judge(user_email, emails, children, letters, today_iso='',
                   vendor=None, client_for=None, fetch_original=None,
-                  user_id=None, seeds=None):
+                  user_id=None, seeds=None, extra_emails=(),
+                  eligibility=None, family_tz=None):
     """Blind, verified grade of every letter against the writers' emails.
 
     `letters` is {name: rows} (a writer's `<model>:draft` and
     `<model>:final`; never the delivered letter). The judge reads the
-    letters twice, shuffled two different ways. Never raises."""
+    letters twice, shuffled two different ways. Never raises.
+
+    `extra_emails` are emails a writer read that the window lacks (the
+    simple letter's remembered mail), graded with the bodies it read.
+    `eligibility` is {letter: {'eligible': bool, 'reasons': [...]}}: a
+    letter that is not eligible is graded for the record and can never
+    pass or win. `family_tz` is the family's zone, used to convert a time
+    the email gives in another zone.
+
+    The verdict says how much it could check. `verdict` is one of:
+      complete   every row graded against complete evidence, nothing
+                 dropped, both shuffles read; the only kind that counts;
+      partial    graded, but some row's evidence was missing or cut, an
+                 uncited email was dropped for room (recall unmeasured) or
+                 a time could not be computed: kept for diagnosis,
+                 `passes` is empty (`passes_if_complete` has the
+                 would-be), never counted;
+      incomplete the judge failed or its answer was unreadable or partial.
+    `graded` / `ungraded` count rows and emails on every verdict."""
     import random
     local = (user_email or '').split('@')[0]
     vendor = _norm_judge_vendor(vendor)
     out = {'user': local, 'family': local, 'night': today_iso,
            'judge_vendor': None, 'judge_model': None,
-           'judge_is_contestant': None}
+           'judge_is_contestant': None, 'verdict': 'complete',
+           'incomplete_reason': '', 'partial_reason': '', 'passes': {},
+           'graded': {'rows': 0, 'emails': 0},
+           'ungraded': {'rows': 0, 'row_list': [], 'emails': 0,
+                        'email_list': [], 'time_dimensions': 0,
+                        'uncited_dropped': 0, 'dropped_subjects': []}}
+    ineligible = {n: list((v or {}).get('reasons') or ['not_eligible'])
+                  for n, v in (eligibility or {}).items()
+                  if not (v or {}).get('eligible')}
+    if ineligible:
+        out['ineligible'] = ineligible
+
+    def _incomplete(reason):
+        # An incomplete verdict is explicit, carries no passes, and is
+        # never counted by the pass rule.
+        out['verdict'] = 'incomplete'
+        out['incomplete_reason'] = str(reason)[:300]
+        out['passes'] = {}
+        out['countable'] = False
+        return out
+
     if vendor == 'off':
         out['error'] = 'judge is off'
-        return out
+        return _incomplete('judge is off')
     try:
         names = list(letters)
         cited = []
@@ -17518,17 +18006,42 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
         entries, dropped, window = build_judge_window(
             emails, children, cited,
             carried_loader=lambda ids: fetch_carried_emails(
-                user_id, ids, fetch_original))
+                user_id, ids, fetch_original),
+            extra_emails=extra_emails)
         numbers = {e['id']: n for n, e in enumerate(entries, 1) if e['id']}
         repeats = {n: bakeoff_repeat_count(letters[n], children)
                    for n in names}
         out['window'] = window
+        coverage = judge_coverage(letters, entries)
         seeds = list(seeds or [random.SystemRandom().randrange(1 << 30)
                                for _ in range(JUDGE_SHUFFLES)])
         order = _judge_vendor_order(vendor)
     except Exception as e:
         out['error'] = f'{type(e).__name__}: {e}'[:300]
-        return out
+        return _incomplete(out['error'])
+    out['graded'] = {'rows': coverage['graded_rows'],
+                     'emails': coverage['emails_complete']}
+    # A letter held to the source contract (it has an `eligibility` entry)
+    # may not carry a row that names no email: that row is unsupported.
+    for u in coverage['unsourced_rows']:
+        name = u['letter']
+        if name in (eligibility or {}):
+            why = ineligible.setdefault(name, [])
+            tag = 'unsourced_row'
+            if tag not in why:
+                why.append(tag)
+    if ineligible:
+        out['ineligible'] = ineligible
+    out['ungraded']['unsourced_rows'] = len(coverage['unsourced_rows'])
+    out['ungraded'].update(
+        rows=len(coverage['ungraded_rows']),
+        row_list=coverage['ungraded_rows'][:50],
+        emails=len(coverage['emails_incomplete']),
+        email_list=coverage['emails_incomplete'][:50],
+        uncited_dropped=max(0, int(window.get('dropped') or 0)
+                            - int(window.get('cited_dropped') or 0)),
+        dropped_subjects=list(window.get('dropped_subjects') or []))
+    tz = _family_zone(family_tz)
     labels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
     shuffles = []
     for seed, shuffled in _shuffle_orders(names, seeds):
@@ -17545,7 +18058,7 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
             msg = f'{type(e).__name__}: {e}'[:300]
             if not shuffles:
                 out['error'] = msg
-                return out
+                return _incomplete(msg)
             out.setdefault('shuffle_errors', []).append(msg)
             break
         order = [used]
@@ -17557,12 +18070,12 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
             msg = f'incomplete grade: {missing}'
             if not shuffles:
                 out['error'] = msg
-                return out
+                return _incomplete(msg)
             out.setdefault('shuffle_errors', []).append(msg)
             break
         grades = {n: grade_judged_letter(
             raw_letters.get(label), letters[n], entries, today_iso,
-            repeats[n], children) for label, n in key.items()}
+            repeats[n], children, tz=tz) for label, n in key.items()}
         shuffles.append({'seed': seed, 'key': key, 'grades': grades})
     out['judge_is_contestant'] = _judge_is_contestant(
         out['judge_vendor'], names)
@@ -17570,8 +18083,10 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
     # for the record but never win, and never count as passing.
     excluded = {n: 'judge_same_company' for n in names
                 if _judge_same_company(out['judge_vendor'], n)}
+    # An ineligible letter is graded for the record and can never win.
     for s in shuffles:
-        s['winner'] = bakeoff_gate_winner(s['grades'], exclude=excluded)
+        s['winner'] = bakeoff_gate_winner(
+            s['grades'], exclude=set(excluded) | set(ineligible))
     out['shuffles'] = shuffles
     out['excluded'] = excluded
     out['gates'] = bakeoff_gate_compare([s['grades'] for s in shuffles])
@@ -17579,15 +18094,76 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
         out['gates'][n] = {'passes_vs_baseline': None,
                            'first_failed_gate': None,
                            'excluded': 'judge_same_company'}
+    for n, why in ineligible.items():
+        if (n in out['gates'] and n not in excluded
+                and out['gates'][n].get('passes_vs_baseline') is not None):
+            out['gates'][n] = dict(
+                out['gates'][n], passes_vs_baseline=False,
+                first_failed_gate='ineligible', ineligible_reasons=why)
     # A pass counts only when every shuffle was graded: one read alone is
     # not the blind double check, so the night is kept for the record and
     # never counts toward the pass rule.
     out['countable'] = len(shuffles) == JUDGE_SHUFFLES
-    out['passes'] = ({n: g['passes_vs_baseline']
-                      for n, g in out['gates'].items()
-                      if n not in excluded
-                      and g['passes_vs_baseline'] is not None}
-                     if out['countable'] else {})
+    passes = ({n: g['passes_vs_baseline']
+               for n, g in out['gates'].items()
+               if n not in excluded
+               and g['passes_vs_baseline'] is not None}
+              if out['countable'] else {})
+    out['passes'] = passes
+    # The judge must have seen what the writers saw. Not countable: the
+    # judge read only one shuffle (incomplete). Partial: a row's evidence
+    # was missing or cut, mail no row cites was dropped for room (recall
+    # is unmeasured), or a zoned time could not be computed. Either way
+    # the grade is kept for diagnosis and `passes` is emptied: a partially
+    # observed comparison is never a fully checked win.
+    time_dims = [u for s in shuffles for g in s['grades'].values()
+                 for u in g.get('ungraded') or []]
+    out['ungraded']['time_dimensions'] = len(time_dims)
+    if time_dims:
+        out['ungraded']['time_list'] = time_dims[:20]
+    partial = []
+    if coverage['ungraded_rows']:
+        partial.append('%d row(s) cite mail the judge could not fully read'
+                       % len(coverage['ungraded_rows']))
+    # Completeness comes from the source manifest, not from the rows: an
+    # email in the window the judge could not fully read (a failed
+    # attachment, cut text) can hide an obligation no letter mentions, and
+    # so can carried or remembered mail that could not be fetched.
+    if coverage['emails_incomplete']:
+        partial.append('%d email(s) in the window not fully readable'
+                       % len(coverage['emails_incomplete']))
+    carried_missing = max(0, int(window.get('carried_wanted') or 0)
+                          - int(window.get('carried_fetched') or 0))
+    if carried_missing:
+        partial.append('%d cited email(s) could not be fetched'
+                       % carried_missing)
+    for n, v in (eligibility or {}).items():
+        unread = [r for r in (v or {}).get('reasons') or []
+                  if str(r).startswith(('memory_unavailable',
+                                        'source_evidence_incomplete'))]
+        if unread:
+            partial.append(f'{n}: ' + '; '.join(unread)[:120])
+    if out['ungraded']['uncited_dropped']:
+        partial.append('%d uncited email(s) dropped for room'
+                       % out['ungraded']['uncited_dropped'])
+    if window.get('trimmed_to'):
+        partial.append('bodies shortened to %s' % (window['trimmed_to'],))
+    if time_dims:
+        partial.append('%d time(s) not computable' % len(time_dims))
+    if not out['countable']:
+        _incomplete('only %d of %d shuffles graded'
+                    % (len(shuffles), JUDGE_SHUFFLES))
+    elif partial:
+        out['verdict'] = 'partial'
+        out['partial_reason'] = '; '.join(partial)[:300]
+        out['passes_if_complete'] = passes
+        out['passes'] = {}
+        out['countable'] = False
+    out['coverage'] = {
+        'uncited_dropped': out['ungraded']['uncited_dropped'],
+        'carried_missing': max(0, int(window.get('carried_wanted') or 0)
+                               - int(window.get('carried_fetched') or 0)),
+    }
     out['shuffle_agree'] = (
         len({s['winner'] for s in shuffles}) == 1
         if len(shuffles) == JUDGE_SHUFFLES else None)
@@ -17601,19 +18177,26 @@ def bakeoff_verdict_log(verdict):
     v = verdict or {}
     line = {k: v.get(k) for k in (
         'user', 'night', 'judge_vendor', 'judge_model', 'judge_is_contestant',
-        'shuffle_agree', 'excluded', 'window', 'error',
+        'shuffle_agree', 'excluded', 'window', 'coverage', 'error', 'verdict',
+        'incomplete_reason', 'partial_reason', 'graded', 'ineligible',
         'shuffle_errors') if k in v}
+    if isinstance(v.get('ungraded'), dict):
+        line['ungraded'] = {k: val for k, val in v['ungraded'].items()
+                            if not isinstance(val, list)}
     letters, findings = {}, []
     for s in (v.get('shuffles') or [])[:1]:
         for name, g in sorted((s.get('grades') or {}).items()):
             letters[name] = {
                 'wd': len(g.get('wrong_date') or []),
+                'wt': len(g.get('wrong_time') or []),
+                'mf': len(g.get('missing_fact') or []),
                 'kid': len(g.get('wrong_kid') or []),
                 'miss': len(g.get('missing') or []),
                 'junk': len(g.get('junk') or []),
                 'rep': g.get('repeats'), 'unv': g.get('unverified'),
                 'writing': g.get('writing')}
-            for cat in ('wrong_date', 'missing', 'wrong_kid'):
+            for cat in ('wrong_date', 'wrong_time', 'missing_fact',
+                        'missing', 'wrong_kid'):
                 for f in (g.get(cat) or [])[:2]:
                     findings.append(dict(
                         f, letter=name, cat=cat,
@@ -17702,6 +18285,12 @@ def _build_bakeoff_report():
             'rule': {'families': JUDGE_PASS_MIN_FAMILIES,
                      'nights': JUDGE_PASS_MIN_NIGHTS,
                      'nights_per_family': 2},
+            'incomplete_verdicts': sum(
+                1 for v in verdicts
+                if (v or {}).get('verdict') == 'incomplete'),
+            'partial_verdicts': sum(
+                1 for v in verdicts
+                if (v or {}).get('verdict') == 'partial'),
             'writers': bakeoff_pass_detail(verdicts)}
         with _bakeoff_report_lock:
             _bakeoff_report_state.update(
@@ -17818,6 +18407,7 @@ def _writer_row_fields(p, key):
                     or p.get('new_date') or '')
     return {'title': title, 'child': str(p.get('child') or '').strip(),
             'time': str(p.get('time') or '').strip(),
+            'place': str(p.get('location') or p.get('place') or '').strip(),
             'kind': 'action' if todo else 'event',
             'role': 'todo' if todo else 'event',
             'date': date, 'dated': bool(date), 'day': date,
@@ -17911,7 +18501,8 @@ def bakeoff_final_rows(html, parsed, emails=None, today_iso='', rows=None):
         if best is not None:
             used.add(best)
             c = cands[best]
-            row.update(detail=c['detail'], source_id=c['source_id'])
+            row.update(detail=c['detail'], source_id=c['source_id'],
+                       place=c.get('place') or '')
         out.append(row)
     return out
 
