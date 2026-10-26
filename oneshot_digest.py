@@ -16164,7 +16164,7 @@ SIMPLE_LETTER_WRITER = 'simple'
 
 
 def _simple_letter_shadow(db, user_id, user_email, emails, children,
-                          today_iso):
+                          today_iso, model=None):
     """The simple letter for the bake-off: build, print it with the
     letter's own renderer, audit what was printed against what was checked
     (both ways), save the HTML under /admin/oneshot-shadows AND one JSON
@@ -16177,7 +16177,8 @@ def _simple_letter_shadow(db, user_id, user_email, emails, children,
     try:
         import simple_letter
         parsed = simple_letter.build_simple_letter(
-            db, user_id, user_email, list(emails or []), children, today_iso)
+            db, user_id, user_email, list(emails or []), children, today_iso,
+            model=model)
         if parsed.get('error'):
             simple_letter.save_run(
                 user_email, simple_letter.build_artifact(parsed))
@@ -16189,8 +16190,11 @@ def _simple_letter_shadow(db, user_id, user_email, emails, children,
                 user_email, subject, html)
         except Exception as e:
             print(f'[simple-letter] disk save skipped: {e}')
-        simple_letter.save_run(
+        saved = simple_letter.save_run(
             user_email, simple_letter.build_artifact(parsed, html, subject))
+        # Tomorrow's memory is this run file. A caller that mails the
+        # letter (simple_letter_daily) checks it and retries.
+        parsed['_run_saved'] = bool(saved)
         parsed['_shadow_html'] = html
         parsed['_shadow_subject'] = subject
         parsed['_simple_rows'] = simple_letter.simple_rows(

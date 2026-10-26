@@ -1782,6 +1782,32 @@ def _start_scheduler():
         print("[Scheduler] board sweep started (every 20 min; "
               "acts only when the deployed commit changes)")
 
+        # SIMPLE LETTER DAILY (2026-10-26): founder, "Let's run it for me
+        # for a couple days, then i'll ask 3 volunteers." Once a day, in
+        # the quiet hours before her morning letter, build the simple
+        # letter (simple_letter.py) from her inbox and EMAIL it to her
+        # alone, labelled as a test. Her real letter is untouched and
+        # nothing is saved to her account. The tick is cheap: it does
+        # nothing outside 04:00-05:59 on her own clock, and a day claim in
+        # app_state keeps it to one run a day. Kill switch
+        # SIMPLE_LETTER_DAILY (unset = ON).
+        def _simple_letter_daily_tick():
+            try:
+                import simple_letter_daily as _sld
+                _sld.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] simple letter daily failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_simple_letter_daily_tick, 'simple_letter_daily'),
+            trigger=IntervalTrigger(minutes=15),
+            id='simple_letter_daily',
+            name='Email the founder the simple test letter each morning',
+            replace_existing=True,
+        )
+        print("[Scheduler] simple letter daily started (every 15 min; "
+              "acts only 04:00-05:59 on the founder's clock)")
+
         # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
         # card against GitHub and how long since anyone touched it, and
         # every Roadmap row against its own status (board_tidy.py). Fixes
@@ -46798,6 +46824,15 @@ _KNOWN_FLAGS = (
     #   SUNSET: delete the switch after two clean fleet weeks graded off
     #   delivered Resend HTML, or delete the judge if the fleet says no.
     ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
+    #   SIMPLE_LETTER_DAILY -- kill switch, unset = ON (2026-10-26). Once
+    #   a day, 04:00-05:59 on the founder's own clock and only in the bake-off
+    #   quiet hours, the simple letter (simple_letter.py) is built from her
+    #   inbox and emailed to her alone, labelled as a test. Never beside a
+    #   real letter or a bake-off; nothing is saved to her account.
+    #   SIMPLE_LETTER_DAILY_ACCOUNTS may only narrow the founder-only list.
+    #   Set 0 to stop. SUNSET: delete after the founder picks a winner
+    #   between the simple letter and today's letter.
+    ('SIMPLE_LETTER_DAILY', 'killsw', None),
     #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
     #   pilot accounts only (founder first). 1 = every family. 0 = nobody.
     #   When a letter PROVES two stored rows are one item (exact twin, one
