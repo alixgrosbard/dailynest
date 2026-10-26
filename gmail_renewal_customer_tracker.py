@@ -43,6 +43,45 @@ def _read(conn, sql):
     return [dict(zip(names, row)) for row in cursor.fetchall()]
 
 
+def _begin_consistent_read(conn, dialect):
+    """Pin all source SELECTs to one snapshot without owning caller commits.
+
+    SQLite needs explicit BEGIN because SELECT alone does not open a lasting
+    transaction. PostgreSQL must use repeatable read or stronger isolation.
+    An existing weaker PostgreSQL transaction cannot safely be upgraded after
+    a caller's earlier queries, so it fails closed instead of mixing snapshots.
+    """
+    if dialect == 'sqlite':
+        if not conn.in_transaction:
+            conn.execute('BEGIN')
+        return
+    from psycopg2.extensions import TRANSACTION_STATUS_IDLE, TRANSACTION_STATUS_INTRANS
+    status = conn.get_transaction_status()
+    if status == TRANSACTION_STATUS_IDLE:
+        statement = ('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
+                     if conn.autocommit else
+                     'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        conn.execute(statement)
+        return
+    if status == TRANSACTION_STATUS_INTRANS:
+        isolation = conn.execute('SHOW transaction_isolation').fetchone()[0]
+        if str(isolation).lower() in ('repeatable read', 'serializable'):
+            return
+    raise RuntimeError('Customer coverage requires a consistent read transaction')
+
+
+def _event_matches_account(event, user_id, email):
+    """Reject conflicting identities; a missing recipient needs a bound user."""
+    event_user = event.get('user_id')
+    if event_user is not None and str(event_user) != str(user_id):
+        return False
+    recipient = str(event.get('recipient_email') or '').strip().lower()
+    account_email = str(email or '').strip().lower()
+    if recipient:
+        return bool(account_email and recipient == account_email)
+    return event_user is not None and str(event_user) == str(user_id)
+
+
 def load_customer_tracker_source(db):
     """Read ALL local accounts in eight SELECTs, independent of forecast horizon.
 
@@ -57,6 +96,7 @@ def load_customer_tracker_source(db):
     entitlement = entitled_sql('u', dialect)
     member_entitlement = entitled_sql('m', dialect)
     with db._connection() as conn:
+        _begin_consistent_read(conn, dialect)
         users = _read(conn, f"""
             SELECT u.id, u.email, u.display_name, u.google_id, u.timezone,
                    u.created_at, u.is_active, u.onboarding_complete,
@@ -84,7 +124,7 @@ def load_customer_tracker_source(db):
         sends = _read(conn, """SELECT user_id, campaign, step, episode_id,
             send_status, provider_message_id, template_version, trigger, created_at FROM lifecycle_sends
             WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','reconnect')""")
-        events = _read(conn, """SELECT e.resend_message_id, e.user_id,
+        events = _read(conn, """SELECT e.resend_message_id, e.user_id, e.recipient_email,
             e.event_type, e.occurred_at FROM email_events e
             WHERE EXISTS (SELECT 1 FROM lifecycle_sends s
                WHERE s.provider_message_id=e.resend_message_id
@@ -93,10 +133,13 @@ def load_customer_tracker_source(db):
         deliveries = _read(conn, """SELECT user_id, sent_at, resend_message_id FROM (
             SELECT h.user_id, h.sent_at, h.resend_message_id,
                    ROW_NUMBER() OVER (PARTITION BY h.user_id ORDER BY h.sent_at DESC,h.id DESC) AS n
-              FROM digest_history h WHERE h.resend_message_id IS NOT NULL
+              FROM digest_history h JOIN users owner ON owner.id=h.user_id
+             WHERE h.resend_message_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM email_events e
                 WHERE e.resend_message_id=h.resend_message_id AND e.event_type='email.delivered'
                   AND (e.user_id IS NULL OR e.user_id=h.user_id)
+                  AND (LOWER(TRIM(e.recipient_email))=LOWER(TRIM(owner.email))
+                       OR (NULLIF(TRIM(e.recipient_email),'') IS NULL AND e.user_id=h.user_id))
                   AND (e.digest_history_id IS NULL OR
                        CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT)))) x WHERE n=1""")
         prefs = _read(conn, """SELECT email, 'suppressed' AS kind FROM email_suppressions
@@ -176,10 +219,11 @@ class _Snapshot:
                  and str(s.get('episode_id')) == episode]
         opened = any(e.get('event_type') == 'email.opened' for s in sends
                      for e in self.events.get(str(s.get('provider_message_id')), [])
-                     if e.get('user_id') is None or str(e['user_id']) == str(user_id))
+                     if _event_matches_account(e, user_id, self.users[str(user_id)].get('email')))
         evidence = [self.get_gmail_renewal_cycle(user_id, expiry) or {},
                     self.get_gmail_renewal_outreach(user_id, expiry) or {}]
-        return {'opened': opened, 'clicked': any(e.get('link_opened_at') for e in evidence)}
+        return {'opened': opened, 'clicked': (None if campaign == sender.RECOVERY_CAMPAIGN else
+                                              any(e.get('link_opened_at') for e in evidence))}
 
     def list_gmail_grant_metadata(self):
         return [dict(t, email=self.users.get(str(t['user_id']), {}).get('email'),
@@ -246,7 +290,7 @@ def _message_history(db, user_id, zone):
         evidence = [db.get_gmail_renewal_cycle(user_id, expiry) or {},
                     db.get_gmail_renewal_outreach(user_id, expiry) or {}]
         events = [e for e in db.events.get(str(send.get('provider_message_id')), [])
-                  if e.get('user_id') is None or str(e['user_id']) == str(user_id)]
+                  if _event_matches_account(e, user_id, db.users[str(user_id)].get('email'))]
         event_counts = defaultdict(int)
         for event in events:
             event_counts[event.get('event_type') or 'unknown'] += 1
@@ -287,6 +331,30 @@ def _message_history(db, user_id, zone):
             'bound_consent_completed_at': max(completed, default=None),
         })
     return sorted(messages, key=lambda m: (m['sent_at'] or '', m['campaign'], m['stage'] or ''), reverse=True)
+
+
+def _unresolved_final_help(snapshot, user_id, now):
+    """A corrected deadline never closes a completed reminder sequence.
+
+    Only a later account-bound consent callback closes this logical help
+    case. Neither a newer notice, an open, a visit, nor saved tokens do so.
+    A callback after the final receipt also prevents an earlier completed
+    cycle's receipt from creating a new help case.
+    """
+    completed = [_stamp(row.get('consent_completed_at')) for row in
+                 snapshot.cycles[str(user_id)] + snapshot.outreach[str(user_id)]]
+    completed.append(_stamp(snapshot.tokens.get(str(user_id), {}).get('gmail_consent_completed_at')))
+    finals = [row for row in snapshot.sends[str(user_id)]
+              if row.get('campaign') == sender.CAMPAIGN and row.get('step') == 'email_3'
+              and row.get('send_status') == 'sent' and row.get('provider_message_id')
+              and _stamp(row.get('created_at')) and _stamp(row['created_at']) <= now]
+    for final in sorted(finals, key=lambda row: _stamp(row['created_at']), reverse=True):
+        sent_at = _stamp(final['created_at'])
+        if any(stamp and sent_at <= stamp <= now for stamp in completed):
+            continue
+        return {'priority': 'review', 'due_at': _text(final['created_at']),
+                'reason': 'personal_help_needed'}
+    return None
 
 
 def build_customer_tracker(db, *, now=None, target_day=None, subscription_evidence=None):
@@ -362,15 +430,23 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
             zone = ZoneInfo(user['timezone'])
             local = now.astimezone(zone)
             window_passed = local.hour > 10 or (local.hour == 10 and local.minute >= sender.SEND_MINUTE_LIMIT)
-            base_day = target_day or (local.date() + timedelta(days=window_passed))
-            base_day = sender.next_business_day(max(base_day, local.date()))
+            current_base = sender.next_business_day(local.date() + timedelta(days=window_passed))
+            base_day = sender.next_business_day(max(target_day, local.date())) if target_day else current_base
             expiry, deadline_source = sender._deadline_for(user, cycles, local.date(), grants)
             confidence = {'google_notice': 'authenticated_notice', 'google_grant': 'reported_by_google',
                           'signup_estimate': 'estimate', 'consent_estimate': 'estimate'}.get(deadline_source, 'unknown')
             row['deadline'] = {'date': expiry.isoformat() if expiry else None, 'source': deadline_source,
                                'confidence': confidence,
                                'note': 'An estimate is a check-in date. Passing it does not prove disconnection.'}
-            row['next_plan'] = _plan(snapshot, user, expiry, deadline_source, base_day, now, zone)
+            current_plan = _plan(snapshot, user, expiry, deadline_source, current_base, now, zone)
+            if target_day:
+                forecast_expiry, forecast_source = sender._deadline_for(user, cycles, base_day, grants)
+                row['next_plan'] = _plan(snapshot, user, forecast_expiry, forecast_source, base_day, now, zone)
+            else:
+                forecast_expiry, forecast_source = expiry, deadline_source
+                row['next_plan'] = current_plan
+            row['next_plan']['deadline'] = forecast_expiry.isoformat() if forecast_expiry else None
+            row['next_plan']['deadline_source'] = forecast_source
             if (expiry and deadline_source == 'google_notice' and
                     local.date() <= expiry <= local.date() + timedelta(days=7)
                     and row['help']['priority'] == 'none'):
@@ -379,7 +455,7 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
             if expiry and expiry < local.date() and row['help']['priority'] == 'none':
                 row['help'] = {'priority': 'review', 'due_at': expiry.isoformat(),
                                'reason': 'Past check-in/deadline requires review; disconnection is unconfirmed.'}
-            reason = row['next_plan'].get('hold_reason')
+            reason = current_plan.get('hold_reason')
             if reason and reason not in holds:
                 holds.append(reason)
             if reason in ('personal_help_needed', 'deadline_needs_review', 'send_needs_review') and row['help']['priority'] == 'none':
@@ -391,6 +467,9 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
             holds.append(reason)
             row['help'] = row['help'] if row['help']['priority'] == 'urgent' else {
                 'priority': 'review', 'due_at': now.isoformat(), 'reason': reason}
+        persistent_help = _unresolved_final_help(snapshot, uid, now)
+        if persistent_help and row['help']['priority'] != 'urgent':
+            row['help'] = persistent_help
         rows.append(row)
     rows.sort(key=lambda r: ({'urgent': 0, 'review': 1, 'none': 2}[r['help']['priority']],
                               r['help']['due_at'] or '', r['email'], r['user_id']))

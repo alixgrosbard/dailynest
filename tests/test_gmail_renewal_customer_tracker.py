@@ -27,7 +27,10 @@ def source():
 
 def build(data=None, **kwargs):
     from gmail_renewal_customer_tracker import build_customer_tracker
-    return build_customer_tracker(data or source(), now=NOW, **kwargs)
+    fixture = data or source()
+    for event in fixture.get('events', []):
+        event.setdefault('user_id', 'u1')
+    return build_customer_tracker(fixture, now=NOW, **kwargs)
 
 
 def sent(data, campaign='gmail_renewal', step='email_1', episode='2026-11-10',
@@ -264,8 +267,8 @@ def test_select_only_loader_all_accounts_matches_sender_entitlement_and_plan(tmp
             conn.close()
     from types import SimpleNamespace
     snapshot = load_customer_tracker_source(SimpleNamespace(_connection=read_only_connection))
-    assert len(queries) == 8
-    assert all(q.lstrip().upper().startswith('SELECT') for q in queries)
+    assert len([q for q in queries if q.lstrip().upper().startswith('SELECT')]) == 8
+    assert all(q.lstrip().upper().startswith(('SELECT', 'BEGIN')) for q in queries)
     assert 'TEST-ACCESS-SECRET' not in json.dumps(snapshot)
     assert 'TEST-REFRESH-SECRET' not in json.dumps(snapshot)
     actual = {r['user_id']: r for r in build_customer_tracker(snapshot, now=NOW)['rows']}

@@ -525,6 +525,8 @@ def _renewal_customer_help(db, now):
             service = row.get("service") or {}
             help_item = row.get("help") or {}
             reason = (row.get("next_plan") or {}).get("hold_reason")
+            if help_item.get("reason") == "personal_help_needed":
+                reason = "personal_help_needed"
             coverage_case = bool(service.get("billing_entitled_in_app") and not service.get("active"))
             continuing = service.get("eligible_for_outreach")
             if not (continuing or coverage_case):
@@ -691,6 +693,7 @@ def _renewal_history_for_day(db, target_day, observed):
               "button_visits": 0, "consent_completed": 0}
     seen_buttons, seen_completions = set(), set()
     classified_sends = 0
+    has_recovery = False
     for send in sends:
         try:
             if not send.get("email") or not send.get("timezone"):
@@ -743,6 +746,7 @@ def _renewal_history_for_day(db, target_day, observed):
         episode = str(send.get("episode_id") or "")
         expiry = episode
         if send.get("campaign") == "gmail_renewal_recovery":
+            has_recovery = True
             event_at = _as_datetime(episode)
             if not event_at:
                 continue
@@ -757,7 +761,10 @@ def _renewal_history_for_day(db, target_day, observed):
             opened_at = _as_datetime(proof.get("link_opened_at"))
             completed_at = _as_datetime(proof.get("consent_completed_at"))
             matched_proofs.append((opened_at, completed_at))
-        if any(opened_at and sent_at <= opened_at <= observed_utc for opened_at, _ in matched_proofs):
+        # Recovery visits carry only a date, so the exact disconnect episode
+        # cannot be proven even when that marker was saved after this send.
+        if send.get("campaign") != "gmail_renewal_recovery" and any(
+                opened_at and sent_at <= opened_at <= observed_utc for opened_at, _ in matched_proofs):
             if cycle_key not in seen_buttons:
                 counts["button_visits"] += 1
                 seen_buttons.add(cycle_key)
@@ -771,6 +778,8 @@ def _renewal_history_for_day(db, target_day, observed):
             "target_day": target_day.isoformat(), "items": [], "historical_rows": classified_sends,
             "projection_status": projection.get("status"),
             "projection_items": projection.get("items", []) if projection.get("status") == "available" else [],
+            "button_visit_scope": "preventive_only" if has_recovery else "recorded_cycles",
+            "recovery_button_visits": None if has_recovery else 0,
             **counts}
 
 
@@ -894,11 +903,16 @@ def _renewal_yesterday_lines(plan):
         if (not plan.get("historical_rows") and not plan.get("unclassified") and
                 not projection_items and not projection_unavailable):
             return []
+        button_label = ("newly recorded preventive renewal-button visits" if
+                        plan.get("button_visit_scope") == "preventive_only" else
+                        "newly recorded first renewal-button visits")
         lines = [f"Yesterday ({day}): {plan.get('accepted', 0)} accepted by the email provider; "
                  f"{plan.get('delivered', 0)} delivered, {plan.get('opened', 0)} opened, "
-                 f"{plan.get('clicked', 0)} reported email link clicks, {plan.get('button_visits', 0)} newly recorded first renewal-button visits, "
+                 f"{plan.get('clicked', 0)} reported email link clicks, {plan.get('button_visits', 0)} {button_label}, "
                  f"and {plan.get('consent_completed', 0)} completed Google consent(s). "
                  "Opens and clicks are provider reports, not proof that someone read or renewed. These cohort results are current as of this report. Acceptance means a provider message ID was saved; delivery and consent are separate records."]
+        if plan.get("button_visit_scope") == "preventive_only":
+            lines.append("Recovery renewal-button visits are unmeasured: saved visits identify only a date, not the disconnect episode.")
         if plan.get("bounced"):
             lines.append(f"{plan['bounced']} bounced at the provider.")
         if plan.get("provider_failed"):
