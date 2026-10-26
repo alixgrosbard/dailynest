@@ -16189,8 +16189,11 @@ def _simple_letter_shadow(db, user_id, user_email, emails, children,
                 user_email, subject, html)
         except Exception as e:
             print(f'[simple-letter] disk save skipped: {e}')
-        simple_letter.save_run(
+        saved = simple_letter.save_run(
             user_email, simple_letter.build_artifact(parsed, html, subject))
+        # Tomorrow's memory is this run file. A caller that mails the
+        # letter (simple_letter_daily) checks it and retries.
+        parsed['_run_saved'] = bool(saved)
         parsed['_shadow_html'] = html
         parsed['_shadow_subject'] = subject
         parsed['_simple_rows'] = simple_letter.simple_rows(
