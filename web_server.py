@@ -11161,7 +11161,8 @@ def resend_webhook():
     For email.opened: stamps opened_at + bumps opens_count on the matching
     digest_history row, so per-customer last-opened is one column read
     away on /admin. For all events: writes a row to email_events with
-    raw payload preserved (best-effort, capped at 4KB).
+    raw payload preserved (capped at 4KB). A save failure returns 503 so
+    Resend retries; a confirmed duplicate is safe to acknowledge.
     """
     secret_str = (os.environ.get('RESEND_WEBHOOK_SECRET') or '').strip()
     raw_body = request.get_data() or b''
@@ -11235,9 +11236,9 @@ def resend_webhook():
     primary_recipient = recipients[0].lower() if recipients else None
 
     # Use svix-id as the idempotency key (Resend's webhook event id).
-    db = Database()
     try:
-        db.record_email_event(
+        db = Database()
+        result = db.record_email_event(
             resend_event_id=svix_id or f"{event_type}:{resend_message_id}:{occurred_at}",
             event_type=event_type,
             recipient_email=primary_recipient,
@@ -11246,9 +11247,12 @@ def resend_webhook():
             user_agent=request.headers.get('User-Agent', '')[:200],
             raw_payload=raw_body.decode('utf-8', errors='replace')[:4000],
         )
-    except Exception as e:
-        print(f"[resend_webhook] record_email_event failed: {e}")
-        # Don't 500 — we don't want Resend to retry on our internal errors.
+        if not result.get('saved'):
+            return {'error': 'event not saved'}, 503
+    except Exception:
+        # Exceptions can contain private payloads or bound recipient values.
+        print("[resend_webhook] event save failed")
+        return {'error': 'event not saved'}, 503
     return {'ok': True}
 
 

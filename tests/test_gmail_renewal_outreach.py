@@ -74,7 +74,7 @@ class FakeDB:
     def get_last_delivered_digest_snapshot(self, user_id):
         return {'sent_at': '2026-10-13T12:00:00+00:00'}
 
-    def gmail_renewal_engagement(self, user_id, expiry):
+    def gmail_renewal_engagement(self, user_id, expiry, **kwargs):
         return {'opened': False, 'clicked': bool((self.outreach or {}).get('link_opened_at'))}
 
     def get_user_children(self, user_id):

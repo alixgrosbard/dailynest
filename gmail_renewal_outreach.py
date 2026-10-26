@@ -306,7 +306,8 @@ def _recovery_state(db, user, target_day, now):
     elif not auto_send_enabled():
         reason = 'automation_disabled'
     evidence = db.get_gmail_renewal_outreach(user['id'], event_day.isoformat()) or {}
-    engagement = db.gmail_renewal_engagement(user['id'], event_day.isoformat())
+    engagement = db.gmail_renewal_engagement(
+        user['id'], event_day.isoformat(), campaign=RECOVERY_CAMPAIGN, episode_id=episode)
     completed = _timestamp(evidence.get('consent_completed_at'))
     if completed and completed >= event:
         reason = 'renewal_completed'
@@ -345,7 +346,7 @@ def _recovery_state(db, user, target_day, now):
             'deadline': event_day.isoformat(), 'episode_id': episode,
             'fresh_google_consent': bool(completed and completed >= event),
             'opened': engagement['opened'],
-            'clicked': bool(evidence.get('link_opened_at')),
+            'clicked': engagement['clicked'],
             'due_today': bool(stage and target_day >= due and next_business_day(target_day) == target_day)}
 
 
