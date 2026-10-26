@@ -209,3 +209,30 @@ def test_final_receipt_help_survives_corrected_deadline_until_bound_completion(t
     else:
         assert current['help']['reason']!='personal_help_needed'
         assert not any('Reminder sequence is finished' in item['action'] for item in queue['items'])
+
+
+@pytest.mark.parametrize('observed,old_deadline,next_business_day',[
+    (datetime(2026,10,28,15,tzinfo=timezone.utc),'2026-10-28',date(2026,10,29)),
+    (datetime(2026,10,31,13,tzinfo=timezone.utc),'2026-10-31',date(2026,11,2)),
+])
+def test_default_next_action_selects_cycle_at_next_business_window(temp_db,monkeypatch,observed,old_deadline,next_business_day):
+    import gmail_renewal_customer_tracker as tracker
+    import gmail_renewal_outreach as sender
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    uid=account(temp_db)
+    temp_db.upsert_gmail_renewal_notice(uid,old_deadline,'early-notice','2026-10-01')
+    temp_db.upsert_gmail_renewal_notice(uid,'2026-11-30','later-notice','2026-10-20')
+    default=tracker.build_customer_tracker(temp_db,now=observed)['rows'][0]
+    explicit=tracker.build_customer_tracker(temp_db,now=observed,target_day=next_business_day)['rows'][0]
+    assert default['deadline']['date']==old_deadline
+    assert default['help']==explicit['help']
+    assert default['next_plan']['episode_id']=='2026-11-30'
+    assert default['next_plan']==explicit['next_plan']
+    assert sender.preview_renewal_sends(temp_db,next_business_day,now=observed)==[]
+    planned_day=date.fromisoformat(default['next_plan']['local_send_at'][:10])
+    preview=next(row for row in sender.preview_renewal_sends(temp_db,planned_day,now=observed)
+                 if row['user_id']==uid)
+    assert default['next_plan']['deadline']==preview['deadline']
+    assert default['next_plan']['stage']==preview['stage']
+    assert default['next_plan']['local_send_at']==preview['local_send_at']
+    assert default['next_plan']['hold_reason']==preview['hold_reason']

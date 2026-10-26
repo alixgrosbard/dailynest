@@ -439,12 +439,10 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
                                'confidence': confidence,
                                'note': 'An estimate is a check-in date. Passing it does not prove disconnection.'}
             current_plan = _plan(snapshot, user, expiry, deadline_source, current_base, now, zone)
-            if target_day:
-                forecast_expiry, forecast_source = sender._deadline_for(user, cycles, base_day, grants)
-                row['next_plan'] = _plan(snapshot, user, forecast_expiry, forecast_source, base_day, now, zone)
-            else:
-                forecast_expiry, forecast_source = expiry, deadline_source
-                row['next_plan'] = current_plan
+            # The next action follows the next available local send window,
+            # including the default view after today's window or on a weekend.
+            forecast_expiry, forecast_source = sender._deadline_for(user, cycles, base_day, grants)
+            row['next_plan'] = _plan(snapshot, user, forecast_expiry, forecast_source, base_day, now, zone)
             row['next_plan']['deadline'] = forecast_expiry.isoformat() if forecast_expiry else None
             row['next_plan']['deadline_source'] = forecast_source
             if (expiry and deadline_source == 'google_notice' and
