@@ -52,6 +52,7 @@ condition, dedup behavior.
 | cutover wave subject | `oneshot_cutover.py` (~1761) | Daily grade-then-promote wave report / halt | Once per wave run |
 | exhausted-family subject | `digest_recovery._alert_exhausted` | A named recovery family spends all attempts with still nothing sent | Once per family per local day (`EXHAUSTED_KIND` quality event) — deliberately NOT on `ONESHOT_FAILCLOSED_ALERTS` |
 | `School calendar found: {school} ({n} dates)` | `school_calendar._notify_calendar_found` (via `ensure_calendars_for_user`) | Built for a live build's own calendar lookup, but **OFF in practice**: `ensure_calendars_for_user` calls it with `notify=None`, and that function stays quiet whenever `notify` is `None` (commit 20c1c6e). Nobody gets a note per school from the ordinary live-build path. Still wired for tests/previews/manual callers that pass `notify=` explicitly | N/A — see the nightly report below for what actually tells the founder |
+| `[Test: simple letter] could not be built today` | `simple_letter_daily.run_for` | The once-a-day founder-only test letter (`SIMPLE_LETTER_DAILY`, unset = ON) fails to build or read the inbox. Sent only to `NOTIFY_EMAIL`, so a morning with no test letter is never silent. The test letter itself is not an alert | Once per local day (the day claim is spent before the build) |
 
 ## Scheduled reports (no incident, informational)
 
