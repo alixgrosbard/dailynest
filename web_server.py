@@ -4395,13 +4395,53 @@ def renew_gmail(token):
     return resp
 
 
+def _gmail_renewal_private_response(body, status=200):
+    response = make_response(body, status)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    return response
+
+
+def _gmail_renewal_admin_authorized():
+    import hmac
+    expected = os.environ.get('ADMIN_KEY', '')
+    supplied = request.args.get('key', '')
+    return bool(expected and hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8')))
+
+
+@app.route('/admin/gmail-renewal-customers')
+def admin_gmail_renewal_customers():
+    """Private full-account customer coverage; no customer action or send."""
+    if not _gmail_renewal_admin_authorized():
+        return _gmail_renewal_private_response({'error': 'not found'}, 404)
+    output_format = request.args.get('format', 'html').lower()
+    if output_format not in ('html', 'table', 'json'):
+        return _gmail_renewal_private_response({'error': 'format must be html, table, or json'}, 400)
+    target_day = request.args.get('date') or None
+    if target_day:
+        from datetime import date
+        try:
+            target_day = date.fromisoformat(target_day)
+        except ValueError:
+            return _gmail_renewal_private_response({'error': 'date must use YYYY-MM-DD'}, 400)
+    try:
+        from gmail_renewal_customer_tracker import build_customer_tracker
+        tracker = build_customer_tracker(Database(), target_day=target_day)
+        body = tracker if output_format == 'json' else render_template('admin_gmail_renewals.html', tracker=tracker)
+    except Exception:
+        # Never present a partial account census as a successful full read.
+        return _gmail_renewal_private_response({'error': 'Customer renewal coverage is unavailable. No complete account census was produced.'}, 503)
+    return _gmail_renewal_private_response(body)
+
+
 @app.route('/admin/gmail-renewals')
 def admin_gmail_renewals():
     """Private read-only view of notice, click, and consent status."""
-    import hmac
-    expected = os.environ.get('ADMIN_KEY', '')
-    if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
-        return {'error': 'not found'}, 404
+    if request.args.get('format', '').lower() in ('html', 'table'):
+        return admin_gmail_renewal_customers()
+    if not _gmail_renewal_admin_authorized():
+        return _gmail_renewal_private_response({'error': 'not found'}, 404)
     from datetime import date
     from gmail_renewal_tracking import build_renewal_roster
     db = Database()
@@ -4424,8 +4464,9 @@ def admin_gmail_renewals():
         row['deadline_source'] == 'signup_estimate' for row in roster)
     summary['google_notice_candidates'] = sum(
         row['deadline_source'] == 'google_notice' for row in roster)
-    return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
-            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
+    return _gmail_renewal_private_response(
+        {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
+         'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'})
 
 
 @app.route('/fix-account')

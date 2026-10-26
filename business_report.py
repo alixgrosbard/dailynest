@@ -515,9 +515,73 @@ def _renewal_risk_roster(db, now):
         return {"status": "unavailable", "observed_date": observed_date, "items": []}
 
 
+def _renewal_customer_help(db, now):
+    """Small persistent help queue from the full account census, never a send."""
+    try:
+        from gmail_renewal_customer_tracker import build_customer_tracker
+        tracker = build_customer_tracker(db, now=now)
+        items = []
+        for row in tracker["rows"]:
+            service = row.get("service") or {}
+            help_item = row.get("help") or {}
+            reason = (row.get("next_plan") or {}).get("hold_reason")
+            coverage_case = bool(service.get("billing_entitled_in_app") and not service.get("active"))
+            continuing = service.get("eligible_for_outreach")
+            if not (continuing or coverage_case):
+                continue
+            if not (coverage_case or help_item.get("priority") == "urgent" or reason in
+                    ("personal_help_needed", "send_needs_review", "first_send_time_unknown")):
+                continue
+            state = (row.get("connection") or {}).get("state")
+            if coverage_case:
+                action = "Stored service entitlement exists, but the app account is inactive; verify coverage."
+                if state == "reauth_required":
+                    action += " Gmail also requires reconnection."
+            elif state == "reauth_required":
+                action = "Gmail requires reconnection; offer personal help now."
+            elif help_item.get("priority") == "urgent":
+                action = "No saved Gmail connection; verify the account and offer personal help."
+            elif reason == "personal_help_needed":
+                action = "Reminder sequence is finished; offer personal help."
+            else:
+                action = "An earlier send has no clear receipt or send time; review before retrying."
+            items.append({"customer_name": row.get("customer_name") or "", "email": row.get("email") or "",
+                          "priority": help_item.get("priority") or "review",
+                          "due_at": help_item.get("due_at"), "action": action,
+                          "coverage_case": coverage_case})
+        return {"status": "available", "items": items}
+    except Exception:
+        return {"status": "unavailable", "items": []}
+
+
+def _renewal_customer_help_lines(queue):
+    if not queue:
+        return []
+    if queue.get("status") != "available":
+        return ["Personal Gmail help: we couldn't check the full account list; coverage is unverified."]
+    items = queue.get("items") or []
+    if not items:
+        return []
+    lines = [f"Personal Gmail help: {len(items)} account(s) need action, based on saved app evidence. "
+             "An estimated date does not prove Gmail stopped."]
+    shown, omitted = _cap(items, limit=6)
+    for item in shown:
+        who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+        email = _text(item.get("email"))
+        identity = f"{who} ({email})" if email and who.lower() != email.lower() else who
+        action = _text(item.get("action"))
+        if not action:
+            action = "Gmail connection or reminder outcome needs personal review."
+        lines.append(f"{identity}: {action}")
+    if omitted:
+        lines.append(f"{omitted} more actionable accounts are listed in the private customer renewal table.")
+    return lines
+
+
 def _renewal_risk_lines(roster):
+    help_lines = _renewal_customer_help_lines((roster or {}).get("customer_help"))
     if (roster or {}).get("status") != "available":
-        return ["We couldn't check all continuing accounts for Gmail renewal risk."]
+        return ["We couldn't check all continuing accounts for Gmail renewal risk."] + help_lines
     items = [row for row in ((roster or {}).get("items") or []) if isinstance(row, Mapping)]
     unresolved = [row for row in items if row.get("fresh_google_consent") is not True]
     lines = [f"Gmail access watch: {len(items)} continuing account(s); "
@@ -565,7 +629,7 @@ def _renewal_risk_lines(roster):
         if item.get("local_send_at"):
             action += f"; {_renewal_stage_label(item)} target {_text(item.get('local_send_at'))[:10]} at {_renewal_time_label(item)}"
         lines.append(f"{identity}: {deadline_label}; {action}; {_renewal_evidence(item)}.")
-    return lines
+    return lines + help_lines
 
 
 def _tomorrow_renewal_plan(db, now):
@@ -1030,7 +1094,8 @@ def gather_report_evidence(db, notion_client=None, now=None, data=None, quality=
     if renewal_yesterday is None:
         renewal_yesterday = _yesterday_renewal_plan(db, now)
     if renewal_risk is None:
-        renewal_risk = _renewal_risk_roster(db, now)
+        renewal_risk = dict(_renewal_risk_roster(db, now))
+        renewal_risk["customer_help"] = _renewal_customer_help(db, now)
     return {"data": data, "quality": quality, "decisions": decisions, "repair": repair,
             "trends": trends, "work": work, "fix_check": fix_check,
             "letter_changes": letter_changes, "editor": editor, "standard": standard,
