@@ -3,10 +3,16 @@
 
 Founder: "Let's run it for me for a couple days, then i'll ask 3
 volunteers." Every test is offline: no Gmail, no model, no Resend. The
-inbox read, the letter builder, the real-letter check and the mailer are
+inbox read, the letter builders, the real-letter check and the mailer are
 replaced, and the day's run state lives in a throwaway database file. The
-memory tests at the bottom run the REAL builder and renderer against a fake
+memory tests run the REAL simple-letter builder and renderer against a fake
 model client.
+
+There are two lanes (the simple letter, then today's letter by Claude). The
+classes up to `TestWiring` pin the simple lane exactly as it was before the
+second lane existed, so they run with `LANES` cut to the simple lane (the
+`simple_only` fixture); the classes that need both lanes ask for the
+`both_lanes` fixture.
 """
 import html as _html
 import json
@@ -33,6 +39,7 @@ FOUNDER = 'alixgrosbard@gmail.com'
 RECIPIENT = 'founder-inbox@example.com'
 USER_ID = 'u-founder'
 _REAL_SHADOW = od._simple_letter_shadow
+_REAL_SEND_SHADOW = od.send_shadow_digest
 
 # October 2026 is daylight time in New York (UTC-4).
 # 09:10 UTC is 05:10 on the founder's clock, inside her window and inside
@@ -42,9 +49,19 @@ LOCAL_DATE = '2026-10-27'
 # 06:30 on her clock: the window is over (and the quiet hours too).
 AFTER = datetime(2026, 10, 27, 10, 30, tzinfo=timezone.utc)
 KEY = sld._key(USER_ID, LOCAL_DATE)
+CURRENT_KEY = sld._key(USER_ID, LOCAL_DATE, sld.CURRENT)
+# 04:05 on her clock: room for eight ticks before the window closes.
+EARLY = datetime(2026, 10, 27, 8, 5, tzinfo=timezone.utc)
 
 LETTER_HTML = ('<html><body><h1>Your daily briefing</h1>'
                '<p data-item="0">Soccer practice</p></body></html>')
+CURRENT_HTML = ('<html><body><h1>Your daily briefing</h1>'
+                '<p data-item="1">Piano lesson</p></body></html>')
+# What send_shadow_digest hands back: the letter behind its own shadow
+# strip, under a "[2.0 shadow ...]" subject.
+CURRENT_SUBJECT = ('[2.0 shadow \u2014 alixgrosbard \u00b7 opus-5-5] '
+                   'Soccer, Tuesday')
+CURRENT_PREFIX = "[Test: today's letter by Claude] "
 
 
 class FakeDb:
@@ -110,7 +127,8 @@ def world(monkeypatch, tmp_path):
     state = {'built': [], 'models': [], 'sent': [], 'attempts': [],
              'fetched': [], 'lock_seen': [], 'states_seen': [], 'parsed': None,
              'in_flight': 0, 'on_fetch': None, 'fetch_error': None,
-             'send_errors': []}
+             'send_errors': [], 'shadow_calls': [], 'shadow_lock_seen': [],
+             'shadow_states_seen': [], 'current_parsed': None}
 
     def _fetch(user_id, days, **kw):
         state['fetched'].append((user_id, days))
@@ -137,6 +155,21 @@ def world(monkeypatch, tmp_path):
                 '_simple_items': [], '_run_saved': True,
                 '_simple_eligibility': {'eligible': True, 'reasons': []}}
 
+    def _shadow(db, user_id, user_email, client=None, emails=None, days=2,
+                base_url='https://dailynest.io', model=None, send=True):
+        state['shadow_calls'].append({
+            'user_id': user_id, 'user_email': user_email,
+            'emails': emails, 'days': days, 'base_url': base_url,
+            'model': model, 'send': send})
+        state['shadow_lock_seen'].append(od._BAKEOFF_LOCK.locked())
+        state['shadow_states_seen'].append(
+            app_state.get(sld._key(user_id, LOCAL_DATE, sld.CURRENT)))
+        if state['current_parsed'] is not None:
+            return state['current_parsed']
+        return {'_shadow_html': od._shadow_banner_html(
+                    user_email, model=model) + CURRENT_HTML,
+                '_shadow_subject': CURRENT_SUBJECT, '_model': model}
+
     def _send(to, subject, html, text_body=None, idempotency_key=None, **kw):
         rec = {'to': to, 'subject': subject, 'html': html,
                'text': text_body, 'key': idempotency_key,
@@ -152,6 +185,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(od, '_fetch_window_emails', _fetch)
     monkeypatch.setattr(od, '_augment_gathered_emails', _augment)
     monkeypatch.setattr(od, '_simple_letter_shadow', _build)
+    monkeypatch.setattr(od, 'send_shadow_digest', _shadow)
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight',
                         lambda: state['in_flight'])
     monkeypatch.setattr(email_service, 'send_email', _send)
@@ -162,6 +196,19 @@ def world(monkeypatch, tmp_path):
             od._BAKEOFF_LOCK.release()
         except RuntimeError:
             pass
+
+
+@pytest.fixture
+def both_lanes():
+    """Ask for this to run with the real LANES (simple, then current)."""
+
+
+@pytest.fixture(autouse=True)
+def simple_only(request, monkeypatch, world):
+    """The classes written before the second lane existed pin the simple
+    lane alone. Cut LANES to it unless the test asks for both."""
+    if 'both_lanes' not in request.fixturenames:
+        monkeypatch.setattr(sld, 'LANES', (sld.SIMPLE,))
 
 
 def tick(now=INSIDE, db=None):
@@ -1062,6 +1109,505 @@ class TestClaudeWrites:
         monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
         assert tick(db=MemoryDb())['results'][FOUNDER] == 'sent'
         assert asked == [sld.WRITER_MODEL]
+
+
+# --------------------------------------------------------------------------
+# two lanes: the simple letter, then today's letter by Claude
+# --------------------------------------------------------------------------
+
+def cst():
+    return app_state.get(CURRENT_KEY)
+
+
+def early(minutes):
+    return EARLY + timedelta(minutes=minutes)
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestTwoLanes:
+    def test_the_lanes_and_their_keys(self):
+        assert sld.LANES == (sld.SIMPLE, sld.CURRENT)
+        assert [lane.name for lane in sld.LANES] == ['simple', 'current']
+        # The simple lane's key is exactly what it always was.
+        assert KEY == f'simple_letter_daily:{USER_ID}:{LOCAL_DATE}'
+        assert CURRENT_KEY == (
+            f'simple_letter_daily:current:{USER_ID}:{LOCAL_DATE}')
+        assert KEY != CURRENT_KEY
+
+    def test_one_tick_builds_one_lane_and_the_next_tick_the_next(
+            self, world):
+        out = tick()
+        assert out['results'] == {FOUNDER: 'sent'}
+        assert len(world['built']) == 1 and world['shadow_calls'] == []
+        assert st() == 'sent' and cst() is None
+        out = tick(now=at(15))
+        assert out['results'] == {FOUNDER: 'current:sent'}
+        assert len(world['built']) == 1
+        assert len(world['shadow_calls']) == 1
+        assert st() == 'sent' and cst() == 'sent'
+        assert [m['subject'] for m in world['sent']] == [
+            '[Test: simple letter] Soccer, Tuesday',
+            CURRENT_PREFIX + 'Soccer, Tuesday']
+        assert tick(now=at(30))['results'] == {FOUNDER: 'already_done'}
+        assert tick(now=AFTER)['results'] == {FOUNDER: 'window_over'}
+        assert len(world['sent']) == 2
+
+    def test_a_tick_never_makes_two_model_calls(self, world):
+        for i in range(4):
+            tick(now=at(10 * i))
+        assert len(world['built']) + len(world['shadow_calls']) == 2
+
+    def test_each_letter_has_its_own_banner(self, world):
+        tick()
+        tick(now=at(15))
+        simple, current = world['sent']
+        assert 'This is the simple letter, written by Claude' in simple['html']
+        assert _html.escape(sld.BANNER_BODY) in simple['html']
+        assert sld.CURRENT_BANNER_BODY == (
+            "This is today's regular DailyNest letter, written by Claude "
+            'instead of Grok, from your inbox this morning. Your real '
+            'letter still comes at its usual time, unchanged. Compare '
+            'them.')
+        html = current['html']
+        assert 'Test letter, just for you.' in html
+        assert _html.escape(sld.CURRENT_BANNER_BODY) in html
+        assert 'This is the simple letter' not in html
+        # send_shadow_digest's own strip is swapped for ours, not stacked.
+        assert '2.0 shadow of' not in html
+        assert 'Their usual digest already went to them' not in html
+        assert '<p data-item="1">Piano lesson</p>' in html
+        assert html.index('Test letter, just for you.') < html.index(
+            'Your daily briefing')
+
+    def test_the_current_letter_goes_out_as_html_alone(self, world):
+        tick()
+        tick(now=at(15))
+        current = world['sent'][1]
+        assert current['text'] is None
+        assert current['stash']['text'] is None
+        assert current['to'] == od.shadow_recipient() == RECIPIENT
+
+    def test_the_current_lane_asks_for_a_claude_letter_that_is_not_sent(
+            self, world):
+        tick()
+        tick(now=at(15))
+        (call,) = world['shadow_calls']
+        assert call['model'] == sld.WRITER_MODEL
+        assert call['send'] is False
+        assert call['days'] == 2
+        assert call['base_url'] == 'https://dailynest.io'
+        assert (call['user_id'], call['user_email']) == (USER_ID, FOUNDER)
+        assert world['shadow_lock_seen'] == [True]
+        assert od._BAKEOFF_LOCK.locked() is False
+
+    def test_the_current_lane_reads_the_inbox_like_the_simple_lane(
+            self, world):
+        tick()
+        tick(now=at(15))
+        assert world['fetched'] == [(USER_ID, 2), (USER_ID, 2)]
+        (call,) = world['shadow_calls']
+        assert call['emails'] == [{'id': 'm1', 'subject': 'Practice moved'}]
+        _emails, children, one_brain = world['augmented']
+        assert one_brain is True
+        assert [c['name'] for c in children] == ['Jack', 'Lucie']
+
+    def test_each_lane_mails_under_its_own_idempotency_key(self, world):
+        tick()
+        tick(now=at(15))
+        assert [m['key'] for m in world['sent']] == [KEY, CURRENT_KEY]
+        assert KEY != CURRENT_KEY
+
+    def test_the_current_lane_waits_while_the_simple_lane_is_unfinished(
+            self, world):
+        world['send_errors'] = [RuntimeError('down')]
+        assert tick()['results'][FOUNDER] == 'send_uncertain'
+        assert st() == 'built:1'
+        assert tick(now=at(15))['results'][FOUNDER] == 'sent'
+        assert world['shadow_calls'] == []
+        assert tick(now=at(30))['results'][FOUNDER] == 'current:sent'
+
+    def test_a_simple_yield_keeps_its_place_in_line(self, world):
+        world['on_fetch'] = lambda: world.update(in_flight=1)
+        assert tick()['results'][FOUNDER] == 'yielded'
+        world['on_fetch'] = None
+        world['in_flight'] = 0
+        assert tick(now=at(15))['results'][FOUNDER] == 'sent'
+        assert world['shadow_calls'] == []
+
+    def test_the_checker_banner_belongs_to_the_simple_lane(self, world):
+        world['current_parsed'] = {
+            '_shadow_html': CURRENT_HTML, '_shadow_subject': CURRENT_SUBJECT,
+            '_simple_eligibility': {'eligible': False, 'reasons': ['x']}}
+        tick()
+        tick(now=at(15))
+        assert 'The checker flagged this one' not in world['sent'][1]['html']
+
+    def test_nothing_is_written_to_the_family_tables(self, world):
+        db = FakeDb()
+        tick(db=db)
+        tick(now=at(15), db=db)
+        assert len(world['sent']) == 2
+        assert db.unexpected == []
+
+    def test_the_subject_is_relabelled_not_stacked(self):
+        assert sld._test_subject(CURRENT_SUBJECT, sld.CURRENT) == (
+            CURRENT_PREFIX + 'Soccer, Tuesday')
+        assert sld._test_subject('[2.0 shadow] Hi', sld.CURRENT) == (
+            CURRENT_PREFIX + 'Hi')
+        assert sld._test_subject('', sld.CURRENT) == (
+            CURRENT_PREFIX + 'DailyNest')
+        assert sld._test_subject(None, sld.CURRENT) == (
+            CURRENT_PREFIX + 'DailyNest')
+        assert sld._test_subject('Plain', sld.CURRENT) == (
+            CURRENT_PREFIX + 'Plain')
+        assert sld._test_subject('[simple letter] Hi') == (
+            '[Test: simple letter] Hi')
+
+    def test_only_the_shadow_strip_is_removed_from_the_front(self):
+        real = od._shadow_banner_html(
+            FOUNDER, model=sld.WRITER_MODEL) + CURRENT_HTML
+        assert '2.0 shadow of' in real
+        assert sld._without_shadow_banner(real) == CURRENT_HTML
+        assert sld._without_shadow_banner(CURRENT_HTML) == CURRENT_HTML
+        assert sld._without_shadow_banner(None) == ''
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestCurrentLaneFailures:
+    def test_a_current_failure_sends_its_own_note_and_leaves_simple_alone(
+            self, world):
+        assert tick()['results'][FOUNDER] == 'sent'
+        world['current_parsed'] = {'error': 'model said <no>'}
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
+        note = world['sent'][-1]
+        assert note['subject'] == CURRENT_PREFIX + 'could not be built today'
+        assert note['key'] == CURRENT_KEY + ':note'
+        assert note['text'].startswith(
+            "The test copy of today's letter could not be built this "
+            'morning: ')
+        assert 'model said &lt;no&gt;' in note['html']
+        assert 'Test letter, just for you.' not in note['html']
+        assert st() == 'sent' and cst() == 'noted'
+        assert app_state.get(KEY + ':note') is None
+        assert len(world['sent']) == 2        # the simple letter + the note
+        assert tick(now=at(30))['results'][FOUNDER] == 'already_done'
+        assert len(world['sent']) == 2
+
+    def test_a_disabled_claude_account_is_named_on_this_lane_too(
+            self, world):
+        tick()
+        world['current_parsed'] = {
+            'error': 'BadRequestError: This organization has been '
+                     'disabled.'}
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
+        assert world['sent'][-1]['text'].startswith(sld.CLAUDE_OFF_SENTENCE)
+
+    def test_an_empty_letter_is_a_failure_not_a_blank_email(self, world):
+        tick()
+        world['current_parsed'] = {'_shadow_html': '',
+                                   '_shadow_subject': CURRENT_SUBJECT}
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
+        assert 'empty' in world['sent'][-1]['text']
+        assert len(world['sent']) == 2
+
+    def test_a_builder_that_raises_is_a_failure_and_frees_the_lock(
+            self, monkeypatch, world):
+        tick()
+
+        def boom(*a, **kw):
+            raise RuntimeError('exploded')
+        monkeypatch.setattr(od, 'send_shadow_digest', boom)
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
+        assert 'exploded' in world['sent'][-1]['text']
+        assert od._BAKEOFF_LOCK.locked() is False
+
+    def test_a_simple_failure_does_not_stop_the_current_lane(self, world):
+        world['parsed'] = {'error': 'boom'}
+        assert tick()['results'][FOUNDER] == 'noted'
+        assert st() == 'noted'
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:sent'
+        assert cst() == 'sent'
+        assert [m['subject'] for m in world['sent']] == [
+            '[Test: simple letter] could not be built today',
+            CURRENT_PREFIX + 'Soccer, Tuesday']
+
+    def test_a_simple_lane_that_gives_up_hands_over_the_morning(self, world):
+        world['parsed'] = {'error': 'boom'}
+        # The notes cannot be sent, so every try leaves started:N.
+        world['send_errors'] = [RuntimeError('resend down')] * 3
+        for i in range(3):
+            assert tick(now=early(15 * i))['results'][FOUNDER] == 'failed'
+            assert st() == f'started:{i + 1}'
+        assert tick(now=early(45))['results'][FOUNDER] == 'gave_up'
+        assert tick(now=early(60))['results'][FOUNDER] == 'current:sent'
+        assert st() == 'gave_up' and cst() == 'sent'
+        assert len(world['built']) == 3
+        assert len(world['shadow_calls']) == 1
+
+    def test_a_killed_current_build_is_retried(self, world):
+        assert app_state.claim(KEY, 'sent')
+        assert app_state.claim(CURRENT_KEY, 'started:1')
+        assert tick()['results'][FOUNDER] == 'current:sent'
+        assert world['shadow_states_seen'] == ['started:2']
+        assert world['built'] == []
+
+    def test_a_current_build_is_given_up_on_after_three_tries(self, world):
+        assert app_state.claim(KEY, 'sent')
+        assert app_state.claim(CURRENT_KEY, 'started:3')
+        assert tick()['results'][FOUNDER] == 'current:gave_up'
+        assert world['shadow_calls'] == []
+        note = world['sent'][-1]
+        assert note['subject'] == CURRENT_PREFIX + 'could not be built today'
+        assert note['key'] == CURRENT_KEY + ':gaveup'
+        assert 'after 3 tries' in note['text']
+        assert cst() == 'gave_up'
+        assert tick(now=at(15))['results'][FOUNDER] == 'already_done'
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestCurrentLaneSendUncertain:
+    def test_a_send_that_raises_is_resent_from_its_stash_never_rebuilt(
+            self, world):
+        world['send_errors'] = [None, RuntimeError('resend timed out')]
+        assert tick()['results'][FOUNDER] == 'sent'
+        assert tick(now=at(15))['results'][FOUNDER] == (
+            'current:send_uncertain')
+        assert cst() == 'built:1' and st() == 'sent'
+        assert len(world['shadow_calls']) == 1
+        # Never a could-not-be-built note after a successful build.
+        assert [a['subject'] for a in world['attempts']] == [
+            '[Test: simple letter] Soccer, Tuesday',
+            CURRENT_PREFIX + 'Soccer, Tuesday']
+        assert tick(now=at(30))['results'][FOUNDER] == 'current:sent'
+        assert len(world['shadow_calls']) == 1               # no rebuild
+        first, second = world['attempts'][1:]
+        assert second['key'] == first['key'] == CURRENT_KEY  # same key
+        assert (second['subject'], second['html'], second['text']) == (
+            first['subject'], first['html'], first['text'])  # same bytes
+        assert first['stash']['html'] == first['html']
+        assert cst() == 'sent'
+        assert app_state.get(CURRENT_KEY + ':letter') is None
+        assert tick(now=at(45))['results'][FOUNDER] == 'already_done'
+
+    def test_three_failed_resends_give_up_with_an_honest_note(self, world):
+        world['send_errors'] = [None] + [RuntimeError('down')] * 3
+        assert tick(now=early(0))['results'][FOUNDER] == 'sent'
+        for i, built in enumerate(('built:1', 'built:2', 'built:3'), 1):
+            out = tick(now=early(15 * i))
+            assert out['results'][FOUNDER] == 'current:send_uncertain'
+            assert cst() == built
+        assert tick(now=early(60))['results'][FOUNDER] == 'current:gave_up'
+        note = world['sent'][-1]
+        assert note['subject'] == (
+            CURRENT_PREFIX + 'built, but may not have arrived')
+        assert note['key'] == CURRENT_KEY + ':gaveup'
+        assert "The test copy of today's letter was built this morning" in (
+            note['text'])
+        assert 'could not be built' not in note['text']
+        assert len(world['shadow_calls']) == 1
+        assert cst() == 'gave_up' and st() == 'sent'
+        assert app_state.get(CURRENT_KEY + ':letter') is None
+
+    def test_a_lost_stash_gives_up_without_a_rebuild(self, world):
+        assert app_state.claim(KEY, 'sent')
+        world['send_errors'] = [RuntimeError('down')]
+        assert tick()['results'][FOUNDER] == 'current:send_uncertain'
+        app_state.delete(CURRENT_KEY + ':letter')
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:gave_up'
+        assert world['sent'][-1]['subject'] == (
+            CURRENT_PREFIX + 'built, but may not have arrived')
+        assert len(world['shadow_calls']) == 1
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestCurrentLaneCustomerLettersFirst:
+    def test_a_customer_job_during_the_current_inbox_read_wins(self, world):
+        assert tick()['results'][FOUNDER] == 'sent'
+        world['on_fetch'] = lambda: world.update(in_flight=1)
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:yielded'
+        assert len(world['fetched']) == 2          # the inbox was read
+        assert world['shadow_calls'] == []         # but no model call
+        assert len(world['sent']) == 1             # and nothing mailed
+        assert od._BAKEOFF_LOCK.locked() is False
+        assert cst() == 'yielded:1'                # no attempt spent
+        world['on_fetch'] = None
+        world['in_flight'] = 0
+        assert tick(now=at(30))['results'][FOUNDER] == 'current:sent'
+        assert world['shadow_states_seen'] == ['started:1']
+        assert len(world['sent']) == 2
+
+    def test_a_letter_in_flight_skips_the_tick_for_either_lane(self, world):
+        assert tick()['results'][FOUNDER] == 'sent'
+        world['in_flight'] = 1
+        assert tick(now=at(15))['results'][FOUNDER] == 'letters_in_flight'
+        assert cst() is None and world['shadow_calls'] == []
+        assert od._BAKEOFF_LOCK.locked() is False
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestMissedNotesForBothLanes:
+    def test_every_unfinished_lane_gets_a_note_in_one_tick(self, world):
+        assert app_state.claim(KEY, 'started:1')
+        assert app_state.claim(CURRENT_KEY, 'built:2')
+        out = tick(now=AFTER)
+        assert out['results'][FOUNDER] == 'missed,current:missed'
+        assert [m['subject'] for m in world['sent']] == [
+            sld.MISSED_SUBJECT, CURRENT_PREFIX + 'none made it this morning']
+        assert [m['key'] for m in world['sent']] == [
+            KEY + ':missed', CURRENT_KEY + ':missed']
+        simple, current = world['sent']
+        assert simple['text'].startswith(
+            'No simple test letter made it to you this morning. '
+            'Last state: started:1')
+        assert current['text'].startswith(
+            "No test copy of today's letter made it to you this morning. "
+            'Last state: built:2')
+        assert 'may not have arrived' in current['text']
+        assert st() == 'missed' and cst() == 'missed'
+        assert world['built'] == [] and world['shadow_calls'] == []
+        assert world['fetched'] == []
+        # Once: later ticks say nothing more.
+        assert tick(now=AFTER + timedelta(minutes=15))['results'][
+            FOUNDER] == 'window_over'
+        assert len(world['sent']) == 2
+
+    def test_a_lane_that_never_got_a_turn_is_told_about(self, world):
+        assert app_state.claim(KEY, 'sent')
+        assert tick(now=AFTER)['results'][FOUNDER] == 'current:missed'
+        (mail,) = world['sent']
+        assert mail['subject'] == CURRENT_PREFIX + 'none made it this morning'
+        assert 'Last state: not started' in mail['text']
+        assert 'never got a turn' in mail['text']
+        assert cst() == 'missed' and st() == 'sent'
+        assert world['shadow_calls'] == []
+
+    def test_the_rule_reads_the_same_in_both_directions(self, world):
+        # Not a morning that can happen in order, but the rule is the
+        # same: a lane with no state is told when the other one began.
+        assert app_state.claim(CURRENT_KEY, 'started:1')
+        assert tick(now=AFTER)['results'][FOUNDER] == (
+            'missed,current:missed')
+        assert len(world['sent']) == 2
+
+    def test_a_day_that_never_began_gets_no_note(self, world):
+        assert tick(now=AFTER)['results'][FOUNDER] == 'window_over'
+        assert world['sent'] == [] and st() is None and cst() is None
+
+    def test_finished_lanes_get_no_note(self, world):
+        tick()
+        tick(now=at(15))
+        assert tick(now=AFTER)['results'][FOUNDER] == 'window_over'
+        assert len(world['sent']) == 2
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestMemoryIsTheSimpleLanesOnly:
+    def test_the_current_lane_has_no_run_file_to_restore_or_check(
+            self, monkeypatch, world):
+        calls = {'restore': 0, 'saved': 0}
+        monkeypatch.setattr(
+            sld, '_restore_memory',
+            lambda *a, **k: calls.update(restore=calls['restore'] + 1))
+        monkeypatch.setattr(
+            sld, '_memory_saved',
+            lambda *a, **k: calls.update(saved=calls['saved'] + 1) or True)
+        tick()
+        assert calls == {'restore': 1, 'saved': 1}
+        world['current_parsed'] = {
+            '_shadow_html': CURRENT_HTML, '_shadow_subject': CURRENT_SUBJECT,
+            '_run_saved': False}
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:sent'
+        assert calls == {'restore': 1, 'saved': 1}
+        assert _html.escape(sld.MEMORY_WARNING) not in (
+            world['sent'][1]['html'])
+        assert app_state.get(sld._artifact_key(USER_ID, LOCAL_DATE)) is None
+
+
+@pytest.mark.usefixtures('both_lanes')
+class TestSendShadowContract:
+    """The current lane leans on send_shadow_digest(send=False): it must
+    mail nobody and persist nothing. These run the REAL function with its
+    engine, renderer and artifact store replaced."""
+
+    @pytest.fixture
+    def real_shadow(self, monkeypatch, world):
+        import source_delivery_contract
+        seen = {'run': [], 'artifacts': [], 'controls': [], 'alerts': [],
+                'result': None}
+
+        def run(db, user_id, **kw):
+            seen['run'].append(dict(kw, user_id=user_id))
+            if seen['result'] is not None:
+                return seen['result']
+            return {'_model': kw.get('model'), '_email_count': 1}
+        monkeypatch.setattr(od, 'run_oneshot_digest', run)
+        monkeypatch.setattr(
+            od, 'render_oneshot_html',
+            lambda db, uid, parsed, base_url='': (
+                CURRENT_HTML, 'plain text', 'Soccer, Tuesday'))
+        monkeypatch.setattr(
+            od, 'save_shadow_artifact',
+            lambda email, subject, html: seen['artifacts'].append(
+                (subject, html)) or '/shadow/x.html')
+        monkeypatch.setattr(
+            source_delivery_contract, 'assert_source_controls',
+            lambda *a, **k: seen['controls'].append(k))
+        monkeypatch.setattr(
+            od, 'maybe_alert_failclosed',
+            lambda subject, body, **kw: seen['alerts'].append(subject))
+        monkeypatch.setattr(od, 'send_shadow_digest', _REAL_SEND_SHADOW)
+        return seen
+
+    def test_send_false_mails_nobody_and_persists_nothing(
+            self, world, real_shadow):
+        emails = [{'id': 'm1', 'subject': 'Practice moved'}]
+        parsed = od.send_shadow_digest(
+            FakeDb(), USER_ID, FOUNDER, emails=emails, days=2,
+            base_url='https://dailynest.io', model=sld.WRITER_MODEL,
+            send=False)
+        assert world['attempts'] == []             # nothing mailed
+        (run,) = real_shadow['run']
+        assert run['persist'] is False             # nothing persisted
+        assert run['model'] == sld.WRITER_MODEL and run['emails'] == emails
+        assert parsed['_shadow_subject'].startswith('[2.0 shadow ')
+        assert parsed['_shadow_subject'].endswith('] Soccer, Tuesday')
+        assert parsed['_shadow_html'].endswith(CURRENT_HTML)
+        assert '2.0 shadow of ' + FOUNDER in parsed['_shadow_html']
+        assert '_shadow_to' not in parsed
+
+    def test_send_true_is_the_only_thing_that_would_mail(
+            self, world, real_shadow):
+        od.send_shadow_digest(
+            FakeDb(), USER_ID, FOUNDER, emails=[], days=2, send=True)
+        assert len(world['attempts']) == 1
+
+    def test_the_current_lane_through_the_real_builder(
+            self, world, real_shadow):
+        assert tick()['results'][FOUNDER] == 'sent'
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:sent'
+        # Two mails: the simple letter and ours. The builder sent none.
+        assert [a['subject'] for a in world['attempts']] == [
+            '[Test: simple letter] Soccer, Tuesday',
+            CURRENT_PREFIX + 'Soccer, Tuesday']
+        html = world['sent'][1]['html']
+        assert '2.0 shadow of' not in html
+        assert 'Test letter, just for you.' in html
+        (run,) = real_shadow['run']
+        assert run['persist'] is False and run['model'] == sld.WRITER_MODEL
+        assert real_shadow['alerts'] == []
+
+    def test_a_failed_build_also_raises_the_shadow_failure_alert(
+            self, world, real_shadow):
+        """Known and kept: send_shadow_digest emails the founder its own
+        '2.0 shadow failed' alert on an engine error, beside this lane's
+        short note."""
+        assert tick()['results'][FOUNDER] == 'sent'
+        real_shadow['result'] = {'error': 'RuntimeError: boom'}
+        assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
+        assert real_shadow['alerts'] == [
+            f'DailyNest: 2.0 shadow failed for {FOUNDER}']
+        assert world['sent'][-1]['subject'] == (
+            CURRENT_PREFIX + 'could not be built today')
 
 
 # --------------------------------------------------------------------------
