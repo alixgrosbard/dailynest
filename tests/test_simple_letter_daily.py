@@ -107,8 +107,8 @@ def world(monkeypatch, tmp_path):
     # run files fall back to the folder beside it.
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
 
-    state = {'built': [], 'sent': [], 'attempts': [], 'fetched': [],
-             'lock_seen': [], 'states_seen': [], 'parsed': None,
+    state = {'built': [], 'models': [], 'sent': [], 'attempts': [],
+             'fetched': [], 'lock_seen': [], 'states_seen': [], 'parsed': None,
              'in_flight': 0, 'on_fetch': None, 'fetch_error': None,
              'send_errors': []}
 
@@ -124,8 +124,10 @@ def world(monkeypatch, tmp_path):
         state['augmented'] = (list(emails), children, one_brain)
         return list(emails)
 
-    def _build(db, user_id, user_email, emails, children, today_iso):
+    def _build(db, user_id, user_email, emails, children, today_iso,
+               model=None):
         state['built'].append((user_id, user_email, today_iso))
+        state['models'].append(model)
         state['lock_seen'].append(od._BAKEOFF_LOCK.locked())
         state['states_seen'].append(app_state.get(sld._key(user_id, today_iso)))
         if state['parsed'] is not None:
@@ -581,6 +583,13 @@ class TestTheEmail:
         assert 'The checker flagged this one' not in html
         assert _html.escape(sld.MEMORY_WARNING) not in html
 
+    def test_the_banner_says_claude_wrote_it(self, world):
+        tick()
+        mail = world['sent'][0]
+        assert 'written by Claude' in mail['html']
+        assert 'written by Claude' in mail['text']
+        assert 'written by Claude' in sld.BANNER_BODY
+
     def test_a_letter_without_a_body_tag_still_gets_the_banner(self, world):
         world['parsed'] = {'_shadow_html': '<p>Plain letter</p>',
                            '_shadow_subject': '[simple letter] Hello',
@@ -660,6 +669,60 @@ class TestCouldNotBuild:
         assert st() == 'noted'
         assert tick(now=at(15))['results'][FOUNDER] == 'already_done'
         assert len(world['sent']) == 1
+
+    def test_a_disabled_claude_account_opens_the_note_with_that(self, world):
+        world['parsed'] = {
+            'error': 'BadRequestError: Error code: 400 - This organization '
+                     'has been disabled.'}
+        assert tick()['results'][FOUNDER] == 'noted'
+        (mail,) = world['sent']
+        assert mail['subject'] == '[Test: simple letter] could not be built today'
+        assert mail['key'] == KEY + ':note'
+        assert mail['text'].startswith(sld.CLAUDE_OFF_SENTENCE)
+        assert mail['text'].startswith(
+            "Claude couldn't write it this morning: our Claude account "
+            'looks switched off, or its key was refused.')
+        # The technical reason is kept after it.
+        assert 'could not be built this morning' in mail['text']
+        assert 'This organization has been disabled' in mail['text']
+        assert st() == 'noted'
+
+    @pytest.mark.parametrize('error', [
+        'AuthenticationError: invalid x-api-key',
+        'PermissionDeniedError: forbidden',
+        'BadRequestError: Your credit balance is too low to access the API',
+        'RuntimeError: claude-opus-5-5 needs ANTHROPIC_API_KEY'])
+    def test_other_signs_of_a_switched_off_account_get_the_sentence(
+            self, world, error):
+        world['parsed'] = {'error': error}
+        assert tick()['results'][FOUNDER] == 'noted'
+        assert world['sent'][0]['text'].startswith(sld.CLAUDE_OFF_SENTENCE)
+
+    @pytest.mark.parametrize('error', [
+        'ValueError: boom', 'APITimeoutError: Request timed out.',
+        'JSONDecodeError: Expecting value',
+        # A Gmail token failure says "unauthorized" too; it is not Claude.
+        "RefreshError: ('unauthorized_client: Client is unauthorized to "
+        "retrieve access tokens', {'error': 'unauthorized_client'})",
+        '<HttpError 401 when requesting https://gmail.googleapis.com/gmail/'
+        'v1/users/me/messages returned "Unauthorized">'])
+    def test_a_plain_error_does_not_blame_the_account(self, world, error):
+        world['parsed'] = {'error': error}
+        assert tick()['results'][FOUNDER] == 'noted'
+        mail = world['sent'][0]
+        assert sld.CLAUDE_OFF_SENTENCE not in mail['text']
+        assert "Claude couldn't write it" not in mail['html']
+        assert mail['text'].startswith(
+            'The simple test letter could not be built this morning: ')
+
+    def test_the_account_check_reads_the_whole_reason_not_the_cut_one(
+            self, world):
+        world['parsed'] = {'error': 'x' * 290 + ' organization has been disabled'}
+        tick()
+        # The note cuts the reason at 300 characters; the check does not.
+        assert world['sent'][0]['text'].startswith(sld.CLAUDE_OFF_SENTENCE)
+        assert 'disabled' not in world['sent'][0]['text'].split(
+            'this morning: ', 1)[1]
 
     def test_an_inbox_read_error_sends_the_note(self, world):
         world['fetch_error'] = RuntimeError('gmail token revoked')
@@ -920,6 +983,85 @@ class TestMemoryAcrossDays:
         app_state.set(key, json.dumps(old))
         assert self.day(world, 0)['results'][FOUNDER] == 'sent'
         assert app_state.get(key) is not None
+
+
+# --------------------------------------------------------------------------
+# Claude writes it
+# --------------------------------------------------------------------------
+
+class TestClaudeWrites:
+    """Founder 2026-10-26: "yes change it to claude". The model is named by
+    the module and must reach the builder, and must never be remapped to
+    Grok by the xAI switch."""
+
+    def test_run_for_passes_the_claude_model_to_the_builder(self, world):
+        tick()
+        assert world['models'] == [sld.WRITER_MODEL]
+
+    def test_every_attempt_names_the_model(self, world):
+        world['parsed'] = {'error': 'boom'}
+        world['send_errors'] = [RuntimeError('resend down')]
+        tick()
+        world['parsed'] = None
+        tick(now=at(15))
+        assert world['models'] == [sld.WRITER_MODEL] * len(world['models'])
+        assert len(world['models']) == 2
+
+    def test_the_model_is_a_direct_claude_trial_never_remapped_to_grok(
+            self, monkeypatch):
+        assert sld.WRITER_MODEL in od.DIRECT_CLAUDE_TRIAL_MODELS
+        assert od.is_direct_claude_trial(sld.WRITER_MODEL)
+        monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+        assert od._oneshot_model(sld.WRITER_MODEL) == sld.WRITER_MODEL
+        # The default writer is the one that gets remapped; this is not it.
+        assert not od._oneshot_model(None).startswith('claude')
+
+    def test_a_missing_key_is_an_error_not_a_grok_letter(self, monkeypatch):
+        monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+        monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+        with pytest.raises(RuntimeError, match='needs ANTHROPIC_API_KEY'):
+            od._oneshot_client(sld.WRITER_MODEL)
+
+    def test_the_shadow_forwards_a_named_model(self, monkeypatch):
+        seen = []
+
+        def fake(*a, **kw):
+            seen.append(kw)
+            return {'error': 'stop'}
+        monkeypatch.setattr(sl, 'build_simple_letter', fake)
+        monkeypatch.setattr(sl, 'save_run', lambda *a, **k: None)
+        monkeypatch.setattr(sl, 'build_artifact', lambda *a, **k: {})
+        out = _REAL_SHADOW(None, 'u1', 'a@b.com', [], [], LOCAL_DATE,
+                           model='x')
+        assert out == {'error': 'stop'}
+        assert seen[0]['model'] == 'x'
+
+    def test_the_shadow_with_no_model_forwards_none(self, monkeypatch):
+        seen = []
+
+        def fake(*a, **kw):
+            seen.append(kw)
+            return {'error': 'stop'}
+        monkeypatch.setattr(sl, 'build_simple_letter', fake)
+        monkeypatch.setattr(sl, 'save_run', lambda *a, **k: None)
+        monkeypatch.setattr(sl, 'build_artifact', lambda *a, **k: {})
+        _REAL_SHADOW(None, 'u1', 'a@b.com', [], [], LOCAL_DATE)
+        assert seen[0]['model'] is None
+
+    def test_the_real_builder_runs_on_the_claude_model(
+            self, monkeypatch, world):
+        """End to end with the real builder and a fake client, with the Grok
+        switch on: the model the client is asked for is Claude's."""
+        client = _Client({'items': [_item()]})
+        asked = []
+        monkeypatch.setattr(od, '_simple_letter_shadow', _REAL_SHADOW)
+        monkeypatch.setattr(od, '_oneshot_client',
+                            lambda model: asked.append(model) or client)
+        monkeypatch.setattr(od, '_fetch_window_emails',
+                            lambda user_id, days, **kw: [dict(CONCERT)])
+        monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+        assert tick(db=MemoryDb())['results'][FOUNDER] == 'sent'
+        assert asked == [sld.WRITER_MODEL]
 
 
 # --------------------------------------------------------------------------

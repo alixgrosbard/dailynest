@@ -11,6 +11,9 @@ founder can lay it beside her real 7am letter and compare.
 
 What it is, and what it refuses to be:
 
+* Written by Claude (`WRITER_MODEL`, sent straight to Anthropic), not by the
+  live writer, which is Grok. If the Claude account is off the morning brings
+  a short note saying so, never a letter written by someone else.
 * Founder only (`ALLOWLIST`). Volunteers need a code change to the list and
   a decision on who receives their copy: today every copy goes to the
   founder's own address (`oneshot_digest.shadow_recipient()`), never to the
@@ -63,6 +66,11 @@ ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 # exclusive): after the overnight work, well before the real letter.
 LOCAL_START_HOUR = 4
 LOCAL_END_HOUR = 6
+
+# Founder 2026-10-26: "yes change it to claude". A direct Claude trial model
+# (oneshot_digest.DIRECT_CLAUDE_TRIAL_MODELS), so the Grok switch does not
+# remap it to Grok.
+WRITER_MODEL = 'claude-opus-5-5'
 
 # Builds that may be started, and sends of a built letter that may be
 # tried, for one family on one local day.
@@ -139,9 +147,9 @@ def _is_inactive(user):
 # ---------------------------------------------------------------------------
 
 BANNER_TITLE = 'Test letter, just for you.'
-BANNER_BODY = ('This is the simple letter built from your inbox this '
-               'morning. Your real DailyNest letter still comes at its '
-               'usual time, unchanged. Compare the two.')
+BANNER_BODY = ('This is the simple letter, written by Claude from your '
+               'inbox this morning. Your real DailyNest letter still comes '
+               'at its usual time, unchanged. Compare the two.')
 MEMORY_WARNING = ("Tomorrow's memory did not save, so tomorrow's test "
                   "letter may forget older items.")
 
@@ -351,12 +359,32 @@ def _memory_saved(parsed, user_id, user_email, local_date):
 # One run
 # ---------------------------------------------------------------------------
 
+CLAUDE_OFF_SENTENCE = ("Claude couldn't write it this morning: our Claude "
+                       'account looks switched off, or its key was refused.')
+# The judge's list minus its bare 'unauthorized', which a Gmail token
+# failure says too.
+_CLAUDE_OFF_PHRASES = (
+    'organization has been disabled', 'organization is disabled',
+    'authenticationerror', 'permissiondeniederror', 'invalid x-api-key',
+    'invalid api key', 'invalid_api_key', 'credit balance is too low',
+    'needs anthropic_api_key')
+
+
+def _claude_unavailable(reason):
+    """Does this failure read like the Claude account being off: disabled,
+    key missing or refused, credit too low? `reason` is the failure text."""
+    text = str(reason or '').lower()
+    return any(phrase in text for phrase in _CLAUDE_OFF_PHRASES)
+
+
 def _could_not_build(key, user_email, attempt, reason):
     """The build failed (not the send): one short note. If the note itself
     fails the state is left at started:N, so a later tick retries."""
     why = str(reason or 'unknown error')[:300]
     _log(f'build failed for {user_email}: {why}')
     sentence = 'The simple test letter could not be built this morning: ' + why
+    if _claude_unavailable(reason):
+        sentence = CLAUDE_OFF_SENTENCE + ' ' + sentence
     if _send_note(user_email, FAILURE_SUBJECT, sentence, key + ':note'):
         _close(key, 'noted')
         return 'noted'
@@ -395,7 +423,8 @@ def run_for(db, user_id, user_email, local_date, attempt=1):
         _log(f'building for {user_email} emails={len(emails or [])} '
              f'attempt={attempt}')
         parsed = od._simple_letter_shadow(
-            db, user_id, user_email, emails, children, local_date) or {}
+            db, user_id, user_email, emails, children, local_date,
+            model=WRITER_MODEL) or {}
         if parsed.get('error'):
             raise RuntimeError(str(parsed['error']))
         shadow_html = parsed.get('_shadow_html')

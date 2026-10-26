@@ -16164,7 +16164,7 @@ SIMPLE_LETTER_WRITER = 'simple'
 
 
 def _simple_letter_shadow(db, user_id, user_email, emails, children,
-                          today_iso):
+                          today_iso, model=None):
     """The simple letter for the bake-off: build, print it with the
     letter's own renderer, audit what was printed against what was checked
     (both ways), save the HTML under /admin/oneshot-shadows AND one JSON
@@ -16177,7 +16177,8 @@ def _simple_letter_shadow(db, user_id, user_email, emails, children,
     try:
         import simple_letter
         parsed = simple_letter.build_simple_letter(
-            db, user_id, user_email, list(emails or []), children, today_iso)
+            db, user_id, user_email, list(emails or []), children, today_iso,
+            model=model)
         if parsed.get('error'):
             simple_letter.save_run(
                 user_email, simple_letter.build_artifact(parsed))
