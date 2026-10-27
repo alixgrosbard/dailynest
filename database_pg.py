@@ -1310,18 +1310,22 @@ class PostgresDatabase:
             row = cursor.fetchone()
         return dict(row) if row else None
 
-    def gmail_renewal_engagement(self, user_id: str, expiry_date: str) -> Dict:
+    def gmail_renewal_engagement(self, user_id: str, expiry_date: str, *,
+                               campaign: str = 'gmail_renewal', episode_id: str = None) -> Dict:
+        """Exact receipt episode; recovery button visits have no episode proof."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM lifecycle_sends s JOIN email_events e
                       ON e.resend_message_id = s.provider_message_id
-                    WHERE s.user_id = %s AND s.campaign = 'gmail_renewal'
+                    WHERE s.user_id = %s AND s.campaign = %s
                       AND s.episode_id = %s AND e.event_type = 'email.opened'
                 )
-            """, (user_id, expiry_date))
+            """, (user_id, campaign, episode_id if episode_id is not None else expiry_date))
             row = cursor.fetchone()
+        if campaign != 'gmail_renewal':
+            return {'opened': bool(row[0]), 'clicked': None}
         outreach = self.get_gmail_renewal_outreach(user_id, expiry_date)
         notice = self.get_gmail_renewal_cycle(user_id, expiry_date)
         return {'opened': bool(row[0]),
@@ -5049,10 +5053,12 @@ class PostgresDatabase:
         constraint).
 
         Side effect: when event_type == 'email.opened', denormalizes
-        first-open onto the matching digest_history row."""
+        first-open onto the matching digest_history row. saved=True means
+        committed or confirmed duplicate; a failed save must be retried."""
         out = {'inserted': False, 'matched_digest_history_id': None}
         if not resend_event_id or not event_type:
             return out
+        out['saved'] = False
 
         digest_history_id = None
         user_id = None
@@ -5082,8 +5088,9 @@ class PostgresDatabase:
                     if row:
                         digest_history_id = row['id']
                         user_id = row['user_id']
-        except Exception as e:
-            print(f"[email_event] match failed: {e}")
+        except Exception:
+            print("[email_event] digest lookup failed; event not saved")
+            return out
 
         try:
             with self._connection() as conn:
@@ -5101,10 +5108,9 @@ class PostgresDatabase:
                      (user_agent or '')[:500] or None,
                      occurred_at, (raw_payload or '')[:4000] or None),
                 )
-                if cur.rowcount > 0:
-                    out['inserted'] = True
+                inserted = cur.rowcount > 0
 
-                if out['inserted'] and event_type == 'email.opened' and digest_history_id:
+                if inserted and event_type == 'email.opened' and digest_history_id:
                     cur.execute(
                         """UPDATE digest_history
                            SET opens_count = COALESCE(opens_count, 0) + 1,
@@ -5112,8 +5118,10 @@ class PostgresDatabase:
                            WHERE id = %s""",
                         (occurred_at, digest_history_id),
                     )
-        except Exception as e:
-            print(f"[email_event] insert failed: {e}")
+            out['inserted'] = inserted
+            out['saved'] = True
+        except Exception:
+            print("[email_event] save failed; event not saved")
 
         out['matched_digest_history_id'] = digest_history_id
         return out

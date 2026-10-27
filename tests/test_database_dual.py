@@ -3165,6 +3165,38 @@ def test_record_email_event_is_idempotent(db):
     result2 = db.record_email_event("evt-1", "email.delivered", recipient_email="p@x.com")
     assert result1['inserted'] is True
     assert result2['inserted'] is False
+    assert result1['saved'] is True
+    assert result2['saved'] is True
+
+
+def test_record_email_event_save_failure_is_explicit_and_does_not_log_private_data(db, monkeypatch, capsys):
+    from contextlib import contextmanager
+    @contextmanager
+    def unavailable():
+        raise RuntimeError('private recipient payload')
+        yield
+    monkeypatch.setattr(db, '_connection', unavailable)
+    result = db.record_email_event('evt-unavailable', 'email.opened')
+    assert result['saved'] is False and result['inserted'] is False
+    assert 'private recipient payload' not in capsys.readouterr().out
+
+
+def test_recovery_engagement_isolates_campaign_and_full_episode(db):
+    uid = _make_user(db)
+    episode = '2026-10-01T12:00:00+00:00'
+    for index, (campaign, key) in enumerate([
+        ('gmail_renewal', '2026-10-01'),
+        ('gmail_renewal_recovery', '2026-10-01T08:00:00+00:00'),
+        ('gmail_renewal_recovery', episode),
+    ]):
+        db.insert_lifecycle_send(id=f'send-{index}', user_id=uid, campaign=campaign,
+            step='recovery_1', episode_id=key, send_status='sent', provider_message_id=f'provider-{index}')
+    db.record_email_event('wrong-campaign', 'email.opened', resend_message_id='provider-0')
+    db.record_email_event('wrong-episode', 'email.opened', resend_message_id='provider-1')
+    kwargs = {'campaign': 'gmail_renewal_recovery', 'episode_id': episode}
+    assert db.gmail_renewal_engagement(uid, '2026-10-01', **kwargs) == {'opened': False, 'clicked': None}
+    db.record_email_event('right-episode', 'email.opened', resend_message_id='provider-2')
+    assert db.gmail_renewal_engagement(uid, '2026-10-01', **kwargs) == {'opened': True, 'clicked': None}
 
 
 def test_record_email_event_matches_by_resend_message_id(db):

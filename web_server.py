@@ -4421,13 +4421,53 @@ def renew_gmail(token):
     return resp
 
 
+def _gmail_renewal_private_response(body, status=200):
+    response = make_response(body, status)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    return response
+
+
+def _gmail_renewal_admin_authorized():
+    import hmac
+    expected = os.environ.get('ADMIN_KEY', '')
+    supplied = request.args.get('key', '')
+    return bool(expected and hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8')))
+
+
+@app.route('/admin/gmail-renewal-customers')
+def admin_gmail_renewal_customers():
+    """Private full-account customer coverage; no customer action or send."""
+    if not _gmail_renewal_admin_authorized():
+        return _gmail_renewal_private_response({'error': 'not found'}, 404)
+    output_format = request.args.get('format', 'html').lower()
+    if output_format not in ('html', 'table', 'json'):
+        return _gmail_renewal_private_response({'error': 'format must be html, table, or json'}, 400)
+    target_day = request.args.get('date') or None
+    if target_day:
+        from datetime import date
+        try:
+            target_day = date.fromisoformat(target_day)
+        except ValueError:
+            return _gmail_renewal_private_response({'error': 'date must use YYYY-MM-DD'}, 400)
+    try:
+        from gmail_renewal_customer_tracker import build_customer_tracker
+        tracker = build_customer_tracker(Database(), target_day=target_day)
+        body = tracker if output_format == 'json' else render_template('admin_gmail_renewals.html', tracker=tracker)
+    except Exception:
+        # Never present a partial account census as a successful full read.
+        return _gmail_renewal_private_response({'error': 'Customer renewal coverage is unavailable. No complete account census was produced.'}, 503)
+    return _gmail_renewal_private_response(body)
+
+
 @app.route('/admin/gmail-renewals')
 def admin_gmail_renewals():
     """Private read-only view of notice, click, and consent status."""
-    import hmac
-    expected = os.environ.get('ADMIN_KEY', '')
-    if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
-        return {'error': 'not found'}, 404
+    if request.args.get('format', '').lower() in ('html', 'table'):
+        return admin_gmail_renewal_customers()
+    if not _gmail_renewal_admin_authorized():
+        return _gmail_renewal_private_response({'error': 'not found'}, 404)
     from datetime import date
     from gmail_renewal_tracking import build_renewal_roster
     db = Database()
@@ -4450,8 +4490,9 @@ def admin_gmail_renewals():
         row['deadline_source'] == 'signup_estimate' for row in roster)
     summary['google_notice_candidates'] = sum(
         row['deadline_source'] == 'google_notice' for row in roster)
-    return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
-            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
+    return _gmail_renewal_private_response(
+        {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
+         'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'})
 
 
 @app.route('/fix-account')
@@ -11187,7 +11228,8 @@ def resend_webhook():
     For email.opened: stamps opened_at + bumps opens_count on the matching
     digest_history row, so per-customer last-opened is one column read
     away on /admin. For all events: writes a row to email_events with
-    raw payload preserved (best-effort, capped at 4KB).
+    raw payload preserved (capped at 4KB). A save failure returns 503 so
+    Resend retries; a confirmed duplicate is safe to acknowledge.
     """
     secret_str = (os.environ.get('RESEND_WEBHOOK_SECRET') or '').strip()
     raw_body = request.get_data() or b''
@@ -11261,9 +11303,9 @@ def resend_webhook():
     primary_recipient = recipients[0].lower() if recipients else None
 
     # Use svix-id as the idempotency key (Resend's webhook event id).
-    db = Database()
     try:
-        db.record_email_event(
+        db = Database()
+        result = db.record_email_event(
             resend_event_id=svix_id or f"{event_type}:{resend_message_id}:{occurred_at}",
             event_type=event_type,
             recipient_email=primary_recipient,
@@ -11272,9 +11314,12 @@ def resend_webhook():
             user_agent=request.headers.get('User-Agent', '')[:200],
             raw_payload=raw_body.decode('utf-8', errors='replace')[:4000],
         )
-    except Exception as e:
-        print(f"[resend_webhook] record_email_event failed: {e}")
-        # Don't 500 — we don't want Resend to retry on our internal errors.
+        if not result.get('saved'):
+            return {'error': 'event not saved'}, 503
+    except Exception:
+        # Exceptions can contain private payloads or bound recipient values.
+        print("[resend_webhook] event save failed")
+        return {'error': 'event not saved'}, 503
     return {'ok': True}
 
 

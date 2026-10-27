@@ -7235,17 +7235,25 @@ class Database:
                 "ORDER BY created_at DESC LIMIT 1", (user_id,)).fetchone()
             return dict(row) if row else None
 
-    def gmail_renewal_engagement(self, user_id: str, expiry_date: str) -> Dict:
-        """Reported open and button visit for this outreach cycle only."""
+    def gmail_renewal_engagement(self, user_id: str, expiry_date: str, *,
+                               campaign: str = 'gmail_renewal', episode_id: str = None) -> Dict:
+        """Provider open for one exact campaign/episode, plus attributable button visits.
+
+        Recovery receipts use the full reauth timestamp as their episode key.
+        Date-only signed visit markers cannot prove a recovery episode, so their
+        recovery value is unknown rather than an inferred button visit.
+        """
         with self._connection() as conn:
             row = conn.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM lifecycle_sends s JOIN email_events e
                       ON e.resend_message_id = s.provider_message_id
-                    WHERE s.user_id = ? AND s.campaign = 'gmail_renewal'
+                    WHERE s.user_id = ? AND s.campaign = ?
                       AND s.episode_id = ? AND e.event_type = 'email.opened'
                 )
-            """, (user_id, expiry_date)).fetchone()
+            """, (user_id, campaign, episode_id if episode_id is not None else expiry_date)).fetchone()
+        if campaign != 'gmail_renewal':
+            return {'opened': bool(row[0]), 'clicked': None}
         outreach = self.get_gmail_renewal_outreach(user_id, expiry_date)
         notice = self.get_gmail_renewal_cycle(user_id, expiry_date)
         return {'opened': bool(row[0]),
@@ -12310,11 +12318,14 @@ class Database:
         opens_count incremented. Lookup is by resend_message_id when
         present, else by recipient_email + sent_at within 7 days.
 
-        Returns {'inserted': bool, 'matched_digest_history_id': str|None}.
+        Valid events return saved=True only after durable save or confirmed
+        duplicate. A failed save returns saved=False and must be retried.
+        The event and first-open counter update commit together.
         """
         out = {'inserted': False, 'matched_digest_history_id': None}
         if not resend_event_id or not event_type:
             return out
+        out['saved'] = False
 
         # Match to digest_history row, prefer message_id then email window.
         digest_history_id = None
@@ -12349,31 +12360,32 @@ class Database:
                     if row:
                         digest_history_id = row['id']
                         user_id = row['user_id']
-        except Exception as e:
-            print(f"[email_event] match failed: {e}")
+        except Exception:
+            # Database exceptions may contain bound recipient/payload values.
+            print("[email_event] digest lookup failed; event not saved")
+            return out
 
         try:
             with self._connection() as conn:
                 cur = conn.cursor()
                 cur.execute(
-                    """INSERT OR IGNORE INTO email_events
+                    """INSERT INTO email_events
                        (resend_event_id, resend_message_id, event_type,
                         recipient_email, digest_history_id, user_id,
                         user_agent, occurred_at, raw_payload)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(resend_event_id) DO NOTHING""",
                     (resend_event_id, resend_message_id, event_type,
                      (recipient_email or '').lower() or None,
                      digest_history_id, user_id,
                      (user_agent or '')[:500] or None,
                      occurred_at, (raw_payload or '')[:4000] or None),
                 )
-                if cur.rowcount > 0:
-                    out['inserted'] = True
-                conn.commit()
+                inserted = cur.rowcount > 0
 
                 # Denormalize first-open onto digest_history for fast
                 # per-customer reads on /admin without join.
-                if out['inserted'] and event_type == 'email.opened' and digest_history_id:
+                if inserted and event_type == 'email.opened' and digest_history_id:
                     cur.execute(
                         """UPDATE digest_history
                            SET opens_count = COALESCE(opens_count, 0) + 1,
@@ -12381,9 +12393,10 @@ class Database:
                            WHERE id = ?""",
                         (occurred_at, digest_history_id),
                     )
-                    conn.commit()
-        except Exception as e:
-            print(f"[email_event] insert failed: {e}")
+            out['inserted'] = inserted
+            out['saved'] = True
+        except Exception:
+            print("[email_event] save failed; event not saved")
 
         out['matched_digest_history_id'] = digest_history_id
         return out
