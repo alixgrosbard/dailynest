@@ -1,0 +1,2380 @@
+"""The verified reader (phase 1, SHADOW ONLY): the new way DailyNest reads a
+family's email and keeps their list of kid items.
+
+Today's letter is one model's read of a two-day window, reshaped by dozens
+of rule, fold and editor steps, with loose saved rows as memory. That is
+how a letter ends up with a wrong date or keeps telling a parent to RSVP to
+a party she already answered. The new design has five parts, each with one
+job:
+
+    INBOX COPY -> ITEM STORE -> ONE READER -> CODE CHECKS -> TODAY'S LAYOUT
+
+* INBOX COPY. New mail since a saved cursor, not a fixed two-day window.
+  The cursor only moves past messages the reader gave a decision on, so a
+  missed day or a failed read catches up with no gap. The first run reads
+  back 120 days of kid mail in batches (the "cold read"). The originals
+  behind every open item are kept (encrypted) so re-reading an old source
+  costs no Gmail call. Our own letters are never evidence.
+* ITEM STORE. One card per real-world thing: kind, kid, title, and every
+  fact (start, end, time, place, deadline, repeat) stored as
+  {value, message id, exact quote, message time}. An item lives until it is
+  over. Kept per family in `app_state` (the database that sits on the
+  persistent disk), the same place the letter ledger shadow keeps its JSON.
+* ONE READER. One Claude call per family per day (Anthropic direct,
+  streaming). It returns CHANGES only (new / update / same_as / close /
+  cancel), every fact with a message id and an exact quote.
+* CODE CHECKS. Code verifies, never rewrites: the quote is in the cited
+  message (and not only in a reply header or quoted "On ... wrote" text);
+  the date, time or place is in the quote (relative words read from that
+  message's sent date); a deadline follows a deadline word; the weekday
+  agrees; an end date sits inside a quoted range; a newer email wins; her
+  own sent mail and any question never supply a date, time or place; a
+  failed fact is BLANKED and the item stays. Nothing is ever deleted.
+* TODAY'S LAYOUT. Verified, open, due items go into today's one-brain
+  renderer (the same sections, weather, buttons, kid pills and See email
+  links), in a read-only, no-model, no-persist, no-send render. The editing
+  steps that reshape a letter after the writer are skipped.
+
+Phase 1 sends nothing to anyone. `verified_reader_daily.py` is the runner:
+a 15-minute scheduler tick that builds one shadow letter per family per
+local day and keeps the rendered HTML, a store snapshot and a run report as
+a shadow artifact. Flag ``VERIFIED_READER_SHADOW`` (default OFF).
+
+`run_step` is the one entry the runner calls. It never raises: it returns a
+report dict, with ``error`` set on failure.
+"""
+import json
+import math
+import os
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parseaddr
+from zoneinfo import ZoneInfo
+
+import date_reader
+import simple_letter as sl
+
+VERSION = 1
+DEFAULT_MODEL = 'claude-opus-5-5'
+MODEL_ENV = 'VERIFIED_READER_MODEL'
+MAX_TOKENS = 40000
+
+BODY_CAP = 20000            # characters of one message's own words
+ATTACH_CAP = 30000          # characters of an attachment's extracted text
+QUOTED_TAIL_CAP = 3000      # a quoted reply tail is kept, but only this much
+BULK_CAP = 600              # an obvious bulk message is shortened to this
+COLD_DAYS = 120
+COLD_BATCH_CHARS = 520000   # ~140k tokens of mail per cold batch (plus rules and index)
+COLD_MAX_EMAILS = 500
+PROMPT_CHAR_BUDGET = 640000
+STRIP_DAYS = 70             # the calendar strip the reader reads dates off
+OVERDUE_TODO_DAYS = 3       # a to-do this far past due is no longer offered
+CLOSED_KEEP_DAYS = 60       # closed items stay linkable this long
+CACHE_KEEP_DAYS = 30        # an original is kept this long after its item closes
+SOURCE_FETCH_MAX = 40       # originals fetched from Gmail in one run
+SOURCE_FETCH_SECONDS = 60
+MAX_MSG_FAILS = 3           # a message that fails this often is flagged
+GATHER_CAP = 300
+HORIZON_DAYS = 60           # how far ahead the renderer shows events
+KEEP_RUNS = 20
+
+FACT_FIELDS = ('start', 'end', 'time', 'place', 'deadline', 'repeat')
+# Facts that name a day, a clock or a place: only fresh, un-quoted words of
+# someone else's message may supply them.
+_STRICT_FIELDS = ('start', 'end', 'deadline', 'time', 'place', 'repeat')
+
+# ---------------------------------------------------------------------------
+# The reader's rules (ported from the prototype's rules_v3.txt). The kid
+# names are filled in per family; nothing else is family-specific.
+# ---------------------------------------------------------------------------
+
+RULES = """You read a parent's email and keep her family's list of kid items up to date. An item is one real-world thing for
+her kids: an EVENT (something happens), a TODO (she must do something: RSVP, sign up, pay, return a form, bring
+something), or a CHANGE is expressed as an update/cancel of an item. Today's date and the calendar strip are above.
+You are given: the OPEN ITEMS index (each fact with the words that support it), the original emails behind those
+items, and NEW MAIL since the last read. Messages are labelled M1, M2... with their Sent time. Items are labelled
+I1, I2...; name new items N1, N2...
+
+Rules:
+1. Every date, time, place, deadline and kid needs a quote: words copied EXACTLY (character for character) from one
+   message, cited by its M-label. Keep quotes short (a phrase or one sentence). No quote -> null. Null is fine; a
+   wrong date is the worst mistake.
+2. An event's day and a to-do's deadline are different facts. A deadline exists only where the words say due, by,
+   before, deadline, no later than, until, closes, or "RSVP/register/pay/return/reply by". "Party Nov 8, RSVP by
+   Oct 14": event Nov 8, to-do deadline Oct 14. A to-do with no such words has deadline null, even when its event has
+   a date. Link a to-do to its event with event_of.
+3. Deadline type copies the words: "by / due / no later than X" is "by"; "before X" is "before" (keep X as written,
+   never subtract a day); "on X" is "on".
+4. Read each thread oldest to newest, and all mail by its Sent time. When a newer message changes, moves, cancels or
+   confirms something, the item takes the newer facts, keeps its I-label, and lists the change in "moved". A newer
+   message that leaves a fact out does not erase it. A change can arrive in a different thread from the original.
+5. Resolve tomorrow / this Friday / next week / a bare weekday from the Sent date of the message that says it, using
+   the calendar strip. A Sent date, a reminder's own date, or a reply header ("On Tue, Oct 20 ... wrote") is never an
+   event date.
+6. A weekday and a date must agree on the strip. If the email's weekday and date disagree, set the date null and
+   certainty "planned", and say so in note.
+7. An end date only when the message states a range ("Nov 5-6", "through Nov 9"). "6-9 PM" is a time on one day.
+8. A repeating thing ("Sundays 9:30", "every Wednesday through Dec 16") is ONE item with repeat; never list dated
+   copies. A cancelled single week of it is its own CHANGE item (cancel with a quote).
+9. Goal, hope, plan to, tentatively, TBD, pending, tryouts-not-yet-decided: certainty "planned". Quote the word.
+10. The same real-world thing as an existing item (reworded, rescheduled, reminded) uses that item's I-label, never
+    a new N-label. Different kids or occasions are different items.
+11. Return every open item exactly once: "unchanged" when nothing new applies. "close" only when a message says done,
+    received, paid, full, or over, or its day has passed with nothing left to do; "cancel" only on a message saying
+    cancelled; quote it. Silence never closes. Her own sent reply that answers an ask (e.g. RSVP yes/no) closes that
+    to-do (quote her words).
+    Her own reply of "unsubscribe", "remove me" or "not interested" to a sender closes that sender's open to-dos
+    (quote her words).
+12. Name a kid only when the message names them, or a stated grade/class fits exactly one kid; quote it. Whole
+    household or school-wide = "Family". Otherwise "".
+13. Include kid events through the next 120 days and every still-open obligation, however old its email. Leave out
+    ads, receipts with nothing to do, adult-only events, and other families' logistics that need nothing from her.
+    A school, class or parent-association newsletter or announcement lists many things: every event or request in it
+    dated within the next 120 days that is for her kids' grade or class, or open to the whole school or all families,
+    is its own item (kid "Family" when school-wide), even when optional. That includes no school, no bus service,
+    early dismissal, and drop-off or sign-up deadlines. Leave out items for other grades. A message already linked to
+    one item can still hold other items; check every line of it.
+14. Every NEW message gets a decision: the item labels it touched, or "no_kid_content" with a short reason.
+15. Quoted reply text inside a message ("> ..." lines, or everything after "On <date> ... wrote:") is as old as the
+    message it quotes. Never use it to set or change a fact; cite the original message when it is shown. A FORWARDED
+    message ("Forwarded message" block) IS a valid source, but it is as old as the forwarded original's own date.
+16. Her own sent messages, and any sentence that is a question or a proposal ("could we do the 9th?"), can confirm,
+    decline or close something, but never supply a date, time or place.
+17. When one sentence holds two or more dates or times (doors vs start, RSVP-by vs party, sent day vs event), use the
+    one whose role matches the field and say the roles in note. A move must be stated as a move ("moved to",
+    "rescheduled", "new date", "instead of", "will now be"); a later email describing a different part of a schedule
+    is not a move. When unsure whether something moved, keep the old fact, set certainty "planned", and say why in note.
+
+Answer with ONE JSON object only, no prose, in this shape:
+{"messages":[{"m":"M3","decision":"items","items":["I2","N1"]},{"m":"M4","decision":"no_kid_content","reason":"..."}],
+ "items":[
+  {"ref":"I2","action":"unchanged"},
+  {"ref":"I5","action":"update", ...full current item fields below..., "moved":[{"field":"start","from":"2026-11-06","to":"2026-11-30","q_from":{"m":"M1","q":"..."},"q_to":{"m":"M9","q":"..."}}]},
+  {"ref":"I7","action":"close"|"cancel","evidence":{"status":{"m":"M8","q":"..."}}},
+  {"ref":"N1","action":"new"|"same_as","same_as":"I4"(only for same_as),
+   "kind":"event"|"todo","title":"short title","kid":{KID_ENUM},
+   "start":"YYYY-MM-DD"|null,"end":"YYYY-MM-DD"|null,"time":"3:30 PM"|null,"place":"..."|null,
+   "deadline":{"date":"YYYY-MM-DD","type":"by"|"before"|"on"}|null,
+   "repeat":{"weekdays":["Wed"],"from":"YYYY-MM-DD"|null,"until":"YYYY-MM-DD"|null}|null,
+   "event_of":"I6"|"N2"|null,"certainty":"confirmed"|"planned","note":"one short helpful line"|null,
+   "evidence":{"start":{"m":"M3","q":"exact words"},"end":{...},"time":{...},"place":{...},"deadline":{...},"kid":{...},"repeat":{...}}}
+ ]}
+For "update", give the item's full current fields and evidence for every fact (copy the old evidence for facts that
+did not change).
+"""
+
+COLD_NOTE = ('THIS IS AN OLDER-MAIL READ-BACK. The messages below are older mail, read once to build the list. '
+             'Make items only for things still ahead of TODAY or obligations still open; leave out anything '
+             'already over. Everything else in the rules applies.')
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+def _log(message):
+    print(f'[verified-reader] {message}')
+
+
+def norm(s):
+    """Casefolded, smart punctuation flattened, whitespace collapsed: the
+    one reading used for 'is this quote in that message'."""
+    s = (s or '').replace('’', "'").replace('‘', "'").replace('“', '"')
+    s = s.replace('”', '"').replace('–', '-').replace('—', '-').replace('\xa0', ' ')
+    return re.sub(r'\s+', ' ', s).strip().lower()
+
+
+def msg_text(m):
+    return f"{m.get('subject', '')}\n{m.get('body', '')}"
+
+
+def zone_for(name):
+    try:
+        return ZoneInfo(name or 'America/New_York')
+    except Exception:
+        return ZoneInfo('America/New_York')
+
+
+def reader_model():
+    """The model that reads. Anthropic direct; env VERIFIED_READER_MODEL
+    may change it."""
+    return (os.environ.get(MODEL_ENV) or '').strip() or DEFAULT_MODEL
+
+
+def _day(value):
+    try:
+        return date.fromisoformat(str(value or '')[:10])
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# The family: roster, owner addresses, one context object
+# ---------------------------------------------------------------------------
+
+def _grade_text(child):
+    for key in ('current_grade', 'grade'):
+        value = child.get(key)
+        if value is None or value == '':
+            continue
+        try:
+            import oneshot_digest
+            label = oneshot_digest._grade_label({'grade': value})
+            if label:
+                return label
+        except Exception:
+            pass
+        return str(value)
+    return ''
+
+
+def roster_lines(children):
+    """One line per kid: name, nicknames, grade, class, school, programs."""
+    lines = []
+    for c in children or []:
+        name = str((c or {}).get('name') or '').strip()
+        if not name:
+            continue
+        bits = [name + ':']
+        parts = []
+        nick = c.get('nicknames') or []
+        if isinstance(nick, str):
+            nick = [nick]
+        nick = [str(n).strip() for n in nick if str(n).strip()]
+        if nick:
+            parts.append('also called ' + ', '.join(nick))
+        grade = _grade_text(c)
+        if grade:
+            parts.append(grade)
+        cls = str(c.get('class_identifier') or c.get('class_name') or '').strip()
+        if cls:
+            parts.append('class ' + cls)
+        school = str(c.get('school') or '').strip()
+        if school:
+            parts.append(school)
+        camp = str(c.get('camp') or '').strip()
+        if camp:
+            parts.append('camp/programs: ' + camp)
+        lines.append(' '.join(bits) + ' ' + ', '.join(parts) if parts else name)
+    return lines or ['(no kids on file)']
+
+
+def kid_names(children):
+    return [str((c or {}).get('name') or '').strip() for c in children or []
+            if str((c or {}).get('name') or '').strip()]
+
+
+def kid_enum(names):
+    """The schema's kid choice, from the family's own roster."""
+    return '|'.join([json.dumps(n) for n in names] + ['"Family"', '""'])
+
+
+# Words every school name has: they say nothing about THIS family's school.
+_GENERIC_SCHOOL_WORDS = frozenset({
+    'school', 'schools', 'academy', 'elementary', 'middle', 'high', 'the', 'and', 'for', 'day',
+    'class', 'grade', 'public', 'private', 'preschool', 'center', 'learning', 'community'})
+MIN_SKIP_REASON = 6          # a skipped message that names a kid needs a reason this long
+
+
+class Ctx:
+    """Everything about the family a check or a bundle needs."""
+
+    def __init__(self, user_id='', email='', tz='America/New_York',
+                 children=None, owner_addresses=()):
+        self.user_id = str(user_id or '')
+        self.email = str(email or '').strip().lower()
+        self.tz = tz if isinstance(tz, ZoneInfo) else zone_for(tz)
+        self.children = [c for c in (children or []) if (c or {}).get('name')]
+        self.names = kid_names(self.children)
+        self.roster = roster_lines(self.children)
+        owners = {self.email} if self.email else set()
+        owners.update(str(a).strip().lower() for a in owner_addresses if a)
+        self.owner_addresses = {a for a in owners if a}
+        words = set()
+        for c in self.children:
+            for key in ('name', 'school', 'class_identifier', 'class_name'):
+                for w in re.findall(r'[a-z0-9]{3,}', norm(c.get(key))):
+                    if w not in _GENERIC_SCHOOL_WORDS:
+                        words.add(w)
+            nick = c.get('nicknames') or []
+            for n in ([nick] if isinstance(nick, str) else nick):
+                for w in re.findall(r'[a-z0-9]{3,}', norm(n)):
+                    words.add(w)
+        self.family_words = words
+
+    def kid_aliases(self, name):
+        """The kid's name and nicknames, normalized."""
+        out = {norm(name)}
+        for c in self.children:
+            if norm(c.get('name')) != norm(name):
+                continue
+            nick = c.get('nicknames') or []
+            for n in ([nick] if isinstance(nick, str) else nick):
+                if norm(n):
+                    out.add(norm(n))
+        return {a for a in out if a}
+
+
+def is_owner_sender(sender, ctx):
+    addr = parseaddr(str(sender or ''))[1].strip().lower()
+    if addr and addr in ctx.owner_addresses:
+        return True
+    return any(a and a in str(sender or '').lower() for a in ctx.owner_addresses)
+
+
+# ---------------------------------------------------------------------------
+# Messages
+# ---------------------------------------------------------------------------
+
+def _is_ours(em):
+    """Our own letters, confirmations and round-ups: never evidence."""
+    try:
+        import oneshot_digest
+        return bool(oneshot_digest._is_daily_nest_generated_email(em))
+    except Exception:
+        addr = parseaddr(str((em or {}).get('sender') or (em or {}).get('from')
+                             or ''))[1].strip().lower()
+        return addr.endswith('@dailynest.io')
+
+
+_ON_WROTE_RE = re.compile(r'^\s*>*\s*on .{0,120}wrote:', re.I | re.M)
+
+
+def _cap_quoted_tail(prose, cap=QUOTED_TAIL_CAP):
+    """Keep the quoted tail of a reply (the reader may need the original
+    when it is not in the bundle) but not all of it."""
+    m = _ON_WROTE_RE.search(prose)
+    if not m:
+        return prose
+    tail = prose[m.start():]
+    if len(tail) <= cap:
+        return prose
+    return prose[:m.start()] + tail[:cap] + '\n[quoted text cut]'
+
+
+def body_for_reader(em):
+    """The words the reader sees for one email: its own prose (capped), the
+    quoted tail kept but capped, and the attachment text under its marker
+    (capped separately)."""
+    raw = em.get('body') or em.get('snippet') or ''
+    try:
+        import attachment_text
+        import oneshot_digest as od
+        prose, attach = attachment_text.split_attachment(raw)
+        text = od._cap(od._scrub_noise(_cap_quoted_tail(prose)), BODY_CAP)
+        if attach:
+            block = od._cap(od._scrub_noise(attach), ATTACH_CAP)
+            text = (text.rstrip() + '\n\n' + block).strip() if text.strip() else block
+        return text
+    except Exception:
+        return str(raw)[:BODY_CAP]
+
+
+def make_msg(em, tz):
+    """A gathered email dict -> the reader's message record, or None when it
+    has no id or no readable sent time (such mail cannot be dated)."""
+    if not isinstance(em, dict):
+        return None
+    gid = sl._email_id(em)
+    sent = sl._sent_instant(em)
+    if not gid or sent is None:
+        return None
+    n_att, failures = sl.attachment_info(em)
+    att = 'none'
+    if n_att:
+        att = f'{n_att} attachment(s) read'
+        if failures:
+            att += ' (' + ', '.join(failures) + ')'
+    return {
+        'id': gid,
+        'thread_id': str(em.get('thread_id') or em.get('threadId') or gid),
+        'when': sent.astimezone(tz),
+        'from': str(em.get('sender') or em.get('from') or ''),
+        'subject': str(em.get('subject') or ''),
+        'body': body_for_reader(em),
+        'attachments': att,
+        'labels': str(em.get('labels') or ''),
+        'ours': _is_ours(em),
+        'raw_len': len(str(em.get('body') or '')),
+    }
+
+
+def msg_to_json(m):
+    out = {k: v for k, v in m.items() if k != 'when'}
+    out['when'] = m['when'].isoformat()
+    return out
+
+
+def msg_from_json(d, tz):
+    m = dict(d)
+    when = datetime.fromisoformat(d['when'])
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    m['when'] = when.astimezone(tz)
+    return m
+
+
+def sender_address(m):
+    return parseaddr(str(m.get('from') or ''))[1].strip().lower()
+
+
+_BULK_SENDER_RE = re.compile(
+    r'(no-?reply|donotreply|newsletter|marketing|promo|deals|offers|updates?@|'
+    r'notifications?@|mailer|campaign)', re.I)
+_KID_WORDS = re.compile(
+    r'\b(school|class|grade|teacher|coach|practice|camp|party|birthday|rsvp|'
+    r'pre-?k|kindergarten|playdate|recital|tournament|game|lesson|field trip|'
+    r'permission|dismissal|conference|pta|pto)\b', re.I)
+
+
+def is_bulk(m, ctx, senders=None):
+    """Obvious bulk mail, shortened to a few lines: promotion-labelled or
+    bulk-looking sender, never a source of a kid item before, and the text
+    names no kid, school, grade or activity."""
+    if 'CATEGORY_PROMOTIONS' not in m.get('labels', '') and not \
+            _BULK_SENDER_RE.search(sender_address(m)):
+        return False
+    if (senders or {}).get(sender_address(m)):
+        return False
+    text = msg_text(m)[:4000]
+    low = norm(text)
+    if any(norm(n) in low for n in ctx.names):
+        return False
+    if ctx.family_words and any(re.search(r'\b' + re.escape(w) + r'\b', low)
+                                for w in ctx.family_words if len(w) >= 4):
+        return False
+    return not _KID_WORDS.search(text)
+
+
+# ---------------------------------------------------------------------------
+# The item store (one JSON per family, in app_state) and the original-mail
+# cache (encrypted, one row per message)
+# ---------------------------------------------------------------------------
+
+STORE_KEY = 'verified_reader:store:{uid}'
+STORE_PREV_KEY = 'verified_reader:store_prev:{uid}'
+CACHE_KEY = 'verified_reader:msg:{uid}:{mid}'
+
+
+def new_store(user_id='', email=''):
+    return {'version': VERSION, 'user_id': str(user_id or ''),
+            'email': str(email or '').strip().lower(), 'next_id': 1,
+            'cursor': None, 'cold': {'status': 'pending'}, 'items': {},
+            'senders': {}, 'decisions': {}, 'fails': {}, 'cached': {},
+            'last_daily': None, 'runs': []}
+
+
+def _valid_store(raw):
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get('items'), dict):
+        return data
+    return None
+
+
+def load_store(user_id, email=''):
+    """The family's store, or a blank one when none exists yet. A store that
+    exists but cannot be read raises -- it is never read as "no store"."""
+    import app_state
+    raw = app_state.get(STORE_KEY.format(uid=user_id))
+    if raw is None:
+        return new_store(user_id, email)
+    data = _valid_store(raw)
+    if data is None:
+        prev = app_state.get(STORE_PREV_KEY.format(uid=user_id))
+        data = _valid_store(prev) if prev else None
+        if data is None:
+            raise ValueError('the verified-reader store is unreadable')
+        _log(f'LOUD: store for {user_id} was unreadable; using the previous copy')
+    for key, default in new_store(user_id, email).items():
+        data.setdefault(key, default)
+    return data
+
+
+def save_store(store):
+    """Store the family's list, keeping the previous good copy beside it."""
+    import app_state
+    uid = store.get('user_id')
+    if not uid:
+        raise ValueError('store has no user id')
+    body = json.dumps(store, sort_keys=True, default=str)
+    key = STORE_KEY.format(uid=uid)
+    current = app_state.get(key)
+    if current is not None and _valid_store(current) is not None:
+        app_state.set(STORE_PREV_KEY.format(uid=uid), current)
+    app_state.set(key, body)
+
+
+def _encrypt(text):
+    from token_manager import encrypt_token
+    return encrypt_token(text)
+
+
+def _decrypt(text):
+    from token_manager import decrypt_token
+    return decrypt_token(text)
+
+
+def cache_put(user_id, m):
+    """Keep an encrypted copy of one message. False (never raises) when the
+    copy could not be made: the run goes on, and the original is fetched
+    from Gmail next time instead."""
+    try:
+        import app_state
+        app_state.set(CACHE_KEY.format(uid=user_id, mid=m['id']),
+                      _encrypt(json.dumps(msg_to_json(m), default=str)))
+        return True
+    except Exception as e:
+        _log(f'cache write skipped for {m.get("id")}: {type(e).__name__}')
+        return False
+
+
+def cache_get(user_id, mid, tz):
+    try:
+        import app_state
+        raw = app_state.get(CACHE_KEY.format(uid=user_id, mid=mid))
+        if raw is None:
+            return None
+        return msg_from_json(json.loads(_decrypt(raw)), tz)
+    except Exception as e:
+        _log(f'cache read skipped for {mid}: {type(e).__name__}')
+        return None
+
+
+def cache_delete(user_id, mid):
+    try:
+        import app_state
+        app_state.delete(CACHE_KEY.format(uid=user_id, mid=mid))
+    except Exception:
+        pass
+
+
+def prune_cache(store, as_of):
+    """Drop originals no open item (or item closed in the last
+    CACHE_KEEP_DAYS) points at. Returns how many were dropped."""
+    keep = set()
+    floor = (as_of.date() - timedelta(days=CACHE_KEEP_DAYS)).isoformat()
+    for it in store.get('items', {}).values():
+        if it.get('status') == 'open' or (it.get('closed_on') or '9999') >= floor:
+            keep.update(it.get('sources') or [])
+    dropped = 0
+    for mid in list((store.get('cached') or {}).keys()):
+        if mid not in keep:
+            cache_delete(store.get('user_id'), mid)
+            store['cached'].pop(mid, None)
+            dropped += 1
+    return dropped
+
+
+def remember_cached(store, msgs, as_of):
+    """Cache the originals behind every open (or recently closed) item that
+    are not cached yet. Returns how many were cached."""
+    want = set()
+    floor = (as_of.date() - timedelta(days=CACHE_KEEP_DAYS)).isoformat()
+    for it in store.get('items', {}).values():
+        if it.get('status') == 'open' or (it.get('closed_on') or '9999') >= floor:
+            want.update(it.get('sources') or [])
+    n = 0
+    for mid in want:
+        m = msgs.get(mid)
+        if m and mid not in store['cached'] and cache_put(store['user_id'], m):
+            store['cached'][mid] = as_of.date().isoformat()
+            n += 1
+    return n
+
+
+# ---------------------------------------------------------------------------
+# When is an item over?
+# ---------------------------------------------------------------------------
+
+def fact_value(item, fld):
+    return ((item.get('facts') or {}).get(fld) or {}).get('value')
+
+
+def item_last_day(item):
+    """The last day an item matters, or None when it has no day."""
+    if item.get('kind') != 'event':
+        return fact_value(item, 'deadline') or fact_value(item, 'start')
+    rep = fact_value(item, 'repeat') or {}
+    if rep:
+        return rep.get('until') or None
+    return fact_value(item, 'end') or fact_value(item, 'start')
+
+
+def item_over(item, today):
+    """Code, not the reader's call: an event is over once its last day has
+    passed; a to-do is over once it is more than OVERDUE_TODO_DAYS past due."""
+    last = item_last_day(item)
+    if not last:
+        return False
+    if item.get('kind') != 'event':
+        return last < (today - timedelta(days=OVERDUE_TODO_DAYS)).isoformat()
+    return last < today.isoformat()
+
+
+def expire_over_items(store, today):
+    """Mark items whose day has passed 'expired'. They stay in the store
+    (and stay linkable for CLOSED_KEEP_DAYS); they are never offered to the
+    reader as open. Returns how many."""
+    n = 0
+    for it in store.get('items', {}).values():
+        if it.get('status') == 'open' and item_over(it, today):
+            it['status'] = 'expired'
+            it['closed_on'] = today.isoformat()
+            it.setdefault('history', []).append(
+                {'on': today.isoformat(), 'action': 'expired'})
+            n += 1
+    return n
+
+
+def closed_stale(store, today):
+    """Drop expired/closed items that fell out of the linkable window and
+    whose originals are long gone. Rows stay a long while (history); this
+    only trims the very old. Returns how many were removed."""
+    floor = (today - timedelta(days=CLOSED_KEEP_DAYS * 3)).isoformat()
+    gone = [k for k, it in store['items'].items()
+            if it.get('status') != 'open' and (it.get('closed_on') or '9999') < floor]
+    for k in gone:
+        store['items'].pop(k, None)
+    return len(gone)
+
+
+# ---------------------------------------------------------------------------
+# The bundle the reader reads
+# ---------------------------------------------------------------------------
+
+def calendar_strip(as_of):
+    d0 = as_of.date()
+    return ' | '.join(
+        f"{(d0 + timedelta(days=i)).strftime('%a %b %-d')}={(d0 + timedelta(days=i)).isoformat()}"
+        for i in range(0, STRIP_DAYS))
+
+
+def _fact_line(f, mlabel):
+    if not f or f.get('value') in (None, ''):
+        return None
+    q = f.get('quote') or ''
+    mid = f.get('msg_id')
+    lab = mlabel.get(mid) or '(email not shown)'
+    return f"{f['value']} (\"{q[:160]}\", {lab})"
+
+
+def _excerpts(text, quotes, radius=600):
+    """The stretches of `text` around the given quotes, for a long source
+    that only needs its supporting sentences re-read."""
+    low = norm(text)
+    spans = []
+    for q in quotes:
+        nq = norm(q)
+        at = low.find(nq) if nq else -1
+        if at >= 0:
+            spans.append((max(0, at - radius), min(len(low), at + len(nq) + radius)))
+    if not spans:
+        return text[:radius * 2]
+    # Map normalized offsets back approximately: normalization only
+    # collapses whitespace, so work on a whitespace-collapsed copy.
+    flat = re.sub(r'\s+', ' ', text)
+    out, last = [], -1
+    for a, b in sorted(spans):
+        a, b = min(a, len(flat)), min(b, len(flat))
+        if a <= last:
+            a = last
+        if b > a:
+            out.append(flat[a:b])
+            last = b
+    return ' [...] '.join(out) + ' [rest of the email not shown]'
+
+
+def build_bundle(store, corpus, new_ids, as_of, ctx, parent_lines=(), cold=False,
+                 level=0):
+    """The reader's whole input: rules, today, the calendar strip, the kids,
+    the open-items index (each fact with its supporting words), recently
+    closed items, and the messages (new mail, earlier messages of the same
+    threads, the originals behind open items), each headed with its Sent
+    time. Returns (text, maps). `level` shrinks the input when it is too
+    big (see build_bundle_fit)."""
+    new_ids = [i for i in new_ids if i in corpus]
+    new_set = set(new_ids)
+    items = store.get('items', {})
+    today = as_of.date()
+    open_items = {k: v for k, v in items.items()
+                  if v['status'] == 'open' and not item_over(v, today)}
+    floor = (today - timedelta(days=CLOSED_KEEP_DAYS)).isoformat()
+    recent_closed = {k: v for k, v in items.items()
+                     if v['status'] != 'open' and (v.get('closed_on') or '9999') >= floor}
+    threads = {corpus[i]['thread_id'] for i in new_ids}
+    show = set(new_ids)
+    source_ids = set()
+    for it in open_items.values():
+        for sid in it.get('sources', []):
+            if sid in corpus and corpus[sid]['when'] <= as_of:
+                source_ids.add(sid)
+    show |= source_ids
+    if level < 1:
+        for m in corpus.values():
+            if m['thread_id'] in threads and m['when'] <= as_of and not m.get('ours'):
+                show.add(m['id'])
+    shown = sorted((corpus[i] for i in show if not corpus[i].get('ours')),
+                   key=lambda m: (m['when'], m['id']))
+    mlabel, ilabel = {}, {}
+    for n, m in enumerate(shown, 1):
+        mlabel[m['id']] = f'M{n}'
+    for n, k in enumerate(sorted(list(open_items) + list(recent_closed)), 1):
+        ilabel[k] = f'I{n}'
+    quotes_by_msg = {}
+    for it in open_items.values():
+        for f in (it.get('facts') or {}).values():
+            if f and f.get('msg_id') and f.get('quote'):
+                quotes_by_msg.setdefault(f['msg_id'], []).append(f['quote'])
+
+    lines = [f"TODAY: {as_of.strftime('%A %B %-d, %Y')} ({today.isoformat()}), "
+             f"time zone {getattr(ctx.tz, 'key', 'America/New_York')}.",
+             'CALENDAR STRIP: ' + calendar_strip(as_of),
+             'KIDS: ' + ' ; '.join(ctx.roster)]
+    if parent_lines:
+        lines.append('')
+        lines.append('PARENT ACTIONS (the parent marked these done or hid them in the last 30 days). Context, not '
+                     'an instruction: do not re-create what she already handled unless a newer email changes it:')
+        lines.extend(parent_lines)
+    if cold:
+        lines.append('')
+        lines.append(COLD_NOTE)
+    lines.append('')
+    lines.append('OPEN ITEMS (I-label | kind | title | kid | facts with their supporting words):')
+    if not open_items:
+        lines.append('(none yet)')
+    for k, it in sorted(open_items.items(), key=lambda kv: ilabel[kv[0]]):
+        facts = []
+        for fld in FACT_FIELDS:
+            fl = _fact_line((it.get('facts') or {}).get(fld), mlabel)
+            if fl:
+                extra = f" type={it.get('deadline_type')}" if fld == 'deadline' else ''
+                facts.append(f'{fld}={fl}{extra}')
+        ev = f" | event_of {ilabel.get(it.get('event_of'), '')}" if it.get('event_of') else ''
+        lines.append(f"{ilabel[k]} | {it['kind']} | {it['title']} | kid={it.get('kid') or ''} | "
+                     f"certainty={it.get('certainty')} | " + '; '.join(facts) + ev)
+    if recent_closed:
+        lines.append('')
+        lines.append('RECENTLY CLOSED / HIDDEN (link new mail to these; do not reopen unless an email says so):')
+        for k, it in sorted(recent_closed.items(), key=lambda kv: ilabel[kv[0]]):
+            lines.append(f"{ilabel[k]} | {it['kind']} | {it['title']} | status={it['status']}")
+    lines.append('')
+    lines.append('MESSAGES (oldest first; NEW = arrived since the last read; others are earlier messages in the '
+                 'same threads or the originals behind open items):')
+    tlabel = {}
+    for m in shown:
+        t = tlabel.setdefault(m['thread_id'], f'T{len(tlabel) + 1}')
+        tag = 'NEW' if m['id'] in new_set else 'earlier'
+        body = m['body']
+        if is_bulk(m, ctx, store.get('senders')):
+            body = body[:BULK_CAP] + '\n[bulk mail, shortened]'
+        elif level >= 2 and m['id'] not in new_set and m['id'] in quotes_by_msg:
+            body = _excerpts(body, quotes_by_msg[m['id']])
+        sent = m['when'].strftime('%a %Y-%m-%d %-I:%M %p')
+        lines.append(f"\n===== {mlabel[m['id']]} [{tag}] | thread {t} | Sent {sent} "
+                     f"{getattr(ctx.tz, 'key', '')} | From: {m.get('from', '')} | "
+                     f"Subject: {m.get('subject', '')} | attachments: {m.get('attachments', 'none')}\n{body}")
+    rules = RULES.replace('{KID_ENUM}', kid_enum(ctx.names))
+    text = (rules + '\n\n' + '\n'.join(lines) + '\n\nNEW messages needing a decision: '
+            + ', '.join(mlabel[i] for i in sorted(new_ids, key=lambda i: corpus[i]['when'])
+                        if i in mlabel) + '\n')
+    maps = {'m': {v: k for k, v in mlabel.items()},
+            'i': {v: k for k, v in ilabel.items()},
+            'new': [i for i in sorted(new_ids, key=lambda i: corpus[i]['when']) if i in mlabel],
+            'as_of': as_of.isoformat(), 'shown': len(shown), 'level': level,
+            'open_items': len(open_items)}
+    return text, maps
+
+
+def build_bundle_fit(store, corpus, new_ids, as_of, ctx, parent_lines=(), cold=False,
+                     budget=PROMPT_CHAR_BUDGET):
+    """build_bundle, shrunk until it fits: first drop earlier thread-mates
+    that are not sources, then re-read only the sentences behind each fact
+    of an old source, then (last) leave the NEWEST new mail for the next
+    run -- it stays after the cursor, so the next run reads it."""
+    ordered = sorted((i for i in new_ids if i in corpus), key=lambda i: corpus[i]['when'])
+    for level in (0, 1, 2):
+        text, maps = build_bundle(store, corpus, ordered, as_of, ctx, parent_lines, cold, level)
+        if len(text) <= budget:
+            return text, maps
+    keep = list(ordered)
+    while len(keep) > 1:
+        keep = keep[:-max(1, len(keep) // 10)]      # leave the newest tenth
+        text, maps = build_bundle(store, corpus, keep, as_of, ctx, parent_lines, cold, 2)
+        if len(text) <= budget:
+            maps['deferred_new'] = [i for i in ordered if i not in set(keep)]
+            return text, maps
+    maps['deferred_new'] = []
+    return text, maps
+
+
+# ---------------------------------------------------------------------------
+# Code checks: verify, never rewrite
+# ---------------------------------------------------------------------------
+
+WD = {'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3, 'fri': 4, 'sat': 5, 'sun': 6}
+CUE = re.compile(r'\b(due|by|before|deadline|no later than|until|closes?|rsvp|register|'
+                 r'registration|pay|payment|return|reply|respond|submit|sign[- ]?up|ends?)\b', re.I)
+MOVE_WORDS = re.compile(
+    r'\b(moved?|moving|reschedul\w*|postpon\w*|new (?:date|time|day|location|place|venue)|'
+    r'instead of|will now|now (?:be|on|at|will)|changed? to|has changed|updated)\b', re.I)
+_PROPOSAL_RE = re.compile(
+    r"\b(could we|can we|should we|shall we|how about|what about|would (?:it|you|that)|"
+    r"do you want|are you free|is it ok|would it be ok|works for you)\b", re.I)
+_WROTE_LINE = re.compile(r'^\s*>*\s*on .{0,120}wrote:', re.I)
+_FIELD_LINE = re.compile(r'^\s*>*\s*(from|sent|date|to|subject|cc):', re.I)
+_CUT_RE = re.compile(r'^(?:\s*>*\s*on .{0,120}wrote:|\s*-{2,}\s*original message\s*-{2,})', re.I | re.M)
+_FWD_MARK_RE = re.compile(r'forwarded message|begin forwarded message')
+_FWD_DATE_RE = re.compile(r'\b(?:date|sent):\s*(.{6,60}?)\s+(?:subject|to|from|cc|reply-to):')
+_FWD_FORMATS = ('%a, %b %d, %Y %I:%M %p', '%A, %B %d, %Y %I:%M %p', '%a, %b %d, %Y, %I:%M %p',
+                '%b %d, %Y %I:%M %p', '%B %d, %Y %I:%M %p', '%a, %d %b %Y %H:%M:%S %z',
+                '%a %b %d %Y %I:%M %p', '%m/%d/%Y %I:%M %p')
+
+
+def quote_ok(q, m):
+    """The quote is in the cited message, and not only inside a reply or
+    forward header line ("On ... wrote:", "From:", "Sent:", "Date:")."""
+    if not q or not m:
+        return False, 'no quote or message'
+    nq = norm(q)
+    if not nq:
+        return False, 'no quote or message'
+    if nq not in norm(msg_text(m)):
+        return False, 'quote not in message'
+    lines = msg_text(m).splitlines()
+    keep = []
+    for i, line in enumerate(lines):
+        if _WROTE_LINE.search(line):
+            continue
+        if _FIELD_LINE.search(line):
+            near = lines[max(0, i - 3): i + 4]
+            if sum(1 for x in near if _FIELD_LINE.search(x)) >= 3:   # an email header block
+                continue
+        keep.append(line)
+    if nq not in norm('\n'.join(keep)):
+        return False, 'quote sits in a reply/forward header'
+    return True, ''
+
+
+def in_quoted_block(q, m):
+    """True when every occurrence of the quote sits in quoted reply text
+    (a "> ..." line, or anything after "On <date> ... wrote:")."""
+    body = msg_text(m)
+    cut = _CUT_RE.search(body)
+    head = body[:cut.start()] if cut else body
+    fresh = '\n'.join(l for l in head.splitlines() if not l.lstrip().startswith('>'))
+    return norm(q) not in norm(fresh)
+
+
+def _flat_raw(text):
+    t = (text or '').replace('’', "'").replace('‘', "'").replace('“', '"')
+    return t.replace('”', '"').replace('–', '-').replace('—', '-').replace('\xa0', ' ')
+
+
+def sentence_around(q, m):
+    """The sentence of the message that holds the quote (bounded by . ! ?
+    or a line break), or '' when it cannot be located."""
+    raw = _flat_raw(msg_text(m))
+    words = [re.escape(w) for w in _flat_raw(q).split()]
+    if not words:
+        return ''
+    hit = re.search(r'\s+'.join(words), raw, re.I)
+    if not hit:
+        return ''
+    start = max(raw.rfind(c, 0, hit.start()) for c in '.!?\n')
+    ends = [raw.find(c, hit.end()) for c in '.!?\n']
+    ends = [e for e in ends if e >= 0]
+    end = min(ends) if ends else len(raw) - 1
+    return raw[start + 1:end + 1]
+
+
+def quote_in_question(q, m):
+    """A question or a proposal ("could we do the 9th?") never supplies a
+    date, time or place: the quote's sentence ends in a question mark or
+    opens like a proposal."""
+    if q.strip().endswith('?'):
+        return True
+    sentence = sentence_around(q, m)
+    if not sentence:
+        return False
+    return sentence.rstrip().endswith('?') or bool(_PROPOSAL_RE.search(sentence))
+
+
+def _parse_fwd_date(text, tz):
+    s = re.sub(r'\bat\b', '', text.strip(), flags=re.I)
+    s = re.sub(r'\s+', ' ', s).replace(' ,', ',')
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(s)
+        if dt is not None:
+            return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+    except Exception:
+        pass
+    for fmt in _FWD_FORMATS:
+        try:
+            dt = datetime.strptime(s, fmt)
+            return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+        except ValueError:
+            continue
+    return None
+
+
+def forwarded_origin(q, m, tz):
+    """(origin time, inside_forward). A quote inside a "Forwarded message"
+    block is as old as the forwarded original's own Date. origin is None
+    when the block's date cannot be read; inside_forward False when the
+    quote is the message's own words."""
+    nt = norm(msg_text(m))
+    nq = norm(q)
+    at = nt.find(nq)
+    if at < 0:
+        return None, False
+    marks = [mk.end() for mk in _FWD_MARK_RE.finditer(nt[:at])]
+    if not marks:
+        return None, False
+    window = nt[marks[-1]:marks[-1] + 700]
+    hit = _FWD_DATE_RE.search(window)
+    if not hit:
+        return None, True
+    return _parse_fwd_date(hit.group(1), tz), True
+
+
+def minutes(value):
+    got = sl._clock_minutes(value)
+    return next(iter(got)) if got else None
+
+
+def derive_deadline_type(quote):
+    """by / before / on, copied from the quote's own words, or None."""
+    q = norm(quote)
+    if re.search(r'\b(before|prior to)\b', q):
+        return 'before'
+    if re.search(r'\b(by|due|no later than|until|deadline)\b', q):
+        return 'by'
+    if re.search(r'\bon\b', q):
+        return 'on'
+    return None
+
+
+def _utc(dt):
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def check_fact(fld, value, ev, msgs, mmap, ctx):
+    """Verify one fact against its quote. Returns (ok, reason, record);
+    record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
+    and the value is not empty. Pure: nothing is changed."""
+    if value in (None, '', [], {}):
+        return True, 'empty', None
+    if not isinstance(ev, dict) or not ev.get('m') or not ev.get('q'):
+        return False, 'no evidence', None
+    mid = mmap.get(ev['m'])
+    m = msgs.get(mid)
+    ok, why = quote_ok(ev['q'], m)
+    if not ok:
+        return False, why, None
+    if m.get('ours'):
+        return False, 'our own letter is never evidence', None
+    q = ev['q']
+    origin, inside_fwd = forwarded_origin(q, m, ctx.tz)
+    when = origin or m['when']
+    anchor = when.date()
+    qr = re.sub(r'([A-Za-z])(\d)', r'\1 \2', q)   # "Party Date1/23/2027" -> readable
+    if fld in _STRICT_FIELDS:
+        if in_quoted_block(q, m):
+            return False, 'quote is only inside quoted/forwarded text', None
+        if is_owner_sender(m.get('from'), ctx):
+            return False, "her own sent words can't supply a fact", None
+        if quote_in_question(q, m):
+            return False, "a question or proposal can't supply a fact", None
+    if fld in ('start', 'end', 'deadline'):
+        days = sl.quote_dates(qr, anchor)
+        if value not in days:
+            return False, f'date {value} not read from quote (reads {sorted(days)})', None
+        for wm in re.finditer(
+                r'\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+([a-z]{3,9}\.?\s+\d{1,2}|\d{1,2}/\d{1,2})',
+                q, re.I):
+            d = date_reader.to_iso(wm.group(2), anchor)
+            if d and d[:10] == value and date.fromisoformat(value).weekday() != WD[wm.group(1).lower()[:3]]:
+                return False, f'weekday {wm.group(1)} does not match {value}', None
+        if fld == 'deadline' and not CUE.search(q):
+            return False, 'deadline quote has no deadline word', None
+    elif fld == 'time':
+        mins = minutes(value)
+        bare = {(int(h) % 12) * 60 + int(mm) for h, mm in re.findall(r'\b(\d{1,2}):(\d{2})\b', qr)}
+        bare |= {(int(h) % 12) * 60 + int(mm or 0)
+                 for h, mm in re.findall(r'\b(\d{1,2})(?::(\d{2}))?\s*[-–]\s*\d', qr)}
+        if mins is None or (mins not in sl._clock_minutes(qr) and (mins % 720) not in bare):
+            return False, f'time {value} not in quote', None
+    elif fld == 'place':
+        words = re.findall(r'[a-z0-9]{3,}', norm(value))
+        text = norm(msg_text(m))
+        hit = sum(1 for w in words if w in text)
+        if not words or hit / len(words) < 0.6:
+            return False, 'place not in message', None
+    elif fld == 'repeat':
+        if not isinstance(value, dict):
+            return False, 'repeat is not a schedule', None
+        wds = [str(w).lower()[:3] for w in (value.get('weekdays') or [])]
+        qd = sl.quote_dates(qr, anchor)
+        if wds and not all(re.search(r'\b' + w, q, re.I) for w in wds):
+            # A weekly series quoted only as "Sept 20 - Nov 22": the start
+            # date's own weekday is the proof.
+            fd = value.get('from')
+            ud = value.get('until')
+            proven = False
+            if fd and len(wds) == 1:
+                try:
+                    proven = date.fromisoformat(fd).strftime('%a').lower() == wds[0] and (
+                        fd in qd or (ud and ud in qd and
+                                     date.fromisoformat(ud).strftime('%a').lower() == wds[0]))
+                except Exception:
+                    proven = False
+            if not proven:
+                return False, 'repeat weekdays not in quote', None
+        # A bound the quote does not state is dropped, not guessed.
+        value = dict(value)
+        for bound in ('from', 'until'):
+            if value.get(bound) and value[bound] not in qd:
+                value[bound] = None
+    rec = {'value': value, 'msg_id': mid, 'quote': q, 'msg_time': _utc(when)}
+    if inside_fwd and origin is None:
+        rec['origin_unknown'] = True          # a forward whose original date is unreadable
+    return True, '', rec
+
+
+_ORD_WORDS = {1: 'first', 2: 'second', 3: 'third', 4: 'fourth', 5: 'fifth', 6: 'sixth', 7: 'seventh',
+              8: 'eighth', 9: 'ninth', 10: 'tenth', 11: 'eleventh', 12: 'twelfth'}
+
+
+def grade_patterns(child):
+    """Regexes for the ways a message names this kid's grade ("2nd",
+    "grade 2", "second graders", "Pre-K", "Kindergarten"). Empty when the
+    grade is unknown."""
+    raw = child.get('current_grade')
+    if raw in (None, ''):
+        raw = child.get('grade')
+    s = norm(str(raw)) if raw not in (None, '') else ''
+    n = None
+    if re.fullmatch(r'-?\d+', s):
+        n = int(s)
+    elif re.search(r'pre-?k|nursery|\b3k\b', s):
+        n = -1
+    elif s in ('k', 'kindergarten'):
+        n = 0
+    else:
+        m = re.search(r'(\d+)', s)
+        n = int(m.group(1)) if m else None
+    if n is None:
+        return []
+    if n < 0:
+        return [r'\bpre-?\s?k\b', r'\bnursery\b', r'\b3k\b']
+    if n == 0:
+        return [r'\bkindergarten\b', r'\bk\b']
+    pats = [rf'\b{n}(?:st|nd|rd|th)\b', rf'\bgrade\s*{n}\b']
+    if n in _ORD_WORDS:
+        pats.append(rf'\b{_ORD_WORDS[n]}[- ]grad')
+    return pats
+
+
+def check_kid(kid, ev, msgs, mmap, ctx, text_hints=()):
+    """A kid tag needs its words. 'Family' and '' are always allowed (school
+    wide / unsure). A named kid needs a quote in a message where the kid's
+    name or nickname, or a grade/class of that kid, appears; with no
+    evidence given the name must appear in the item's own title or fact
+    quotes (`text_hints`). Returns (kid_or_blank, reason)."""
+    kid = (kid or '').strip()
+    if not kid or kid.lower() in ('family', 'unknown'):
+        return ('Family' if kid.lower() == 'family' else ''), ''
+    canon = next((n for n in ctx.names if norm(n) == norm(kid)), None)
+    if canon is None:
+        return '', 'kid is not on the roster'
+    aliases = ctx.kid_aliases(canon)
+    child = next((c for c in ctx.children if norm(c.get('name')) == norm(canon)), {})
+    markers = [r'\b' + re.escape(norm(child.get(k))) + r'\b'
+               for k in ('class_identifier', 'class_name') if norm(child.get(k))]
+    markers += grade_patterns(child)
+
+    def _hit(text):
+        # Form fields come glued ("Child NameLucie grosbard"): split on case.
+        t = norm(re.sub(r'([a-z])([A-Z])', r'\1 \2', str(text or '')))
+        return any(re.search(r'\b' + re.escape(a) + r'\b', t) for a in aliases) or \
+            any(re.search(x, t) for x in markers)
+
+    if isinstance(ev, dict) and ev.get('m') and ev.get('q'):
+        m = msgs.get(mmap.get(ev['m']))
+        ok, why = quote_ok(ev['q'], m)
+        if not ok:
+            return '', f'kid quote: {why}'
+        if _hit(ev['q']) or _hit(m.get('subject', '')):
+            return canon, ''
+        return '', 'kid quote does not name the kid or fit their grade'
+    if any(_hit(t) for t in text_hints if t):
+        return canon, ''
+    return '', 'no evidence for the kid'
+
+
+# ---------------------------------------------------------------------------
+# Apply the reader's answer to the store
+# ---------------------------------------------------------------------------
+
+_GENERIC_TITLE_WORDS = {
+    'class', 'classes', 'practice', 'form', 'forms', 'after', 'school', 'fall', 'sign', 'fill', 'party',
+    'birthday', 'with', 'from', 'meeting', 'event', 'day', 'new', 'time', 'rsvp', 'email', 'grade', 'this',
+    'that', 'your', 'about', 'week', 'spring', 'winter', 'summer'}
+_INVITE_SERVICES = re.compile(r'paperless ?post|evite|punchbowl|sign ?up ?genius|partiful|canva', re.I)
+MAX_SOURCES = 12
+
+
+def _older(rec, old_rec):
+    """True when the new fact's message is OLDER than the one behind the
+    old value (newer wins). A forward whose original date is unknown counts
+    as older than anything, so it can fill a gap but never move a fact."""
+    if rec.get('origin_unknown'):
+        return True
+    return (rec.get('msg_time') or '') < (old_rec.get('msg_time') or '')
+
+
+def _kid_mention(m, ctx):
+    low = norm(msg_text(m))
+    if any(norm(n) in low for n in ctx.names):
+        return True
+    if any(re.search(r'\b' + re.escape(w) + r'\b', low) for w in ctx.family_words if len(w) >= 4):
+        return True
+    return bool(_INVITE_SERVICES.search(msg_text(m)) or re.search(r'\b\d+(st|nd|rd|th) grade\b', low))
+
+
+def _title_tokens(title, ctx):
+    stop = set(_GENERIC_TITLE_WORDS) | {norm(n) for n in ctx.names} | \
+        {norm(n) + 's' for n in ctx.names}
+    return set(re.findall(r'[a-z]{4,}', norm(title))) - stop
+
+
+def _weekday_of(iso):
+    try:
+        return date.fromisoformat(iso).weekday()
+    except Exception:
+        return None
+
+
+def _add_source(item, mid, role):
+    if not mid:
+        return
+    srcs = item.setdefault('sources', [])
+    if mid not in srcs:
+        srcs.append(mid)
+    roles = item.setdefault('source_roles', {})
+    roles.setdefault(mid, role)
+    if len(srcs) > MAX_SOURCES:
+        # Keep the origin and the newest.
+        keep = srcs[:1] + srcs[-(MAX_SOURCES - 1):]
+        for dropped in set(srcs) - set(keep):
+            roles.pop(dropped, None)
+        item['sources'] = keep
+
+
+def _add_mention(item, mid):
+    """A message that touched an item without being the words behind any
+    fact (a newsletter that lists it, a reminder). Kept for the record; it
+    is NOT a source, so it is not re-shown to the reader every day."""
+    if not mid:
+        return
+    ms = item.setdefault('mentions', [])
+    if mid not in ms:
+        ms.append(mid)
+        del ms[:-MAX_SOURCES]
+
+
+def apply_answer(store, maps, answer, corpus, as_of, ctx):
+    """Check every fact in the reader's answer and write the result into the
+    store. Returns a log. Nothing the reader says is trusted: a fact that
+    fails its check is blanked (a new item) or the old value is kept (an
+    update); the item always stays."""
+    mmap, imap = maps['m'], maps['i']
+    today = as_of.date().isoformat()
+    items = store.setdefault('items', {})
+    log = {'blanked': [], 'rejected': [], 'new': [], 'updated': [], 'closed': [], 'moves': [],
+           'same_as': [], 'omitted_open': [], 'undecided_new_msgs': [], 'possible_dup': [],
+           'weak_skips': [], 'unsure_moves': [], 'kid_blanked': [], 'corrected': [],
+           'resurfaced': [], 'decided': []}
+    nlabel = {}
+    seen_refs = set()
+    touched = set()                    # ids of items created or updated this run
+    if not isinstance(answer, dict):
+        answer = {}
+    for a in answer.get('items') or []:
+        if not isinstance(a, dict):
+            continue
+        ref, act = str(a.get('ref') or ''), str(a.get('action') or '')
+        seen_refs.add(ref)
+        if act == 'unchanged':
+            continue
+        if ref.startswith('I') and ref not in imap:
+            log['rejected'].append((ref, 'unknown I-label'))
+            continue
+        if act in ('close', 'cancel'):
+            _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log)
+            continue
+        if act == 'same_as':
+            tgt = a.get('same_as')
+            if tgt in imap and _same_as_ok(items.get(imap[tgt]), a, ctx):
+                iid = imap[tgt]
+                log['same_as'].append((a.get('title'), items[iid]['title']))
+                nlabel[ref] = iid
+                for ev in (a.get('evidence') or {}).values():
+                    mid = mmap.get((ev or {}).get('m'))
+                    if mid and not corpus.get(mid, {}).get('ours'):
+                        _add_source(items[iid], mid, 'reminder')
+                continue
+            if tgt in imap:
+                log['rejected'].append((a.get('title'), 'same_as refused: different kid or weekday; kept as its own item'))
+            act = 'new'
+        if act not in ('new', 'update'):
+            log['rejected'].append((ref, f'unknown action {act!r}'))
+            continue
+        old = None
+        iid = None
+        if act == 'update':
+            iid = imap.get(ref)
+            old = items.get(iid)
+            if old is None:
+                log['rejected'].append((ref, 'update of an unknown item'))
+                continue
+            if old['status'] in ('done', 'cancelled', 'merged'):
+                for ev in (a.get('evidence') or {}).values():
+                    mid = mmap.get((ev or {}).get('m')) if isinstance(ev, dict) else None
+                    if mid and not corpus.get(mid, {}).get('ours'):
+                        _add_mention(old, mid)
+                log['rejected'].append((old['title'], f"update of a {old['status']} item: not reopened"))
+                continue
+        rec = _build_item(store, a, old, iid, mmap, corpus, ctx, today, log)
+        if rec is None:
+            continue
+        if old is None:
+            dup = _exact_duplicate(items, rec)
+            if dup:
+                log['same_as'].append((rec['title'], items[dup]['title'] + ' (code exact match)'))
+                nlabel[ref] = dup
+                for mid in rec['sources']:
+                    _add_source(items[dup], mid, 'reminder')
+                continue
+            gone = _closed_twin(items, rec, today, corpus, ctx)
+            if gone:
+                # The parent already did this, or it is over, or she hid it:
+                # a reminder about it does not bring it back.
+                log['rejected'].append((rec['title'], f"already {items[gone]['status']}: not created again"))
+                nlabel[ref] = gone
+                for mid in rec['sources']:
+                    _add_mention(items[gone], mid)
+                continue
+            _flag_possible_dup(items, rec, ctx, log)
+        items[rec['id']] = rec
+        nlabel[ref] = rec['id']
+        touched.add(rec['id'])
+        (log['updated'] if old else log['new']).append(rec['title'])
+    # event_of labels -> ids
+    for it in items.values():
+        eo = it.get('event_of')
+        if eo:
+            it['event_of'] = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
+    for lab, iid in imap.items():
+        if lab not in seen_refs and items.get(iid, {}).get('status') == 'open':
+            log['omitted_open'].append(items[iid]['title'])
+    _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log)
+    inv = {v: k for k, v in mmap.items()}
+    decided_now = set(log['decided'])
+    log['undecided_new_msgs'] = [inv.get(mid) for mid in maps.get('new', [])
+                                 if mid not in decided_now]
+    # Remember which senders have produced kid items (a bulk sender that has
+    # never produced one may be shortened next time).
+    for iid in touched:
+        for addr in {sender_address(corpus.get(mid) or {})
+                     for mid in items[iid].get('sources', [])} - {''}:
+            store.setdefault('senders', {})[addr] = store['senders'].get(addr, 0) + 1
+    return log
+
+
+def _same_as_ok(target, a, ctx):
+    """No same-as across different named kids or different weekdays."""
+    if not target:
+        return False
+    k1, k2 = (target.get('kid') or ''), (a.get('kid') or '')
+    if k1 and k2 and k1 != k2 and 'Family' not in (k1, k2):
+        return False
+    w1 = _weekday_of(fact_value(target, 'start'))
+    w2 = _weekday_of(a.get('start'))
+    return not (w1 is not None and w2 is not None and w1 != w2)
+
+
+def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
+    items = store['items']
+    iid = imap.get(ref)
+    item = items.get(iid)
+    if item is None:
+        log['rejected'].append((ref, f'{act} of an unknown item'))
+        return
+    ev = (a.get('evidence') or {}).get('status') or {}
+    m = corpus.get(mmap.get(ev.get('m')))
+    ok, why = quote_ok(ev.get('q'), m)
+    if ok and m.get('ours'):
+        ok, why = False, 'our own letter is never evidence'
+    if ok and in_quoted_block(ev['q'], m):
+        ok, why = False, 'quote is only inside quoted text'
+    if ok and quote_in_question(ev['q'], m) and (act == 'cancel' or not is_owner_sender(m.get('from'), ctx)):
+        # Her own reply may close a to-do even when it is worded as an offer
+        # ("I can chat at 12 if that works"); nobody's question cancels anything.
+        ok, why = False, 'a question cannot close or cancel anything'
+    if ok:
+        times = [f.get('msg_time') for f in (item.get('facts') or {}).values() if f]
+        if times and _utc(m['when']) < min(times):
+            ok, why = False, 'the closing email is older than the item'
+    if not ok:
+        log['rejected'].append((item['title'], f'{act} without valid quote: {why}'))
+        return
+    if item['status'] in ('hidden',) and act == 'cancel':
+        item['resurfaced'] = True
+        log['resurfaced'].append(item['title'])
+    if item['status'] in ('open', 'hidden', 'expired'):
+        item['status'] = 'done' if act == 'close' else 'cancelled'
+        item['closed_on'] = today
+        item['closed_by'] = 'email'
+        item['close_quote'] = {'msg_id': m['id'], 'quote': ev['q'], 'msg_time': _utc(m['when'])}
+        item.setdefault('history', []).append({'on': today, 'action': act, 'q': ev['q'][:160]})
+    _add_source(item, m['id'], 'close' if act == 'close' else 'cancel')
+    log['closed'].append((item['title'], act, ev.get('q')))
+
+
+def _exact_duplicate(items, rec):
+    for k, it in items.items():
+        if it['status'] == 'open' and norm(it['title']) == norm(rec['title']) \
+                and (it.get('kid') or '') == (rec.get('kid') or '') \
+                and fact_value(it, 'start') == fact_value(rec, 'start') \
+                and fact_value(it, 'deadline') == fact_value(rec, 'deadline'):
+            return k
+    return None
+
+
+def _closed_twin(items, rec, today, corpus, ctx):
+    """A recently closed, hidden or expired item that is exactly this one
+    (same title, same day or deadline, same kid -- or this one's kid was
+    left blank and no message behind it names a different kid)."""
+    floor = (date.fromisoformat(today) - timedelta(days=CLOSED_KEEP_DAYS)).isoformat()
+    for k, it in items.items():
+        if it['status'] == 'open' or (it.get('closed_on') or '9999') < floor:
+            continue
+        if norm(it['title']) != norm(rec['title']) \
+                or fact_value(it, 'start') != fact_value(rec, 'start') \
+                or fact_value(it, 'deadline') != fact_value(rec, 'deadline'):
+            continue
+        kid_a, kid_b = (it.get('kid') or ''), (rec.get('kid') or '')
+        if kid_a == kid_b:
+            return k
+        if kid_b == '' and kid_a:
+            others = [n for n in ctx.names if norm(n) != norm(kid_a)]
+            text = ' '.join(norm(msg_text(corpus[m])) for m in rec.get('sources', []) if m in corpus)
+            if not any(re.search(r'\b' + re.escape(norm(n)) + r'\b', text) for n in others):
+                return k
+    return None
+
+
+def _flag_possible_dup(items, rec, ctx, log):
+    tw = _title_tokens(rec['title'], ctx)
+    for k, it in items.items():
+        if it['status'] != 'open' or k == rec['id']:
+            continue
+        shared = tw & _title_tokens(it['title'], ctx)
+        same_day = fact_value(it, 'start') and fact_value(it, 'start') == fact_value(rec, 'start')
+        if (it.get('kid') or '') == (rec.get('kid') or '') and (len(shared) >= 2 or same_day):
+            rec.setdefault('flags', {}).setdefault('possible_dup', []).append(k)
+            log['possible_dup'].append((rec['title'], it['title']))
+            return
+
+
+def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
+    """One new or updated item, every fact checked. Returns the record."""
+    title = str(a.get('title') or (old or {}).get('title') or '').strip()[:140]
+    if not title:
+        log['rejected'].append((a.get('ref'), 'item without a title'))
+        return None
+    evs = a.get('evidence') or {}
+    dl = a.get('deadline') if isinstance(a.get('deadline'), dict) else {}
+    values = {'start': a.get('start'), 'end': a.get('end'), 'time': a.get('time'),
+              'place': a.get('place'), 'deadline': (dl or {}).get('date'),
+              'repeat': a.get('repeat') or None}
+    moved_fields = {str(mv.get('field')) for mv in (a.get('moved') or []) if isinstance(mv, dict)}
+    old_facts = (old or {}).get('facts') or {}
+    facts = {}
+    certainty = a.get('certainty') or (old or {}).get('certainty') or 'confirmed'
+    note = a.get('note') if a.get('note') is not None else (old or {}).get('note')
+    moves = list((old or {}).get('moves') or [])
+    for fld in FACT_FIELDS:
+        val = values[fld]
+        old_rec = old_facts.get(fld)
+        if val in (None, '', [], {}):
+            facts[fld] = old_rec            # a newer message that leaves a fact out does not erase it
+            continue
+        if old_rec and old_rec.get('value') == val:
+            facts[fld] = old_rec            # unchanged: already verified when it was stored
+            continue
+        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx)
+        if not ok:
+            if old_rec:
+                log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
+                facts[fld] = old_rec
+            else:
+                log['blanked'].append((title, fld, val, why))
+                facts[fld] = None
+            if why.startswith('weekday'):
+                certainty = 'planned'
+                note = (note + ' ' if note else '') + 'The email\'s weekday and date disagree.'
+            continue
+        if old_rec:
+            if _older(rec, old_rec):
+                log['rejected'].append((title, f'{fld} change cites an OLDER email; kept old'))
+                facts[fld] = old_rec
+                continue
+            stated = (fld in moved_fields or MOVE_WORDS.search(rec['quote'])
+                      or fld == 'repeat')
+            if fld in ('start', 'end', 'time', 'place', 'deadline') and not stated:
+                log['unsure_moves'].append((title, fld, old_rec.get('value'), val))
+                certainty = 'planned'
+                note = (note + ' ' if note else '') + f'A later email may have changed the {fld}; not confirmed.'
+                facts[fld] = old_rec
+                continue
+            log['moves'].append((title, fld, old_rec.get('value'), val))
+            moves.append({'field': fld, 'from': old_rec.get('value'), 'to': val, 'on': today,
+                          'q': rec['quote'][:160]})
+        facts[fld] = rec
+    deadline_type = (old or {}).get('deadline_type')
+    if facts.get('deadline') and (not old_facts.get('deadline')
+                                  or facts['deadline'] is not old_facts.get('deadline')):
+        derived = derive_deadline_type(facts['deadline']['quote'])
+        said = (dl or {}).get('type') or deadline_type
+        deadline_type = derived or said
+        if derived and said and derived != said:
+            log['corrected'].append((title, 'deadline type', said, derived))
+    hints = [title] + [f['quote'] for f in facts.values() if f]
+    kid_said = a.get('kid') if a.get('kid') is not None else (old or {}).get('kid')
+    if old is not None and (kid_said or '') == (old.get('kid') or ''):
+        kid = old.get('kid') or ''          # unchanged kid keeps its earlier check
+    else:
+        kid, why = check_kid(kid_said, evs.get('kid'), corpus, mmap, ctx, hints)
+        if why and (kid_said or '').strip():
+            log['kid_blanked'].append((title, kid_said, why))
+            if old:
+                kid = old.get('kid') or ''
+    if iid is None:
+        iid = f"it{store.setdefault('next_id', 1):04d}"
+        store['next_id'] += 1
+        while iid in store.get('items', {}):          # never reuse an id
+            iid = f"it{store['next_id']:04d}"
+            store['next_id'] += 1
+    srcs_before = set((old or {}).get('sources', []))
+    rec = {'id': iid, 'kind': a.get('kind') or (old or {}).get('kind') or 'event', 'title': title,
+           'kid': kid, 'status': 'open', 'certainty': certainty, 'facts': facts,
+           'deadline_type': deadline_type, 'event_of': a.get('event_of') or (old or {}).get('event_of'),
+           'note': note, 'sources': list(srcs_before), 'source_roles': dict((old or {}).get('source_roles') or {}),
+           'first_seen': (old or {}).get('first_seen', today), 'updated': today, 'moves': moves,
+           'flags': dict((old or {}).get('flags') or {}),
+           'history': list((old or {}).get('history') or []) + [{'on': today, 'action': 'update' if old else 'new'}]}
+    if old and old['status'] == 'hidden' and any(m['on'] == today for m in moves):
+        rec['resurfaced'] = True
+        rec['closed_by'] = None
+        log['resurfaced'].append(title)
+    elif old and old['status'] == 'hidden':
+        rec['status'] = 'hidden'              # a parent's Hide wins
+        rec['closed_by'] = old.get('closed_by')
+        rec['closed_on'] = old.get('closed_on')
+    if old and old['status'] == 'expired' and item_over(rec, date.fromisoformat(today)):
+        rec['status'] = 'expired'
+        rec['closed_on'] = old.get('closed_on')
+    for fld, f in facts.items():
+        if f and f.get('msg_id') and f['msg_id'] not in srcs_before:
+            _add_source(rec, f['msg_id'], 'origin' if not srcs_before and not rec['sources'] else 'update')
+    for ev in evs.values():
+        mid = mmap.get((ev or {}).get('m')) if isinstance(ev, dict) else None
+        if mid and not corpus.get(mid, {}).get('ours'):
+            _add_source(rec, mid, 'update' if srcs_before else 'origin')
+    return rec
+
+
+def _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log):
+    decisions = store.setdefault('decisions', {})
+    for d in answer.get('messages') or []:
+        if not isinstance(d, dict):
+            continue
+        mid = mmap.get(d.get('m'))
+        m = corpus.get(mid)
+        if not mid or not m:
+            continue
+        kind = d.get('decision')
+        if kind == 'items':
+            labels = list(d.get('items') or [])
+            ids = [nlabel.get(x) or imap.get(x) for x in labels]
+            ids = [i for i in ids if i]
+            if not ids and not any(x in seen_refs for x in labels):
+                continue                      # claims it touched items, names none the reader returned
+            decisions[mid] = {'d': 'items', 'items': ids, 'on': today}
+            for iid in ids:
+                it = store['items'].get(iid)
+                if it is not None:
+                    _add_mention(it, mid)
+        elif kind == 'no_kid_content':
+            reason = str(d.get('reason') or '').strip()
+            if _kid_mention(m, ctx) and len(reason) < MIN_SKIP_REASON:
+                log['weak_skips'].append((m.get('subject'), 'names a kid/school but no reason to skip'))
+                continue
+            decisions[mid] = {'d': 'no_kid_content', 'reason': reason[:200], 'on': today}
+        else:
+            continue
+        log['decided'].append(mid)
+
+
+# ---------------------------------------------------------------------------
+# The cursor: only moves past messages the reader gave a decision on
+# ---------------------------------------------------------------------------
+
+def advance_cursor(store, corpus, new_ids, decided):
+    """Walk the new mail oldest to newest and move the cursor past every
+    message that got a decision. The first undecided message stops the walk
+    (it counts a failure); one that has failed MAX_MSG_FAILS times is
+    flagged and passed, never retried forever. Returns
+    {'cursor', 'passed', 'stopped_at', 'flagged'}."""
+    fails = store.setdefault('fails', {})
+    decided = set(decided)
+    cursor = store.get('cursor')
+    flagged, passed, stopped = [], 0, None
+    for mid in sorted((i for i in new_ids if i in corpus), key=lambda i: (corpus[i]['when'], i)):
+        if mid in decided:
+            cursor = _utc(corpus[mid]['when'])
+            fails.pop(mid, None)
+            passed += 1
+            continue
+        fails[mid] = fails.get(mid, 0) + 1
+        if fails[mid] >= MAX_MSG_FAILS:
+            flagged.append(mid)
+            cursor = _utc(corpus[mid]['when'])
+            store.setdefault('flagged_msgs', {})[mid] = {
+                'subject': corpus[mid].get('subject'), 'from': corpus[mid].get('from'),
+                'fails': fails[mid]}
+            fails.pop(mid, None)
+            passed += 1
+            continue
+        stopped = mid
+        break
+    store['cursor'] = cursor
+    return {'cursor': cursor, 'passed': passed, 'stopped_at': stopped, 'flagged': flagged}
+
+
+# ---------------------------------------------------------------------------
+# The parent's own Done / Hide always wins
+# ---------------------------------------------------------------------------
+
+def mark_parent_decisions(store, actions, today):
+    """Items the parent already finished or hid (the app's own Done / Hide
+    records, as `simple_letter.parent_actions` reads them) are closed here,
+    by the exact same title only, so a letter never tells her to do again
+    what she did. Returns how many items were closed."""
+    n = 0
+    for a in actions or []:
+        title = norm(a.get('title'))
+        if not title:
+            continue
+        for it in store.get('items', {}).values():
+            if it.get('status') != 'open' or norm(it.get('title')) != title:
+                continue
+            kid_a, kid_i = (a.get('kid') or '').strip(), (it.get('kid') or '').strip()
+            if kid_a and kid_i and norm(kid_a) != norm(kid_i) and 'family' not in (norm(kid_a), norm(kid_i)):
+                continue
+            it['status'] = 'done' if a.get('what') == 'done' else 'hidden'
+            it['closed_on'] = today
+            it['closed_by'] = 'parent'
+            it.setdefault('history', []).append({'on': today, 'action': 'parent_' + it['status']})
+            n += 1
+    return n
+
+
+def record_message_meta(store, corpus):
+    """Keep subject / sender / sent time of every message an item points at,
+    so the letter can name the email behind a row without re-fetching it."""
+    meta = store.setdefault('msgs', {})
+    for it in store.get('items', {}).values():
+        for mid in it.get('sources') or []:
+            m = corpus.get(mid)
+            if m and mid not in meta:
+                meta[mid] = {'subject': m.get('subject', ''), 'from': m.get('from', ''),
+                             'when': _utc(m['when'])}
+
+
+# ---------------------------------------------------------------------------
+# Today's layout: verified items -> the parsed shape the one-brain renderer
+# consumes (the shape the writer produces), then the renderer, read-only.
+# ---------------------------------------------------------------------------
+
+_DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+_NO_LINK_PREFIXES = ('sms-', 'upload-')
+
+
+def fmt_day(iso):
+    d = _day(iso)
+    return f"{_DOW[d.weekday()]} {d.strftime('%b')} {d.day}" if d else str(iso or '')
+
+
+def next_occurrence(item, today):
+    """The next day a repeating item happens on or after `today`, or None."""
+    rep = fact_value(item, 'repeat') or {}
+    days = [str(w).lower()[:3] for w in rep.get('weekdays') or []]
+    if not days:
+        return None
+    start = max(today, _day(rep['from'])) if _day(rep.get('from')) else today
+    until = _day(rep.get('until'))
+    for i in range(0, 8):
+        d = start + timedelta(days=i)
+        if _DOW[d.weekday()].lower() in days and (not until or d <= until):
+            return d.isoformat()
+    return None
+
+
+def _source_of(store, item):
+    """(gmail id, subject, sender) of the email behind a row: the one that
+    states its main fact (a to-do's deadline, an event's day), else the
+    newest real email behind the item."""
+    meta = store.get('msgs') or {}
+    order = ('deadline', 'start', 'time', 'place') if item.get('kind') == 'todo' \
+        else ('start', 'time', 'place', 'deadline')
+    candidates = [((item.get('facts') or {}).get(f) or {}).get('msg_id') for f in order]
+    candidates += list(reversed(item.get('sources') or []))
+    for mid in candidates:
+        if not mid or str(mid).startswith(_NO_LINK_PREFIXES):
+            continue
+        m = meta.get(mid) or {}
+        return mid, m.get('subject', ''), m.get('from', '')
+    return '', '', ''
+
+
+def _newest_source_day(store, item):
+    meta = store.get('msgs') or {}
+    days = [(meta.get(mid) or {}).get('when', '')[:10] for mid in item.get('sources') or []]
+    return max([d for d in days if d] or [item.get('first_seen', '')])
+
+
+def clean_note(note, limit=240):
+    """The reader's note as the parent sees it: no M-/I-/N-labels, and no
+    more than two sentences / `limit` characters."""
+    text = re.sub(r"\bM\d+(?:'s)?\b", 'an email', str(note or ''))
+    text = re.sub(r'\b[IN]\d+\b', 'another item', text).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind('. '), cut.rfind('! '), cut.rfind('? '))
+    return (cut[:end + 1] if end >= 40 else cut.rstrip() + '...').strip()
+
+
+def display_rows(store, today):
+    """What the letter shows, as plain dicts, from the OPEN items: events
+    (with the next occurrence of a repeating one), to-dos, and a canceled
+    item for two days. Code decides what is shown; nothing is invented.
+    Each row: {item, kind, title, kid, date, end, time, place, deadline,
+    description, status, layer}."""
+    items = store.get('items', {})
+    iso_today = today.isoformat()
+    rows = []
+    for it in items.values():
+        st = it.get('status')
+        kind = 'todo' if it.get('kind') == 'todo' else 'event'
+        title = it['title']
+        start = fact_value(it, 'start')
+        if st == 'cancelled':
+            if (it.get('closed_on') or '') >= (today - timedelta(days=2)).isoformat() \
+                    and (not start or start >= iso_today):
+                rows.append({'item': it, 'kind': 'event', 'title': title if re.search(r'cancel', title, re.I)
+                             else f'{title} (canceled)', 'kid': it.get('kid') or '',
+                             'date': start or iso_today, 'end': None, 'time': fact_value(it, 'time') or '',
+                             'place': fact_value(it, 'place') or '', 'deadline': None,
+                             'description': 'Canceled.', 'status': 'cancelled', 'layer': 'must_know'})
+            continue
+        if st != 'open' or item_over(it, today):
+            continue
+        parts, status = [], ''
+        planned = it.get('certainty') == 'planned'
+        if kind == 'todo':
+            dl = fact_value(it, 'deadline')
+            if not dl and _newest_source_day(store, it) < (today - timedelta(days=21)).isoformat():
+                continue
+            if dl and it.get('deadline_type') == 'before':
+                parts.append(f'Due before {fmt_day(dl)}.')
+            eo = items.get(it.get('event_of') or '')
+            if eo and eo.get('status') == 'open' and fact_value(eo, 'start'):
+                parts.append(f"{eo['title']}, {fmt_day(fact_value(eo, 'start'))}.")
+            if planned:
+                parts.append('Not confirmed yet.')
+            if it.get('note'):
+                parts.append(clean_note(it['note']))
+            days_left = (_day(dl) - today).days if _day(dl) else None
+            rows.append({'item': it, 'kind': 'todo', 'title': title, 'kid': it.get('kid') or '',
+                         'date': None, 'end': None, 'time': '', 'place': '', 'deadline': dl,
+                         'description': ' '.join(parts), 'status': '',
+                         'layer': 'must_know' if days_left is not None and days_left <= 3 else 'worth_knowing'})
+            continue
+        end = fact_value(it, 'end')
+        rep = fact_value(it, 'repeat') or {}
+        date_s = start
+        if rep.get('weekdays'):
+            date_s = next_occurrence(it, today)
+            if not date_s:
+                continue
+            parts.append('Every ' + '/'.join(rep['weekdays'])
+                         + (f" through {fmt_day(rep['until'])}." if rep.get('until') else '.'))
+        elif not date_s:
+            parts.append('Date not announced.')
+        elif date_s < iso_today and end and end >= iso_today:
+            parts.append(f'Started {fmt_day(date_s)}; through {fmt_day(end)}.')
+            date_s = iso_today
+        if date_s and _day(date_s) and (_day(date_s) - today).days > 120:
+            continue
+        recent = [mv for mv in it.get('moves') or []
+                  if mv.get('field') == 'start' and (mv.get('on') or '') >= (today - timedelta(days=7)).isoformat()]
+        if recent and recent[-1].get('from') and recent[-1].get('to'):
+            parts.insert(0, f"Moved: now {fmt_day(recent[-1]['to'])} (was {fmt_day(recent[-1]['from'])}).")
+            status = 'moved'
+        if planned:
+            parts.append('Planned, not confirmed yet.')
+        if it.get('note'):
+            parts.append(clean_note(it['note']))
+        near = _day(date_s) and (_day(date_s) - today).days <= 1
+        rows.append({'item': it, 'kind': 'event', 'title': title, 'kid': it.get('kid') or '',
+                     'date': date_s or '', 'end': end if end and end != date_s else None,
+                     'time': fact_value(it, 'time') or '', 'place': fact_value(it, 'place') or '',
+                     'deadline': None, 'description': ' '.join(parts), 'status': status,
+                     'layer': 'must_know' if (near or status) else 'worth_knowing'})
+    return rows
+
+
+def rows_to_writer_data(rows, store):
+    """display rows -> the JSON the writer would have produced (events and
+    action_items), item ids kept in a parallel list."""
+    events, actions, order = [], [], []
+    for r in rows:
+        gid, subj, _sender = _source_of(store, r['item'])
+        common = {'child': r['kid'], 'description': r['description'], 'source_subject': subj,
+                  'gmail_id': gid, 'layer': r['layer']}
+        if r['kind'] == 'todo':
+            actions.append(dict(common, task=r['title'], deadline=r['deadline'] or '',
+                                urgency='high' if r['layer'] == 'must_know' else 'medium'))
+            order.append(('action', r['item']['id']))
+        else:
+            row = dict(common, title=r['title'], date=r['date'] or '', time=r['time'],
+                       location=r['place'])
+            if r.get('end'):
+                row['end_time'] = r['end']
+            events.append(row)
+            order.append(('event', r['item']['id']))
+    return {'events': events, 'action_items': actions}, order
+
+
+def items_to_parsed(store, today, ctx, email_count=0):
+    """The parsed dict the existing one-brain renderer consumes, built only
+    from verified, open items. Returns (parsed, rows_meta) where rows_meta
+    is [(kind, item id, title)] in render order."""
+    import oneshot_digest as od
+    rows = display_rows(store, today)
+    data, _order = rows_to_writer_data(rows, store)
+    parsed = od._normalize_parsed(data, ctx.children, one_brain=True)
+    by_kind = {'event': [r for r in rows if r['kind'] != 'todo'],
+               'action': [r for r in rows if r['kind'] == 'todo']}
+    meta = []
+    for key, kind in (('events', 'event'), ('action_items', 'action')):
+        for row, src in zip(parsed.get(key) or [], by_kind[kind]):
+            gid, subj, sender = _source_of(store, src['item'])
+            if gid:
+                row['gmail_id'] = gid
+                row['source_email_id'] = gid
+                row['source_subject'] = subj
+                row['source_sender'] = sender
+            if src.get('status'):
+                row['status'] = src['status']
+            meta.append((kind, src['item']['id'], src['title']))
+    parsed['_email_count'] = email_count
+    parsed['_verified_reader'] = True
+    return parsed, meta
+
+
+def render_letter(db, user_id, parsed, now_local):
+    """The letter, printed by today's renderer in a read-only, no-model,
+    no-persist, no-send render (strict shadow). Returns
+    (html, text, subject, write_attempts)."""
+    import oneshot_digest as od
+    guarded = db
+    try:
+        from digest_policy_gate import _ReadOnlyDb
+        guarded = _ReadOnlyDb(db)
+    except Exception:
+        pass
+    html, text, subject = od.render_oneshot_html(
+        guarded, user_id, parsed, now=now_local, strict_shadow=True)
+    return html, text, subject, list(getattr(guarded, 'attempts', []) or [])
+
+
+def _visible_text(html):
+    import html as _html
+    return re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', ' ', html or '')))
+
+
+def conservation(meta, rows, html, text, today, todo_cap=5):
+    """Every due item prints exactly once, or is listed as deferred (to-dos
+    past the five-to-do cap, events past the renderer's horizon); anything
+    else is `unaccounted`. Titles are matched by their distinctive words,
+    because the renderer drops a kid's name or a school prefix."""
+    visible = norm(_visible_text(html) + ' ' + (text or ''))
+    today_rows = {r['item']['id']: r for r in rows}
+    printed, deferred, missing = [], [], []
+    n_todos = sum(1 for r in rows if r['kind'] == 'todo')
+    for kind, iid, title in meta:
+        words = [w for w in re.findall(r'[a-z0-9]{4,}', norm(title))]
+        hit = sum(1 for w in words if w in visible)
+        ok = (not words) or hit / len(words) >= 0.6
+        if ok:
+            printed.append(title)
+            continue
+        r = today_rows.get(iid) or {}
+        if kind == 'action' and n_todos > todo_cap:
+            deferred.append((title, 'to-do cap'))
+        elif r.get('date') and _day(r['date']) and (_day(r['date']) - today).days > HORIZON_DAYS:
+            deferred.append((title, 'beyond the horizon'))
+        else:
+            missing.append(title)
+    return {'rows': len(meta), 'printed': len(printed), 'deferred': deferred,
+            'unaccounted': missing, 'ok': not missing}
+
+
+# ---------------------------------------------------------------------------
+# The reader: one Claude call, Anthropic direct, streaming
+# ---------------------------------------------------------------------------
+
+# Proposal v2 list prices, $ per million tokens (input, output). Only used
+# when llm_pricing has no price on file for the model; always labelled an
+# estimate, never billed truth.
+PROPOSAL_PRICES = {'claude-opus-5-5': (4.0, 20.0)}
+
+
+def make_client():
+    """The Anthropic client, direct (never remapped to Grok or ChatGPT)."""
+    import anthropic
+    key = (os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('the verified reader needs ANTHROPIC_API_KEY')
+    return anthropic.Anthropic(api_key=key, timeout=1200.0, max_retries=0)
+
+
+def usage_summary(usage, model):
+    """Tokens and a list-price estimate for one call. The estimate is None
+    ('unknown') when there is no price on file -- never $0."""
+    import claude_usage
+    import llm_pricing
+    u = claude_usage.usage_fields(usage)
+    cost = llm_pricing.estimate_usd(
+        model, u['input_tokens'], u['output_tokens'], u.get('cache_read_tokens', 0),
+        u.get('cache_write_tokens', 0))
+    basis = 'llm_pricing list price'
+    if cost is None and model in PROPOSAL_PRICES:
+        pin, pout = PROPOSAL_PRICES[model]
+        cost = (u['input_tokens'] * pin + u['output_tokens'] * pout) / 1_000_000.0
+        basis = 'proposal v2 list price'
+    return {'input_tokens': u['input_tokens'], 'output_tokens': u['output_tokens'],
+            'cache_read_tokens': u.get('cache_read_tokens', 0),
+            'estimated_usd': round(cost, 4) if cost is not None else None,
+            'estimate_basis': basis if cost is not None else 'no price on file'}
+
+
+def call_reader(prompt, *, model=None, user_id=None, client=None):
+    """One streamed Anthropic call. Records usage through the app's
+    existing spend log (`caller='verified_reader'`); a call that raises is
+    recorded as a failure with unknown cost. Returns {text, stop_reason,
+    usage, seconds}."""
+    import claude_usage
+    import llm_client
+    import oneshot_digest as od
+    model = model or reader_model()
+    if not str(model).lower().startswith('claude'):
+        raise ValueError('the verified reader talks to Anthropic directly: pick a claude model')
+    client = client or make_client()
+    kwargs = od._oneshot_create_kwargs(model, prompt, max_tokens=MAX_TOKENS)
+    started = time.time()
+    try:
+        claude_usage.begin_call()
+    except Exception:
+        pass
+    try:
+        with client.messages.stream(**kwargs) as stream:
+            resp = stream.get_final_message()
+    except Exception as e:
+        try:
+            claude_usage.log_failure(e, caller='verified_reader.call_failed', model=model,
+                                     user_id=user_id)
+        except Exception:
+            pass
+        raise
+    od._log_oneshot_call(resp, 'verified_reader', model, user_id)
+    return {'text': llm_client.response_text(resp),
+            'stop_reason': getattr(resp, 'stop_reason', None),
+            'usage': usage_summary(getattr(resp, 'usage', None), model),
+            'seconds': round(time.time() - started, 1)}
+
+
+def parse_answer(text):
+    """The reader's JSON object. Raises when there is none."""
+    import oneshot_digest as od
+    data = od._extract_json(text)
+    if not isinstance(data, dict):
+        raise ValueError('the reader answered with something that is not a JSON object')
+    return data
+
+
+# ---------------------------------------------------------------------------
+# The inbox copy: gather, fetch originals, plan the cold read
+# ---------------------------------------------------------------------------
+
+def _default_gather_new(ctx, store, now_utc, children=None):
+    import oneshot_digest as od
+    cursor = store.get('cursor')
+    days = 2
+    if cursor:
+        c = datetime.fromisoformat(cursor)
+        if c.tzinfo is None:
+            c = c.replace(tzinfo=timezone.utc)
+        days = min(COLD_DAYS, max(2, math.ceil((now_utc - c).total_seconds() / 86400.0) + 1))
+    emails = od._fetch_window_emails(
+        ctx.user_id, days, cap=GATHER_CAP,
+        exclude_email=lambda email: od._is_roundup_email(email, ctx.email))
+    return _augment(emails, ctx)
+
+
+def _default_gather_cold(ctx, today_iso):
+    import oneshot_digest as od
+    emails = od.gather_may1_emails(ctx.user_id, as_of=today_iso)
+    return _augment(emails, ctx)
+
+
+def _augment(emails, ctx):
+    try:
+        import oneshot_digest as od
+        return od._augment_gathered_emails(emails, children=ctx.children, one_brain=True)
+    except Exception as e:
+        _log(f'augment skipped (non-fatal): {type(e).__name__}')
+        return emails
+
+
+def usable_messages(emails, ctx):
+    """Gathered emails -> message records. Our own letters and mail with no
+    readable sent time are left out (and counted)."""
+    msgs, skipped = {}, {'ours': 0, 'undated': 0}
+    for em in emails or []:
+        if _is_ours(em):
+            skipped['ours'] += 1
+            continue
+        m = make_msg(em, ctx.tz)
+        if m is None:
+            skipped['undated'] += 1
+            continue
+        if m['id'] not in msgs:
+            msgs[m['id']] = m
+    return msgs, skipped
+
+
+def _default_fetch_original(user_id):
+    fetch = sl.make_gmail_fetch(user_id)
+    return lambda gid: fetch(user_id, gid)
+
+
+def fetch_sources(store, corpus, ctx, as_of, fetch_original=None,
+                  max_fetches=SOURCE_FETCH_MAX, seconds=SOURCE_FETCH_SECONDS):
+    """Put the original email behind every open item into `corpus`: from the
+    encrypted copy first (no Gmail call), then from Gmail, one at a time,
+    bounded in count and time. A source that cannot be had stays missing;
+    its item keeps its stored facts and is listed as unverified."""
+    need = []
+    for it in store.get('items', {}).values():
+        if it.get('status') != 'open' or item_over(it, as_of.date()):
+            continue
+        for mid in it.get('sources') or []:
+            if mid not in corpus and mid not in need:
+                need.append(mid)
+    stats = {'needed': len(need), 'from_cache': 0, 'fetched': 0, 'missing': []}
+    deadline = time.time() + seconds
+    fetched = 0
+    for mid in need:
+        m = cache_get(ctx.user_id, mid, ctx.tz)
+        if m is not None:
+            corpus[mid] = m
+            stats['from_cache'] += 1
+            continue
+        if mid.startswith(sl._NO_FETCH_PREFIXES) or fetch_original is None \
+                or fetched >= max_fetches or time.time() > deadline:
+            stats['missing'].append(mid)
+            continue
+        fetched += 1
+        try:
+            em = fetch_original(mid)
+            m = make_msg(em, ctx.tz) if em else None
+        except Exception as e:
+            _log(f'could not fetch {mid}: {type(e).__name__}')
+            m = None
+        if m is None or m.get('ours'):
+            stats['missing'].append(mid)
+            continue
+        corpus[mid] = m
+        stats['fetched'] += 1
+    return stats
+
+
+def _relevance(m, ctx):
+    low = norm(msg_text(m)[:6000])
+    score = sum(2 for n in ctx.names if norm(n) in low)
+    score += sum(1 for w in ctx.family_words if len(w) >= 4 and re.search(r'\b' + re.escape(w) + r'\b', low))
+    score += 1 if _KID_WORDS.search(msg_text(m)[:4000]) else 0
+    score += 2 if m.get('attachments', 'none') != 'none' else 0
+    return score
+
+
+def plan_cold_batches(msgs, ctx, budget=None, max_emails=None):
+    """Older kid mail, oldest thread first, in batches of whole threads that
+    fit a model call. A mailbox bigger than `max_emails` keeps the most kid-
+    relevant mail (the rest is counted, not read). Returns (batches, info)."""
+    budget = budget or COLD_BATCH_CHARS
+    max_emails = max_emails or COLD_MAX_EMAILS
+    pool = [m for m in msgs.values() if not m.get('ours')]
+    dropped = 0
+    if len(pool) > max_emails:
+        ranked = sorted(pool, key=lambda m: (-_relevance(m, ctx), m['when']))
+        keep = {m['id'] for m in ranked[:max_emails]}
+        dropped = len(pool) - len(keep)
+        pool = [m for m in pool if m['id'] in keep]
+    threads = {}
+    for m in pool:
+        threads.setdefault(m['thread_id'], []).append(m)
+    order = sorted(threads.values(), key=lambda ms: max(x['when'] for x in ms))
+    batches, cur, size = [], [], 0
+    for ms in order:
+        ms.sort(key=lambda x: x['when'])
+        sz = sum(len(x['body']) + len(x.get('subject', '')) + 200 for x in ms)
+        if cur and size + sz > budget:
+            batches.append(cur)
+            cur, size = [], 0
+        cur += [x['id'] for x in ms]
+        size += sz
+    if cur:
+        batches.append(cur)
+    return batches, {'messages': len(pool), 'dropped_for_cap': dropped, 'batches': len(batches)}
+
+
+# ---------------------------------------------------------------------------
+# One step: a cold batch, or the day's read
+# ---------------------------------------------------------------------------
+
+def store_summary(store):
+    counts = {}
+    for it in store.get('items', {}).values():
+        counts[it.get('status')] = counts.get(it.get('status'), 0) + 1
+    cold = store.get('cold') or {}
+    return {'items': counts, 'cursor': store.get('cursor'), 'last_daily': store.get('last_daily'),
+            'cold': {'status': cold.get('status'), 'next': cold.get('next', 0),
+                     'batches': len(cold.get('batches') or [])},
+            'flagged_messages': len(store.get('flagged_msgs') or {}),
+            'cached_originals': len(store.get('cached') or {})}
+
+
+def _apply_report(report, log):
+    for key in ('new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup',
+                'omitted_open', 'undecided_new_msgs', 'unsure_moves', 'weak_skips',
+                'resurfaced', 'kid_blanked', 'corrected'):
+        report[key] = len(log.get(key) or [])
+    report['blanked'] = [list(map(str, b)) for b in (log.get('blanked') or [])][:60]
+    report['rejected'] = [list(map(str, b)) for b in (log.get('rejected') or [])][:60]
+    report['lists'] = {k: [list(map(str, x)) if isinstance(x, (list, tuple)) else x
+                           for x in (log.get(k) or [])][:40]
+                       for k in ('new', 'updated', 'closed', 'moves', 'possible_dup',
+                                 'unsure_moves', 'kid_blanked', 'weak_skips')}
+
+
+def _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, user_id):
+    """The model call, then the checks. Returns the apply log, or None when
+    the answer could not be read (report['error'] says so)."""
+    res = reader(text)
+    report['usage'] = res.get('usage')
+    report['stop_reason'] = res.get('stop_reason')
+    report['reader_seconds'] = res.get('seconds')
+    try:
+        answer = parse_answer(res.get('text'))
+    except Exception as e:
+        report['error'] = f'the reader answer was unreadable: {type(e).__name__}: {str(e)[:120]}'
+        return None
+    if res.get('stop_reason') == 'max_tokens':
+        report['truncated_answer'] = True
+    log = apply_answer(store, maps, answer, corpus, as_of, ctx)
+    _apply_report(report, log)
+    return log
+
+
+def _cold_step(db, store, ctx, as_of, now_utc, report, *, gather_cold, fetch_original, reader):
+    cold = store.setdefault('cold', {'status': 'pending'})
+    plan_msgs = None
+    if cold.get('status') == 'pending':
+        emails = (gather_cold or _default_gather_cold)(ctx, as_of.date().isoformat())
+        msgs, skipped = usable_messages(emails, ctx)
+        plan_msgs = msgs
+        batches, info = plan_cold_batches(msgs, ctx)
+        cached = 0
+        for m in msgs.values():
+            if any(m['id'] in b for b in batches) and cache_put(ctx.user_id, m):
+                store.setdefault('cached', {})[m['id']] = as_of.date().isoformat()
+                cached += 1
+        cold.clear()
+        cold.update({'status': 'running', 'planned_at': _utc(as_of), 'batches': batches,
+                     'next': 0, 'attempts': {}, 'plan': dict(info, skipped=skipped, cached=cached)})
+        report['cold_plan'] = cold['plan']
+        if cached < sum(len(b) for b in batches):
+            report.setdefault('warnings', []).append(
+                'some originals could not be cached; their batch will read what was cached')
+        if not batches:
+            cold['status'] = 'done'
+            store['cursor'] = cold['planned_at']
+            save_store(store)
+            report['note'] = 'nothing to read back'
+            return
+        save_store(store)
+    idx = int(cold.get('next', 0))
+    batches = cold.get('batches') or []
+    report['cold_batch'] = f'{idx + 1} of {len(batches)}'
+    attempts = cold.setdefault('attempts', {})
+    attempts[str(idx)] = attempts.get(str(idx), 0) + 1
+    save_store(store)                           # an attempt that dies still counts
+    if attempts[str(idx)] > MAX_MSG_FAILS:
+        cold.setdefault('skipped_batches', []).append(idx)
+        report['warnings'] = report.get('warnings', []) + [f'cold batch {idx + 1} skipped after repeated failures']
+        _finish_cold_batch(store, cold, idx, as_of)
+        save_store(store)
+        return
+    corpus = {}
+    for mid in batches[idx]:
+        m = (plan_msgs or {}).get(mid) or cache_get(ctx.user_id, mid, ctx.tz)
+        if m is not None:
+            corpus[mid] = m
+    report['cold_messages'] = {'planned': len(batches[idx]), 'readable': len(corpus)}
+    if len(corpus) < len(batches[idx]):
+        report.setdefault('warnings', []).append(
+            f'{len(batches[idx]) - len(corpus)} cached originals could not be read back; '
+            'they are left out of this batch')
+    fetch_sources(store, corpus, ctx, as_of, fetch_original)
+    parent_lines = []
+    text, maps = build_bundle_fit(store, corpus, [i for i in batches[idx] if i in corpus], as_of, ctx,
+                                  parent_lines, cold=True)
+    report['prompt_chars'] = len(text)
+    report['messages_shown'] = maps['shown']
+    try:
+        log = _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, ctx.user_id)
+    except Exception as e:
+        if type(e).__name__ == '_Yield':        # giving way spends no attempt
+            attempts[str(idx)] = max(0, attempts.get(str(idx), 1) - 1)
+            save_store(store)
+        raise
+    if log is None:
+        save_store(store)
+        return
+    report['undecided_cold'] = [corpus[m]['subject'][:80] for m in maps['new']
+                                if m not in set(log['decided']) and m in corpus][:20]
+    record_message_meta(store, corpus)
+    remember_cached(store, corpus, as_of)
+    _finish_cold_batch(store, cold, idx, as_of)
+    save_store(store)
+
+
+def _finish_cold_batch(store, cold, idx, as_of):
+    cold['next'] = idx + 1
+    if cold['next'] >= len(cold.get('batches') or []):
+        cold['status'] = 'done'
+        store['cursor'] = cold.get('planned_at')
+        expire_over_items(store, as_of.date())
+        prune_cache(store, as_of)
+
+
+def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fetch_original,
+                reader, render, parent_actions_fn):
+    local_date = as_of.date().isoformat()
+    if store.get('last_daily') == local_date and not force:
+        report['note'] = 'already read today'
+        report['skipped'] = True
+        return
+    report['expired'] = expire_over_items(store, as_of.date())
+    actions = []
+    try:
+        actions = parent_actions_fn(db, ctx.user_id, local_date) if parent_actions_fn else []
+    except Exception as e:
+        _log(f'parent actions unreadable (non-fatal): {type(e).__name__}')
+    report['parent_closed'] = mark_parent_decisions(store, actions, local_date)
+    emails = (gather_new or _default_gather_new)(ctx, store, now_utc)
+    gathered, skipped = usable_messages(emails, ctx)
+    cursor = datetime.fromisoformat(store['cursor']) if store.get('cursor') else None
+    if cursor is not None and cursor.tzinfo is None:
+        cursor = cursor.replace(tzinfo=timezone.utc)
+    new = {k: m for k, m in gathered.items()
+           if cursor is None or m['when'].astimezone(timezone.utc) > cursor}
+    corpus = dict(gathered)
+    report['emails'] = {'gathered': len(gathered), 'new': len(new), 'skipped': skipped}
+    src = fetch_sources(store, corpus, ctx, as_of, fetch_original)
+    report['sources'] = {k: (v if not isinstance(v, list) else len(v)) for k, v in src.items()}
+    log = None
+    if new:
+        parent_lines = sl._parent_action_lines(actions)[:60]
+        text, maps = build_bundle_fit(store, corpus, list(new), as_of, ctx, parent_lines)
+        report['prompt_chars'] = len(text)
+        report['messages_shown'] = maps['shown']
+        if maps.get('deferred_new'):
+            report['deferred_new'] = len(maps['deferred_new'])
+        log = _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, ctx.user_id)
+        if log is None:
+            # An unreadable answer counts a failure against each new message;
+            # one that fails MAX_MSG_FAILS times is flagged and passed.
+            adv = advance_cursor(store, corpus, maps['new'], set())
+            report['cursor'] = adv
+            save_store(store)
+            return
+        adv = advance_cursor(store, corpus, maps['new'], log['decided'])
+        report['cursor'] = adv
+    else:
+        report['reader'] = 'skipped: no new mail'
+    record_message_meta(store, corpus)
+    remember_cached(store, corpus, as_of)
+    report['cache_pruned'] = prune_cache(store, as_of)
+    closed_stale(store, as_of.date())
+    store['last_daily'] = local_date
+    runs = store.setdefault('runs', [])
+    runs.append({'on': local_date, 'stage': 'daily', 'new': report.get('new', 0),
+                 'updated': report.get('updated', 0), 'closed': report.get('closed', 0),
+                 'blanked': len(report.get('blanked') or []),
+                 'usd': (report.get('usage') or {}).get('estimated_usd')})
+    del runs[:-KEEP_RUNS]
+    save_store(store)                       # the paid read is kept before anything is rendered
+    # The letter: today's layout, read-only.
+    today = as_of.date()
+    parsed, meta = items_to_parsed(store, today, ctx, email_count=len(gathered))
+    rows = display_rows(store, today)
+    report['rows'] = len(meta)
+    if not meta:
+        report['note'] = 'no open, due items to print'
+        return
+    now_local = as_of.replace(tzinfo=None)
+    html, text, subject, attempts = (render or render_letter)(db, ctx.user_id, parsed, now_local)
+    report['subject'] = subject
+    report['write_attempts'] = attempts
+    report['conservation'] = conservation(meta, rows, html, text, today)
+    report['_html'], report['_text'], report['_subject'] = html, text, subject
+
+
+def run_step(db, user_id, user_email, *, now_utc=None, execute=False, force=False,
+             model=None, gather_cold=None, gather_new=None, fetch_original=None,
+             reader=None, render=None, parent_actions_fn=sl.parent_actions):
+    """Advance one family by exactly one step: a cold batch (until the
+    120-day read-back is finished) or the day's read. Nothing is mailed and
+    nothing is written to a customer table; the only writes are the
+    family's own store and the encrypted originals behind its items.
+    Dry (`execute=False`): reports what would run, reads no mail, calls no
+    model. Never raises; `error` in the report says what went wrong."""
+    started = time.time()
+    now_utc = now_utc or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    model = model or reader_model()
+    report = {'user': user_email, 'user_id': str(user_id), 'execute': bool(execute), 'model': model,
+              'at': now_utc.isoformat(), 'ok': False}
+    try:
+        user = db.get_user(user_id) or {}
+        tz = zone_for(user.get('timezone'))
+        children = [c for c in (db.get_user_children(user_id) or []) if c.get('name')]
+        ctx = Ctx(user_id, user.get('email') or user_email, tz, children)
+        as_of = now_utc.astimezone(tz)
+        store = load_store(user_id, ctx.email)
+        store['user_id'], store['email'] = str(user_id), ctx.email
+        stage = 'cold' if (store.get('cold') or {}).get('status') != 'done' else 'daily'
+        report.update(stage=stage, local_date=as_of.date().isoformat(), store=store_summary(store))
+        if not execute:
+            report['ok'] = True
+            report['dry_run'] = True
+            return report
+        if reader is None:
+            reader = lambda text: call_reader(text, model=model, user_id=user_id)  # noqa: E731
+        if fetch_original is None:
+            fetch_original = _default_fetch_original(user_id)
+        if stage == 'cold':
+            _cold_step(db, store, ctx, as_of, now_utc, report, gather_cold=gather_cold,
+                       fetch_original=fetch_original, reader=reader)
+        else:
+            _daily_step(db, store, ctx, as_of, now_utc, report, force=force, gather_new=gather_new,
+                        fetch_original=fetch_original, reader=reader, render=render,
+                        parent_actions_fn=parent_actions_fn)
+        report['store_after'] = store_summary(store)
+        report['ok'] = not report.get('error')
+    except Exception as e:
+        report['error'] = f'{type(e).__name__}: {e}'[:300]
+        _log(f'step failed for {user_email}: {report["error"]}')
+    report['seconds'] = round(time.time() - started, 1)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Shadow artifacts: the rendered HTML, the run report and a store snapshot,
+# in the same report store the other shadows use (/admin/oneshot-shadows)
+# ---------------------------------------------------------------------------
+
+def _run_tag(user_email):
+    return sl._run_tag(user_email)
+
+
+def save_artifacts(user_email, report, store=None, now=None):
+    """Store the letter's HTML (listed under /admin/oneshot-shadows) and one
+    JSON next to it (`<stamp>_<family>.verified.json`: the run report and a
+    snapshot of the item store). Returns {'html': where, 'json': where}.
+    Never raises."""
+    out = {}
+    report = dict(report)
+    html = report.pop('_html', None)
+    report.pop('_text', None)
+    subject = report.pop('_subject', None) or 'DailyNest'
+    try:
+        import oneshot_digest as od
+        import report_store
+        if html:
+            out['html'] = od.save_shadow_artifact(
+                user_email, '[verified reader] ' + subject, html)
+        stamp = (now or datetime.now()).strftime('%Y-%m-%dT%H%M%S')
+        snapshot = None
+        if store is not None:
+            snapshot = {k: v for k, v in store.items() if k not in ('senders', 'decisions', 'fails')}
+        key = f'{od.SHADOW_REPORT_NAMESPACE}/{stamp}_{_run_tag(user_email)}.verified.json'
+        out['json'] = report_store.put(
+            key, json.dumps({'report': report, 'store': snapshot}, sort_keys=True, default=str),
+            'application/json', fallback_dir=od.shadow_artifact_dir())
+    except Exception as e:
+        _log(f'artifacts not saved (non-fatal): {type(e).__name__}: {e}')
+    return out
+
+
+def latest_report(user_email):
+    """The newest saved `.verified.json` for this family, or None."""
+    try:
+        import oneshot_digest as od
+        import report_store
+        suffix = f'_{_run_tag(user_email)}.verified.json'
+        folder = od.shadow_artifact_dir()
+        items = report_store.list(f'{od.SHADOW_REPORT_NAMESPACE}/', limit=1000,
+                                  fallback_dir=folder, recursive=False)
+        keys = sorted((i['key'] for i in items if i['key'].endswith(suffix)), reverse=True)
+        for key in keys[:3]:
+            data = report_store.get(key, fallback_dir=folder)
+            if data:
+                return {'key': key, 'data': json.loads(data.decode('utf-8', errors='replace'))}
+    except Exception as e:
+        _log(f'latest report unreadable (non-fatal): {type(e).__name__}')
+    return None
