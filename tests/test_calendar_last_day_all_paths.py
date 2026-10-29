@@ -234,3 +234,181 @@ def test_timed_multi_day_event_links_its_whole_span():
         pytest.skip('row renderer needs a fuller sender in this context')
     assert 'dates=20261102%2F20261107' in html, html
     assert 'T0900' not in html.split('dates=')[1][:40], html
+
+
+# --- one interval rule for every path (Astra, Oct 29) ----------------------
+#
+# The same stored row must come out as the same interval on the button, the
+# signed /track redirect, the subscription feed and the direct add:
+#   * overnight, both clocks known -> timed start..end, nothing dropped;
+#   * start clock + date-only last day (a camp) -> all-day span, last day + 1;
+#   * start clock, no usable end -> timed start, one hour;
+#   * date-only / all-day -> unchanged.
+
+from calendar_dates import calendar_interval, has_clock  # noqa: E402
+
+OVERNIGHT = ('2026-11-02 20:00:00', '2026-11-03 07:00:00')
+CAMP = ('2026-11-02 09:00:00', '2026-11-06')
+
+
+def test_interval_rule_cases():
+    assert calendar_interval(*OVERNIGHT) == (False, OVERNIGHT[0], OVERNIGHT[1])
+    assert calendar_interval(*CAMP) == (True, '2026-11-02', '2026-11-07')
+    # a date-only end on the start day (or before) is no end at all
+    assert calendar_interval('2026-11-02 09:00', '2026-11-02') == (
+        False, '2026-11-02 09:00', None)
+    assert calendar_interval('2026-11-02 09:00', '2026-10-30') == (
+        False, '2026-11-02 09:00', None)
+    assert calendar_interval('2026-11-02 09:00') == (False, '2026-11-02 09:00', None)
+    # all-day and date-only starts are unchanged
+    assert calendar_interval('2026-11-02', '2026-11-06') == (
+        True, '2026-11-02', '2026-11-07')
+    assert calendar_interval('2026-11-02 09:00', '2026-11-06', all_day=True) == (
+        True, '2026-11-02', '2026-11-07')
+    assert not has_clock('2026-11-02') and has_clock('2026-11-02T09:00')
+
+
+def _row_html(item):
+    from digest_sender import DigestSender
+    sender = DigestSender.__new__(DigestSender)
+    sender.user_id = None
+    sender.db = None
+    sender.base_url = 'https://dailynest.io'
+    sender._briefing_upgrades_enabled = lambda: True
+    sender._briefing_schedule_changes_enabled = lambda: True
+    return sender._v2_one_brain_row(item, 'event')
+
+
+def _row_dates(html):
+    from urllib.parse import unquote
+    return unquote(html.split('dates=')[1].split('&')[0].split('"')[0])
+
+
+def _redirect_dates(client, temp_db, start, end, all_day):
+    uid = temp_db.create_user(f'{uuid.uuid4().hex[:8]}@x.com',
+                              f'g-{uuid.uuid4().hex[:8]}', 'Redir')
+    eid = str(uuid.uuid4())
+    temp_db.add_pending_event(eid, 'Event', start, end_time=end,
+                              all_day=all_day, user_id=uid)
+    url = signed_track_url('http://localhost', uid, 'event', eid,
+                           'add_to_calendar',
+                           'https://calendar.google.com/calendar/render?action=TEMPLATE',
+                           embed_dest=False)
+    p = urlparse(url)
+    r = client.get(p.path + '?' + p.query, follow_redirects=False)
+    assert r.status_code == 302
+    return _dates_param(r.headers['Location'])
+
+
+def _feed_pair(client, temp_db, start, end):
+    lines = _feed_lines(client, temp_db, start=start, end_time=end,
+                        all_day=False)
+    s = [ln for ln in lines if ln.startswith('DTSTART')]
+    e = [ln for ln in lines if ln.startswith(('DTEND', 'DURATION'))]
+    return s, e
+
+
+def test_overnight_event_keeps_both_clocks_on_every_path(client, temp_db):
+    # Nov 2, 8 PM through Nov 3, 7 AM. Both known clocks survive everywhere.
+    wanted = '20261102T200000/20261103T070000'
+    html = _row_html({'title': 'Overnight trip', 'date': '2026-11-02',
+                      'time': '8:00 PM', 'end_time': '2026-11-03T07:00:00'})
+    assert _row_dates(html) == wanted
+    # the same row as a stored event: button rebuild, signed redirect, feed
+    # and direct add
+    row = {'title': 'Overnight trip', 'start_time': OVERNIGHT[0],
+           'end_time': OVERNIGHT[1], 'all_day': 0}
+    assert _dates_param(_gcal_url_for_event(row)) == wanted
+    assert _redirect_dates(client, temp_db, OVERNIGHT[0], OVERNIGHT[1], False) == wanted
+    s, e = _feed_pair(client, temp_db, OVERNIGHT[0], OVERNIGHT[1])
+    assert s == ['DTSTART:20261102T200000'] and e == ['DTEND:20261103T070000']
+    body = _add_with_stub(OVERNIGHT[0], OVERNIGHT[1], False)
+    assert body['start']['dateTime'] == '2026-11-02T20:00:00'
+    assert body['end']['dateTime'] == '2026-11-03T07:00:00'
+
+
+def test_overnight_event_with_iso_t_end_and_split_row_fields():
+    # the writer's end is a full ISO datetime; start is date + clock text
+    for end in ('2026-11-03T07:00:00', '2026-11-03 07:00'):
+        html = _row_html({'title': 'Sleepover', 'date': '2026-11-02',
+                          'time': '6:00 PM', 'end_time': end})
+        assert _row_dates(html).startswith('20261102T180000/20261103T0700')
+
+
+def test_camp_with_start_clock_and_last_date_is_one_span_on_every_path(
+        client, temp_db):
+    wanted = '20261102/20261107'
+    html = _row_html({'title': 'Camp', 'date': '2026-11-02', 'time': '9:00 AM',
+                      'end_date': '2026-11-06'})
+    assert _row_dates(html) == wanted
+    html = _row_html({'title': 'Camp', 'date': '2026-11-02', 'time': '9:00 AM',
+                      'end_time': '2026-11-06'})
+    assert _row_dates(html) == wanted
+    row = {'title': 'Camp', 'start_time': CAMP[0], 'end_time': CAMP[1],
+           'all_day': 0}
+    assert _dates_param(_gcal_url_for_event(row)) == wanted
+    assert _redirect_dates(client, temp_db, CAMP[0], CAMP[1], False) == wanted
+    s, e = _feed_pair(client, temp_db, CAMP[0], CAMP[1])
+    assert s == ['DTSTART;VALUE=DATE:20261102']
+    assert e == ['DTEND;VALUE=DATE:20261107']
+    body = _add_with_stub(CAMP[0], CAMP[1], False)
+    assert body['start'] == {'date': '2026-11-02'}
+    assert body['end'] == {'date': '2026-11-07'}
+    # and the stored flag changes nothing
+    assert _dates_param(_gcal_url_for_event({**row, 'all_day': 1})) == wanted
+    assert _add_with_stub(CAMP[0], CAMP[1], True)['end'] == {'date': '2026-11-07'}
+
+
+def test_timed_start_without_a_usable_end_is_one_hour_on_every_path(
+        client, temp_db):
+    for end in (None, '2026-11-02', '2026-10-30'):
+        row = {'title': 'Recital', 'start_time': '2026-11-02 15:00:00',
+               'end_time': end, 'all_day': 0}
+        assert _dates_param(_gcal_url_for_event(row)) == '20261102T150000/20261102T160000'
+        s, e = _feed_pair(client, temp_db, '2026-11-02 15:00:00', end)
+        assert s == ['DTSTART:20261102T150000'] and e == ['DURATION:PT1H']
+        body = _add_with_stub('2026-11-02 15:00:00', end, False)
+        assert body['end']['dateTime'] == '2026-11-02T16:00:00'
+    html = _row_html({'title': 'Recital', 'date': '2026-11-02',
+                      'time': '3:00 PM'})
+    assert _row_dates(html) == '20261102T150000/20261102T160000'
+
+
+# --- an attached invite stores the inclusive last day, flag on or off ------
+
+ATTACHED_CAMP = (
+    'BEGIN:VCALENDAR\nVERSION:2.0\n'
+    'BEGIN:VEVENT\nUID:c@x\nSUMMARY:Camp Ramapo\n'
+    'DTSTART;VALUE=DATE:20261102\nDTEND;VALUE=DATE:20261107\nEND:VEVENT\n'
+    'BEGIN:VEVENT\nUID:d@x\nSUMMARY:Picture Day\n'
+    'DTSTART;VALUE=DATE:20261110\nDTEND;VALUE=DATE:20261111\nEND:VEVENT\n'
+    'END:VCALENDAR\n')
+
+
+@pytest.mark.parametrize('flag', [None, '1'])
+def test_attached_invite_states_the_last_day_not_the_exclusive_end(
+        monkeypatch, flag):
+    from datetime import date as _date
+    from ics_parser import parse_ics_to_prose
+    if flag is None:
+        monkeypatch.delenv('ICS_HARDENING_ENABLED', raising=False)
+    else:
+        monkeypatch.setenv('ICS_HARDENING_ENABLED', flag)
+    out = parse_ics_to_prose(ATTACHED_CAMP, _today=_date(2026, 10, 1))
+    assert 'November 2, 2026 (all day) to November 6, 2026 (all day)' in out
+    assert 'November 7, 2026' not in out
+    # a one-day invite is one day, not "Nov 10 to Nov 10"
+    assert 'When: November 10, 2026 (all day)\n' in out + '\n'
+
+
+def test_attached_invite_round_trips_to_the_right_exclusive_end():
+    """invite DTEND Nov 7 (exclusive) -> prose last day Nov 6 -> stored end
+    Nov 6 -> every outbound path ends Nov 7, not Nov 8."""
+    from ics_parser import parse_ics_to_prose
+    prose = parse_ics_to_prose(ATTACHED_CAMP)
+    assert 'November 6, 2026 (all day)' in prose
+    stored_end = '2026-11-06'
+    assert _dates_param(_gcal_url('Camp', '2026-11-02', end=stored_end,
+                                  all_day=True)) == '20261102/20261107'
+    assert _add_with_stub('2026-11-02', stored_end, True)['end'] == {
+        'date': '2026-11-07'}
