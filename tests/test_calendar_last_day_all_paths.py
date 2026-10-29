@@ -224,6 +224,8 @@ def test_timed_multi_day_event_links_its_whole_span():
         sender.user_id = None
         sender.db = None
         sender.base_url = 'https://dailynest.io'
+        sender._briefing_upgrades_enabled = lambda: True
+        sender._briefing_schedule_changes_enabled = lambda: True
         html = sender._v2_one_brain_row(
             {'title': 'Camp Ramapo', 'date': '2026-11-02', 'time': '9:00 AM',
              'end_date': '2026-11-06'}, 'event')
@@ -231,3 +233,4 @@ def test_timed_multi_day_event_links_its_whole_span():
         import pytest
         pytest.skip('row renderer needs a fuller sender in this context')
     assert 'dates=20261102%2F20261107' in html, html
+    assert 'T0900' not in html.split('dates=')[1][:40], html
