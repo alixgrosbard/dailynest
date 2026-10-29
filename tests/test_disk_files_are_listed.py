@@ -134,6 +134,11 @@ ALLOWLIST = {
         'goes to R2 via report_store beside the shadow copies; this folder '
         'is only the fallback when the R2 env vars are not set (inventory: '
         'Digest 2.0 shadow copies)',
+    'verified_reader.py':
+        'verified reader shadow runs: the run report and scrubbed store '
+        'snapshot go to R2 via report_store beside the shadow copies; this '
+        'folder is only the fallback when the R2 env vars are not set '
+        '(inventory: Digest 2.0 shadow copies)',
     'digest_policy_gate.py':
         'reports: reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read; nightly claims moved to app_state (old claim files '
         'read once) (inventory: four-policy nightly gate)',
