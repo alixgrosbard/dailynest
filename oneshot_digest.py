@@ -2434,8 +2434,8 @@ Rules:{classroom_rule}
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
    form, pay, schedule, watch-for). Skip "if interested", optional,
    donate, photos. Keep "if you have not already" registration when
-   that email names a registered kid. RSVP with no due date uses the
-   matching event's date. One game/match is one event; keep updates there. An event task (RSVP, payment, form, bring) stays an action_items row: set exact related_event_title and related_event_date, keep its deadline even earlier, and leave both blank without explicit support. Dated
+   that email names a registered kid. An RSVP with no stated due date has deadline null: never copy the event's date into it.
+   A to-do the parent already answered (her sent reply, or "got your RSVP" / "you replied" / "you're registered") is done: leave it out. One game/match is one event; keep updates there. An event task (RSVP, payment, form, bring) stays an action_items row: set exact related_event_title and related_event_date, keep its deadline even earlier, and leave both blank without explicit support. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
    already on the
    calendar. A signup that opens in six weeks with nothing to do today
