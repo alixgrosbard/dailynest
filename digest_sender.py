@@ -27423,9 +27423,20 @@ class DigestSender:
                     from briefing_changes import event_start_for_calendar
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
+                # A multi-day item is one all-day interval on her calendar. A
+                # one-hour timed link on day one would drop every other day,
+                # so the clock stays on the row and the link carries the span.
+                _cal_end = item.get('end_time') or item.get('end_date')
+                try:
+                    if (kind == 'event' and _cal_end and calendar_start
+                            and datetime.strptime(str(_cal_end)[:10], '%Y-%m-%d')
+                            > datetime.strptime(str(calendar_start)[:10], '%Y-%m-%d')):
+                        calendar_start = str(calendar_start)[:10]
+                except (TypeError, ValueError):
+                    pass
                 cal_url = _gcal_url(
                     title=title, start=calendar_start,
-                    end=item.get('end_time') or item.get('end_date'),
+                    end=_cal_end,
                     description=description or None,
                     all_day=(' ' not in calendar_start and
                              'T' not in calendar_start),

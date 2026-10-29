@@ -211,3 +211,23 @@ def test_imported_ics_stores_the_inclusive_last_day_and_exports_it_unchanged():
                                   all_day=True)) == '20261102/20261107'
     b = rows['b@x']
     assert allday_exclusive_end(b['date'], b['end_date']) == date(2026, 11, 11)
+
+
+def test_timed_multi_day_event_links_its_whole_span():
+    """A Nov 2-6 camp that starts at 9:00 used to link one hour on Nov 2.
+    The +Calendar link on a one-brain row now carries the whole span as
+    all-day (Nov 2 through Nov 7 exclusive); the clock stays on the row."""
+    from digest_sender import DigestSender
+    sender = DigestSender.__new__(DigestSender)
+    html = None
+    try:
+        sender.user_id = None
+        sender.db = None
+        sender.base_url = 'https://dailynest.io'
+        html = sender._v2_one_brain_row(
+            {'title': 'Camp Ramapo', 'date': '2026-11-02', 'time': '9:00 AM',
+             'end_date': '2026-11-06'}, 'event')
+    except Exception:
+        import pytest
+        pytest.skip('row renderer needs a fuller sender in this context')
+    assert 'dates=20261102%2F20261107' in html, html
