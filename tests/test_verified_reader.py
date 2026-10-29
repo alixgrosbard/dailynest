@@ -2579,3 +2579,35 @@ def test_the_run_report_says_pictures_are_not_read_and_keeps_that_in_the_saved_c
     rep = vr.run_step(FakeDb(), USER_ID, OWNER, now_utc=datetime(2026, 10, 28, 5, 0, tzinfo=ET), execute=False)
     assert 'picture-only' in rep['pictures_not_read']
     assert vr.scrub_report(rep)['pictures_not_read'] == vr.PICTURES_NOTE
+
+
+def test_a_same_domain_sender_alone_never_ties_a_close_but_the_exact_address_does():
+    def trial(sender, thread, subject='Chess club news'):
+        slip_src = msg('a', at(10), frm='office@school.org', subject='Field trip slip', thread='ta',
+                       body='Please return the field trip slip by Oct 30.')
+        item = _todo('it0001', 'Return the field trip slip', deadline='2026-10-30')
+        item['sources'] = ['a']
+        item['facts']['deadline']['msg_id'] = 'a'
+        b = msg('b', at(20), frm=sender, subject=subject, thread=thread, body='Registration is closed for chess club.')
+        store = vr.new_store(USER_ID, OWNER)
+        store['items']['it0001'] = item
+        corpus, mmap = world(slip_src, b)
+        maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
+        vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': 'close', 'evidence': {
+            'status': {'m': 'M2', 'q': 'Registration is closed for chess club'}}}]}, corpus, TODAY, ctx())
+        return store['items']['it0001']['status']
+    assert trial('chess@school.org', 'tb') == 'open'              # same school domain, other address and thread
+    assert trial('office@school.org', 'ta', subject='Re: Field trip slip') == 'done'   # exact address and thread, with a status word
+    assert trial('office@school.org', 'tb') == 'done'              # the exact source address alone
+    # a stated move still accepts the same-domain sender
+    store = vr.new_store(USER_ID, OWNER)
+    ev = _event('it0001', 'Eagles vs. Hawks', start='2026-10-24', msg_time=at(10).astimezone(timezone.utc).isoformat())
+    ev['sources'] = ['old1']
+    store['items']['it0001'] = ev
+    old = msg('old1', at(10), frm='office@club.org', subject='Game schedule', thread='ta', body='Eagles vs. Hawks Oct 24')
+    new = msg('b', at(20), frm='coach@club.org', subject='Update', thread='tb', body='The game is rescheduled to Oct 25.')
+    corpus, mmap = world(old, new)
+    run_answer(store, corpus, mmap, {'items': [{'ref': 'I1', 'action': 'update', 'title': 'Eagles vs. Hawks',
+               'start': '2026-10-25', 'evidence': {'start': {'m': 'M2', 'q': 'rescheduled to Oct 25'}}}]},
+               imap={'I1': 'it0001'}, new=['b'])
+    assert store['items']['it0001']['facts']['start']['value'] == '2026-10-25'

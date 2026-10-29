@@ -1375,9 +1375,11 @@ _FREE_MAIL = frozenset({
     'me.com', 'aol.com', 'msn.com', 'comcast.net', 'verizon.net', 'att.net', 'protonmail.com'})
 
 
-def _from_item_source_sender(item, m, corpus):
-    """True when the message comes from the address (or, for a school or club
-    domain, the domain) of one of the emails the item already rests on."""
+def _from_item_source_sender(item, m, corpus, allow_domain=False):
+    """True when the message comes from the exact address of one of the emails
+    the item already rests on, or, with `allow_domain`, from the same
+    non-free-mail domain (a school sends many unrelated notices, so a domain
+    alone never ties a close or cancel)."""
     addr = sender_address(m)
     if not addr or '@' not in addr:
         return False
@@ -1394,7 +1396,7 @@ def _from_item_source_sender(item, m, corpus):
         if theirs == addr:
             return True
         their_domain = theirs.rsplit('@', 1)[1]
-        if their_domain == domain and domain not in _FREE_MAIL:
+        if allow_domain and their_domain == domain and domain not in _FREE_MAIL:
             return True
     return False
 
@@ -1417,18 +1419,19 @@ def _names_item_day(item, sentence, m):
     return False
 
 
-def tied_to_item(item, m, q, ctx, corpus, allow_day=False):
+def tied_to_item(item, m, q, ctx, corpus, allow_day=False, allow_domain=False):
     """Is this message's quoted sentence (or its subject) about this item?
     It is when the sentence or subject shares a distinctive title word, or
     the message is already one of the item's emails, in their thread, or from
-    the sender of one of them. `allow_day` (for a stated move) also accepts a
-    sentence that names the item's own date or weekday."""
+    the exact address of one of them. For a stated move, `allow_day` also
+    accepts a sentence that names the item's own date or weekday and
+    `allow_domain` a sender on the same (non-free-mail) domain."""
     if not m:
         return False
     sentence = sentence_around(q, m) or str(q or '')
     if _shares_title_word(item.get('title') or '', f"{sentence} {m.get('subject', '')}", ctx):
         return True
-    if _in_item_thread(item, m, corpus) or _from_item_source_sender(item, m, corpus):
+    if _in_item_thread(item, m, corpus) or _from_item_source_sender(item, m, corpus, allow_domain):
         return True
     return bool(allow_day and _names_item_day(item, sentence, m))
 
@@ -1840,7 +1843,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
             # reader's own "moved" claim is not evidence), and a changed fact
             # must come from words about THIS item.
             src_msg = corpus.get(rec['msg_id']) or {}
-            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True)
+            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True, allow_domain=True)
             stated = bool(MOVE_WORDS.search(rec['quote']))
             if fld == 'repeat' and not tied:
                 log['rejected'].append((title, 'repeat change is not tied to this item; kept old'))
