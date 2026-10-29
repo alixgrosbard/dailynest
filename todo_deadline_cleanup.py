@@ -1,55 +1,55 @@
-"""One-time repair of saved to-do deadlines that carry the EVENT's day.
+"""LIST-ONLY report of saved to-do deadlines that look like the EVENT's day.
 
 The bug: a saved to-do like "RSVP to Charlie's party" got the party's day as
 its deadline (Oct 31) while the family's own email said "RSVP by Oct 17".
 The letter copies saved to-dos forward every morning, so the wrong day rides
-along. This module holds the pure logic for the repair (no Flask, no Gmail):
+along. This module reads each family's saved to-dos whose deadline equals the
+day of their own event, reads the ORIGINAL email each was saved from, and
+produces a report of suspects for a person to review and fix by hand.
+
+THIS TOOL NEVER CHANGES A SAVED TO-DO (founder decision 2026-10-29). Nothing
+here issues an UPDATE, INSERT or DELETE against action_items or pending_events;
+the only thing the scan writes is its own report (app_state). Reviewers kept
+finding ways an automatic write or undo could be wrong; with no writes those
+risks do not exist. A suggested date is a lead for a person, checked against
+the original email, never an instruction.
+
+The module holds the pure logic (no Flask, no Gmail):
 
   * `decide(...)`     what the source email proves about ONE to-do's deadline
   * `find_candidates` which saved to-dos are worth a look (read-only SQL)
   * `run_cleanup`     the runner: one family at a time, one email at a time,
                       with every safety gate checked before every Gmail read
 
-The rule that keeps it honest: a deadline is only ever changed to a day the
-family's own email writes, in a sentence that carries BOTH an ask word
-(RSVP, reply, sign up, register ...) and a deadline cue (by, before, no later
-than, deadline, due, until), outside any quoted reply. Anything less sure is
-left exactly as it is.
+A day is only SUGGESTED when the family's own email writes it, in a sentence
+that carries BOTH an ask word (RSVP, reply, sign up, register ...) and a
+deadline cue (by, before, no later than, deadline, due, until), outside any
+quoted reply. Anything less sure is held with its reason.
 
-Further rules (Astra's review of PR 707):
-  * the sentence must name THIS to-do's own event (a distinctive word of the
-    to-do or its event, in that same sentence), and must be a statement, never
-    a question or a proposal;
-  * a corrected deadline is only proposed when the REAL open-items query
-    (database.get_open_action_items) would still list the to-do on the next
-    letter day; otherwise it is listed as 'correct_but_past' for a person.
-    The repair never blanks a deadline;
-  * the clause must be about this to-do's OWN event: every distinctive word
-    of the to-do, no other event noun the to-do lacks, an affirmative
-    instruction (never "you do not need to RSVP"), and not another
-    registered child's;
+Proof checks (they decide suggested vs held; none of them changes anything):
+  * the sentence must name THIS to-do's own event, be a statement (never a
+    question or proposal), be affirmative (never "you do not need to RSVP"),
+    and not be another registered child's;
   * a sentence that withdraws, corrects or supersedes an instruction ("ignore
-    the previous instruction", "correction:") never supplies a deadline, and
-    any other date for the same obligation makes the email ambiguous;
-  * the clause must be provably about this to-do's OCCURRENCE: its part of day,
+    the previous instruction", "correction:", or a take-back in the next
+    sentences) never supplies a deadline, and any other date for the same
+    obligation makes the email ambiguous;
+  * the clause must be provably about this to-do's OCCURRENCE: part of day,
     clock time, session / group, ordinal, weekday and any explicit day must
-    agree with the to-do and its paired event; two occurrences in the email
-    and no way to tie the to-do to one is ambiguous;
-  * a correction row states whether the to-do's own event row exists and stays
-    listed (an unanswered RSVP leaves the to-do list after its deadline by
-    design; the event keeps showing). With no surviving event row it is held;
+    agree with the to-do and its paired event;
   * a truncated email, one with attachments, a newer saved row that disagrees,
-    or a failed read is never "correct";
-  * the scan is READ-ONLY. Writes happen only by applying a specific reviewed
-    report, one compare-and-set UPDATE per row (deadline, task text, source
-    email and open/hidden state must all still be what the scan saw), and
-    undo is the same. The undo journal entry is written BEFORE the row; the
-    UPDATE and an ownership record (app_state, same database) commit in ONE
-    transaction, so "this run wrote it" is proven by the record, never by the
-    value matching. A parent typing the same day is not ours and undo leaves it;
-  * only the ORIGINAL source email is read. Later emails (an extension, a
-    cancellation) are NOT checked, and every row and the report say so;
-  * a report whose families were not all checked is 'incomplete', never 'done'.
+    or a failed read is never "suggested";
+  * a day the real open-items query would stop listing before the next letter
+    is 'correct_but_past' (still listed for a person).
+
+Informational only (never hides a suspect): each suggested row says whether
+its own event row would still reach the next letters after the suggested
+deadline, because an unanswered RSVP leaves the to-do list after its
+deadline by design while the event keeps showing.
+
+Only the ORIGINAL source email is read. Later emails (an extension, a
+cancellation) are NOT checked, and every row and the report say so. A report
+whose families were not all checked is 'incomplete', never 'done'.
 
 The route lives in web_server.py (`/admin/todo-deadline-cleanup`). Customer
 email text (the proving quote) is kept in the report for REPORT_TTL_DAYS and
@@ -66,11 +66,7 @@ import date_reader
 # ---- constants -------------------------------------------------------------
 
 REPORT_KEY = 'todo_deadline_cleanup:run:{run_id}'
-UNDO_KEY = 'todo_deadline_cleanup:undo:{run_id}'
 LOCK_KEY = 'todo_deadline_cleanup:lock'
-# One small record per committed write, kept in app_state (same database as
-# action_items) and written in the SAME transaction as the deadline UPDATE.
-OWNER_KEY = 'todo_deadline_cleanup:own:{run_id}:{user_id}:{item_id}'
 
 MAX_GMAIL_READS = 500
 HORIZON_DAYS = 90
@@ -683,7 +679,7 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
            event_title='', kid_names=(), event_start=''):
     """What the source email proves about one to-do's deadline.
 
-    Returns {'action': 'correct', 'new': 'YYYY-MM-DD', 'quote': sentence}
+    Returns {'action': 'suggested', 'new': 'YYYY-MM-DD', 'quote': sentence}
     or {'action': 'no_deadline_stated' | 'ambiguous' | 'already_right' |
     'skip', 'reason': ...}. Pure.
 
@@ -781,7 +777,7 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
     if day > ev:
         return {'action': 'skip', 'reason': 'after_event',
                 'found': day.isoformat(), 'quote': quote}
-    return {'action': 'correct', 'new': day.isoformat(), 'quote': quote}
+    return {'action': 'suggested', 'new': day.isoformat(), 'quote': quote}
 
 
 # ---- gates -----------------------------------------------------------------
@@ -848,10 +844,6 @@ def stays_listed_for_next_letter(new_day, today):
     make an unfinished obligation vanish from letters; a person decides."""
     return kept_by_open_items_query(new_day, today + _dt.timedelta(days=1))
 
-
-# Columns beyond task + source email that are part of a to-do's identity
-# (recorded at scan time when the table has them; checked again at write time).
-IDENTITY_OPTIONAL = ('child_name', 'item_type')
 
 # ---- candidates ------------------------------------------------------------
 
@@ -944,11 +936,9 @@ def find_candidates(conn, user_id, today, kid_names=(), horizon_days=HORIZON_DAY
     if 'hidden_at' in cols:
         where.append("hidden_at IS NULL")
     created_sel = 'created_at' if 'created_at' in cols else 'NULL AS created_at'
-    ident_cols = [c for c in IDENTITY_OPTIONAL if c in cols]
-    ident_sel = ''.join(f', {c}' for c in ident_cols)
     last = today + _dt.timedelta(days=horizon_days)
     rows = conn.execute(
-        f"SELECT item_id, task, deadline, source_email_id, {created_sel}{ident_sel} "
+        f"SELECT item_id, task, deadline, source_email_id, {created_sel} "
         "FROM action_items WHERE " + ' AND '.join(where) + " ORDER BY deadline",
         (user_id, today.isoformat(), last.isoformat())).fetchall()
 
@@ -1012,10 +1002,7 @@ def find_candidates(conn, user_id, today, kid_names=(), horizon_days=HORIZON_DAY
                 'event_title': matches[0]['title'],
                 'event_start': str(matches[0]['start_time'] or ''),
                 'event_date': day, 'pre': None, 'conflicts': [],
-                'superseded': [],
-                'identity': {'task': a['task'],
-                             'source_email_id': str(a['source_email_id']).strip(),
-                             **{c: a[c] for c in ident_cols}}}
+                'superseded': []}
         if len(matches) > 1:
             counts['several_matching_events'] += 1
             cand['pre'] = ('ambiguous', 'several_matching_events')
@@ -1040,25 +1027,20 @@ def _row_factory(conn):
 
 
 # Said on every report and every row: the scan reads only the email each to-do
-# was saved from, so "no change needed" or "change to X" is never an all-clear.
+# was saved from, so "no change needed" or "suggested X" is never an all-clear.
 LIMITS = (
-    'Only the ORIGINAL email each to-do was saved from was read. Later emails '
-    '(an extension, a cancellation, a reply) were NOT checked, so a proposed '
-    'date is a suspect for review, never an approved edit.',
-    'A corrected to-do stays in letters through its corrected deadline and '
-    'then leaves them the next day (the existing rule that a past-deadline '
-    'to-do is not listed), so each correction shortens how long it shows.',
-    'An unanswered RSVP is NOT kept on the to-do list after its deadline '
-    '(founder decision 2026-10-29): the event itself keeps showing as an '
-    'ordinary event. Each correction row states whether its event is returned '
-    'by the same stored-event query the letter uses, as of the day after the '
-    'corrected deadline; if it is not, the row is held for a person.',
-    'UNDO CANNOT TELL WHO WROTE THE CURRENT VALUE LAST. The to-do list has no '
-    'edit-time column and not every edit path leaves a trace, so if a parent '
-    'changes a corrected deadline and later sets it back to the very value this '
-    'run wrote, undo would still restore the old value over her choice. Undo '
-    'therefore refuses to execute unless force_undo_unverified=1 is passed '
-    'after a person has read the would-restore rows.',
+    'This tool never changes anything. Every suggested date must be checked by '
+    'a person against the original email before it is fixed by hand. Later '
+    'emails were NOT checked.',
+    'Only the ORIGINAL email each to-do was saved from was read. An extension, '
+    'a cancellation or a reply that came later is not known to this report.',
+    'If a suggested date is fixed by hand, the to-do stays in letters through '
+    'that deadline and then leaves them the next day (the existing rule that a '
+    'past-deadline to-do is not listed). An unanswered RSVP is NOT kept on the '
+    'to-do list after its deadline (founder decision 2026-10-29): the event '
+    'itself keeps showing as an ordinary event. Each suggested row says whether '
+    'its event is returned by the same stored-event query the letter uses, as '
+    'of the day after the suggested deadline.',
 )
 
 def _same_title(a, b):
@@ -1107,29 +1089,16 @@ def _selected_for_next_letter(db, user_id, event_id, title, day, new_day):
     return False, 'event_not_selected_next_letter'
 
 
-_SELECTION_WHYS = ('event_not_selected_next_letter', 'event_beyond_remember_cap',
-                   'letter_rules_unreadable')
-
-
-def survival_reason(es):
-    """The held reason for a failed event_survival: the selection failures keep
-    their own name, everything else is 'no_event_row_survives'."""
-    why = (es or {}).get('why') or ''
-    if why in _SELECTION_WHYS or why.startswith('selection_unreadable'):
-        return why
-    return 'no_event_row_survives'
-
-
 def event_survival(db, user_id, event_id, new_day):
-    """Does the to-do's OWN event reach the next letters once the to-do's
-    deadline moves to `new_day`? A corrected RSVP leaves the open-task list
+    """INFORMATIONAL. Does the to-do's OWN event reach the next letters if the
+    to-do's deadline were fixed to `new_day`? A to-do leaves the open-task list
     after its deadline (founder decision 2026-10-29: the party then shows as an
     ordinary event), so the event is what keeps the occasion in the letter.
     survives = the row exists, is not dismissed or hidden, its day is on or
     after the new deadline, AND the real stored-event selection the letter
-    uses, run as of the day after the new deadline, returns it (so an event
-    labelled for a child outside the family's roster is held, never relabelled
-    or unhidden to pass). Read-only; any error is 'not survives'."""
+    uses, run as of the day after the new deadline, returns it. It never hides
+    a suspect from the report; it only tells the reviewer what to expect.
+    Read-only; any error is 'not survives'."""
     out = {'event_id': event_id, 'exists': False, 'listed_through': None,
            'survives': False, 'why': ''}
     try:
@@ -1223,8 +1192,8 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                 now_fn=None, today_fn=None, max_reads=MAX_GMAIL_READS, log=print):
     """READ-ONLY scan: walk `users` one family at a time, one Gmail read at a
     time, and save a report of what each saved to-do's source email proves.
-    Nothing is written to any customer table; `apply_report` does that, for
-    one specific reviewed report.
+    Nothing is written to any customer table, ever: the only write is this
+    run's own report (via `store`).
 
     `fetch_email(db, user_id, user_email, gmail_id)` -> (payload, status),
     the light reader. `in_flight(db)` -> (count|None, error). `today_fn(tz)`
@@ -1233,7 +1202,7 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
     now_fn = now_fn or _dt.datetime.utcnow
     today_fn = today_fn or today_in
     started = now_fn()
-    state = {'run_id': run_id, 'status': 'running', 'execute': False,
+    state = {'run_id': run_id, 'status': 'running', 'list_only': True,
              'started_at': _stamp(started), 'finished_at': None,
              'expires_at': _stamp(started + _dt.timedelta(days=REPORT_TTL_DAYS)),
              'reads': 0, 'users_total': len(users), 'users_done': 0,
@@ -1297,8 +1266,8 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                    'event_id': c['event_id'],
                    'old_deadline': c['deadline'], 'event_title': c['event_title'],
                    'event_date': c['event_date'], 'gmail_id': gid,
-                   'new_deadline': None, 'quote': '',
-                   'identity': c['identity'], 'later_updates_checked': False,
+                   'suggested_deadline': None, 'quote': '',
+                   'later_updates_checked': False,
                    'possibly_superseded': c['superseded']}
             if c['pre']:
                 row.update(decision=c['pre'][0], reason=c['pre'][1])
@@ -1335,12 +1304,13 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                                event_start=c.get('event_start', ''))
                     row.update(decision=d['action'], reason=d.get('reason', ''),
                                quote=d.get('quote', ''))
-                    if d['action'] == 'correct':
+                    if d['action'] == 'suggested':
                         new_day = _to_date(d['new'])
+                        row['reason'] = 'ask_with_deadline_cue_in_original_email'
                         if not stays_listed_for_next_letter(new_day, today):
                             # The open-task list would stop listing this
-                            # unfinished to-do before the parent can act, so
-                            # nothing is written; a person decides.
+                            # unfinished to-do before the parent can act. Still
+                            # listed for a person, with the proven day.
                             row.update(decision='correct_but_past',
                                        reason='proven_deadline_too_soon_to_keep_listed',
                                        proposed_deadline=d['new'])
@@ -1356,19 +1326,15 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                         else:
                             es = event_survival(db, user_id, c['event_id'], new_day)
                             row['event_survives'] = es
-                            if not es['survives']:
-                                # The to-do leaves the list after its deadline
-                                # BY DESIGN (the party shows as an event). If
-                                # there is no event row to carry it, nothing
-                                # would show: a person decides.
-                                row.update(decision='needs_review',
-                                           reason=survival_reason(es),
-                                           proposed_deadline=d['new'])
-                            else:
-                                row['new_deadline'] = d['new']
-                                row['listed_through'] = d['new']
-                                row['listing_shortened_days'] = (
-                                    _to_date(c['event_date']) - new_day).days
+                            row['after_deadline'] = (
+                                'the event keeps showing as an ordinary event'
+                                if es['survives'] else
+                                'the event row would NOT reach the next letters '
+                                f'({es.get("why") or "unknown"}); check it too')
+                            row['suggested_deadline'] = d['new']
+                            row['listed_through'] = d['new']
+                            row['listing_shortened_days'] = (
+                                _to_date(c['event_date']) - new_day).days
             tally(row['decision'])
             state['rows'].append(row)
             if len(state['rows']) % 10 == 0:
@@ -1399,13 +1365,14 @@ def summary_line(state):
     """One plain sentence a reviewer reads first. Always says later emails
     were not checked."""
     c = state.get('counts') or {}
-    return (f'{c.get("correct", 0)} correction(s) proposed, '
-            f'{c.get("needs_review", 0)} need a person, '
-            f'{c.get("correct_but_past", 0)} held because the corrected day is '
-            f'too soon to keep the to-do listed, {c.get("ambiguous", 0)} '
+    return (f'{c.get("suggested", 0)} suggested date(s) to check by hand, '
+            f'{c.get("needs_review", 0)} need a closer look, '
+            f'{c.get("correct_but_past", 0)} where the proven day is too soon '
+            f'to keep the to-do listed, {c.get("ambiguous", 0)} '
             f'uncertain. Families checked: {state.get("families_checked", 0)}, '
             f'failed: {state.get("families_failed", 0)}. '
-            'Later emails were NOT checked: this is not an all-clear.')
+            'This tool never changes anything. Later emails were NOT checked: '
+            'this is not an all-clear.')
 
 
 # ---- report access ------------------------------------------------------------
@@ -1434,415 +1401,3 @@ def report_for_view(store, run_id, now):
             r['quote'] = ''
     return report
 
-
-# ---- apply / undo: one compare-and-set UPDATE per row -------------------------
-#
-# Who wrote a value? A matching value alone proves nothing (a parent can type
-# the same day), so every write leaves a durable OWNERSHIP RECORD in app_state
-# (same database as action_items) committed in the SAME transaction as the
-# deadline UPDATE: the UPDATE's compare-and-set and the record land together
-# or not at all. Order of events for ONE row, so any interruption is recoverable:
-#   1. the undo journal entry (state 'intent', with a random write token) is
-#      written FIRST;
-#   2. ONE transaction: the compare-and-set UPDATE, then (only if exactly one
-#      row changed) the ownership record carrying the token; commit together;
-#   3. the journal entry is marked 'applied' and the report row 'applied'.
-# A retry that finds the row already holding the new value calls it 'recovered'
-# ONLY when the committed ownership record for this run, item and token exists;
-# otherwise it is changed_since_scan and is never touched. Undo is one
-# transaction too: it restores only while the ownership record still exists
-# (the UPDATE requires it) and deletes the record as it restores.
-
-_GUARD = ("COALESCE(done,0) = 0 AND dismissed_at IS NULL AND hidden_at IS NULL")
-_IDENTITY_COLS = ('task', 'source_email_id') + IDENTITY_OPTIONAL
-
-
-def _identity_clause(identity):
-    """(sql, params): every identity column the scan recorded must still be
-    exactly that. NULL and '' compare equal."""
-    if not identity or 'task' not in identity or 'source_email_id' not in identity:
-        return None, ()
-    sql, params = [], []
-    for col in _IDENTITY_COLS:
-        if col in identity:
-            sql.append(f"COALESCE({col}, '') = ?")
-            params.append('' if identity[col] is None else str(identity[col]))
-    return ' AND '.join(sql), tuple(params)
-
-
-def _owner_value(token, old, new):
-    return json.dumps({'token': token, 'old': old, 'new': new}, sort_keys=True)
-
-
-_OWNER_UPSERT = (
-    "INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
-    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-    "updated_at = excluded.updated_at")
-
-
-def _cas_deadline(db, user_id, item_id, expect, new, identity, *,
-                  own_write=None, require_own=None):
-    """Move `deadline` from `expect` to `new` only if the row is still exactly
-    what the scan saw (same task text, source email and other identity
-    columns), unfinished, not dismissed and not hidden, all in ONE statement,
-    so a parent's edit that lands first is never overwritten. True only when
-    exactly one row changed. A blank new value is refused outright.
-
-    `own_write=(key, value)`: write that ownership record in the SAME
-    transaction, after the UPDATE succeeded (a failure of either rolls both
-    back). `require_own=(key, value)`: the UPDATE only fires while that exact
-    record exists, and the record is deleted in the same transaction."""
-    if _to_date(new) is None:
-        return False
-    id_sql, id_params = _identity_clause(identity)
-    if id_sql is None:
-        return False
-    sql = ("UPDATE action_items SET deadline = ? "
-           "WHERE user_id = ? AND item_id = ? AND deadline = ? AND "
-           + id_sql + " AND " + _GUARD)
-    params = [new, user_id, item_id, expect, *id_params]
-    if require_own:
-        sql += (" AND EXISTS (SELECT 1 FROM app_state "
-                "WHERE key = ? AND value = ?)")
-        params += list(require_own)
-    with db._connection() as conn:
-        cur = conn.execute(sql, tuple(params))
-        if cur.rowcount != 1:
-            return False
-        if own_write:
-            conn.execute(_OWNER_UPSERT, tuple(own_write))
-        if require_own:
-            conn.execute("DELETE FROM app_state WHERE key = ? AND value = ?",
-                         tuple(require_own))
-        return True
-
-
-def _read_owner(db, key):
-    with db._connection() as conn:
-        r = conn.execute("SELECT value FROM app_state WHERE key = ?",
-                         (key,)).fetchone()
-    return None if r is None else r[0]
-
-
-def _owned_by_entry(db, run_id, user_id, item_id, entry):
-    """(key, raw value) when the committed ownership record for this run and
-    item matches the journal entry's token, old and new value; else None."""
-    if not entry or not entry.get('token'):
-        return None
-    key = OWNER_KEY.format(run_id=run_id, user_id=user_id, item_id=item_id)
-    raw = _read_owner(db, key)
-    if raw is None:
-        return None
-    try:
-        rec = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if rec.get('token') == entry['token'] and rec.get('old') == entry.get('old') \
-            and rec.get('new') == entry.get('new'):
-        return key, raw
-    return None
-
-
-def _current_row(db, user_id, item_id, identity):
-    """The row as it is now: deadline, identity columns and open state."""
-    cols = [c for c in _IDENTITY_COLS if c in (identity or {})]
-    sel = ', '.join(['deadline'] + cols + ['done', 'dismissed_at', 'hidden_at'])
-    with db._connection() as conn:
-        r = conn.execute(
-            f"SELECT {sel} FROM action_items WHERE item_id = ? AND user_id = ?",
-            (item_id, user_id)).fetchone()
-    if r is None:
-        return None
-    vals = list(r)
-    out = {'deadline': vals[0]}
-    for i, c in enumerate(cols):
-        out[c] = vals[1 + i]
-    out['done'], out['dismissed_at'], out['hidden_at'] = vals[-3:]
-    return out
-
-
-def _changed_field(cur, identity):
-    """Name of the first thing that differs from what the scan saw, or ''."""
-    for col in _IDENTITY_COLS:
-        if col in (identity or {}):
-            if ('' if cur.get(col) is None else str(cur[col])) != \
-                    ('' if identity[col] is None else str(identity[col])):
-                return col
-    if cur.get('done') or cur.get('dismissed_at') or cur.get('hidden_at'):
-        return 'state'
-    return ''
-
-
-def _write_gate(db, now_fn, in_flight):
-    if not quiet_window_ok(now_fn()):
-        return 'outside_quiet_window'
-    n, err = in_flight(db)
-    if err or n is None or n > 0:
-        return 'paused_for_letters'
-    return ''
-
-
-def _journal(store, run_id):
-    return store.get_json(UNDO_KEY.format(run_id=run_id), []) or []
-
-
-def _journal_entry(store, run_id, user_id, item_id):
-    for e in _journal(store, run_id):
-        if e['user_id'] == user_id and e['item_id'] == item_id:
-            return e
-    return None
-
-
-def _log_intent(store, run_id, entry):
-    """Write the undo entry BEFORE the row is touched. An entry already there
-    for the same change is kept as it is (never downgraded)."""
-    existing = _journal_entry(store, run_id, entry['user_id'], entry['item_id'])
-    if existing and existing.get('old') == entry['old'] \
-            and existing.get('new') == entry['new'] and existing.get('token'):
-        return existing
-    log_ = [e for e in _journal(store, run_id)
-            if not (e['user_id'] == entry['user_id'] and e['item_id'] == entry['item_id'])]
-    log_.append(entry)
-    store.set_json(UNDO_KEY.format(run_id=run_id), log_)
-    return entry
-
-
-def _set_state(store, run_id, user_id, item_id, state):
-    key = UNDO_KEY.format(run_id=run_id)
-    log_ = _journal(store, run_id)
-    for e in log_:
-        if e['user_id'] == user_id and e['item_id'] == item_id:
-            e['state'] = state
-    store.set_json(key, log_)
-
-
-def _drop_unapplied_intent(store, run_id, db, user_id, item_id, entry):
-    """Remove an 'intent' entry whose write did not happen. NEVER removes one
-    whose committed ownership record exists: that write happened, so it is
-    marked applied instead. A row that merely holds the same value is not
-    proof (a parent can type it). Returns 'dropped' | 'applied'."""
-    if _owned_by_entry(db, run_id, user_id, item_id, entry):
-        _set_state(store, run_id, user_id, item_id, 'applied')
-        return 'applied'
-    key = UNDO_KEY.format(run_id=run_id)
-    store.set_json(key, [e for e in _journal(store, run_id)
-                         if not (e['user_id'] == user_id and e['item_id'] == item_id
-                                 and e.get('state') == 'intent')])
-    return 'dropped'
-
-
-def _apply(db, store, run_id, user_id, row, info=None):
-    """Write one reviewed correction. Returns True (written now), 'recovered'
-    (an earlier interrupted run already wrote it; recorded, journal kept),
-    'changed_since_scan', or 'blank_deadline_refused'. `info` (a dict)
-    receives {'changed': <field>} for a changed_since_scan."""
-    info = info if info is not None else {}
-    new, old = row.get('new_deadline'), row.get('old_deadline')
-    identity = row.get('identity') or {}
-    if _to_date(new) is None or not old:
-        return 'blank_deadline_refused'
-    if _identity_clause(identity)[0] is None:
-        info['changed'] = 'identity_not_recorded'
-        return 'changed_since_scan'
-    item_id = row['item_id']
-    cur = _current_row(db, user_id, item_id, identity)
-    if cur is None:
-        info['changed'] = 'row_missing'
-        return 'changed_since_scan'
-    entry = _journal_entry(store, run_id, user_id, item_id)
-
-    if str(cur['deadline'] or '') == str(new):
-        # Already holds the new value. Ours only if the committed ownership
-        # record says this run put it there and nothing else about the row
-        # has moved; a matching value alone is someone else's edit.
-        field = _changed_field(cur, identity)
-        if entry and entry.get('old') == old and entry.get('new') == new \
-                and not field \
-                and _owned_by_entry(db, run_id, user_id, item_id, entry):
-            _set_state(store, run_id, user_id, item_id, 'applied')
-            return 'recovered'
-        info['changed'] = field or 'deadline'
-        return 'changed_since_scan'
-
-    if str(cur['deadline'] or '') != str(old):
-        info['changed'] = 'deadline'
-        return 'changed_since_scan'
-    field = _changed_field(cur, identity)
-    if field:
-        info['changed'] = field
-        return 'changed_since_scan'
-
-    entry = _log_intent(store, run_id, {
-        'user_id': user_id, 'item_id': item_id, 'old': old, 'new': new,
-        'identity': identity, 'state': 'intent', 'token': secrets.token_hex(8)})
-    own = (OWNER_KEY.format(run_id=run_id, user_id=user_id, item_id=item_id),
-           _owner_value(entry['token'], old, new))
-    if _cas_deadline(db, user_id, item_id, old, new, identity, own_write=own):
-        try:
-            _set_state(store, run_id, user_id, item_id, 'applied')
-        except Exception:  # noqa: BLE001 - the 'intent' entry still undoes it
-            pass
-        return True
-    if _drop_unapplied_intent(store, run_id, db, user_id, item_id,
-                              entry) == 'applied':
-        return 'recovered'
-    info['changed'] = 'row_changed_during_write'
-    return 'changed_since_scan'
-
-
-def apply_report(db, store, run_id, *, in_flight, now_fn=None, today_fn=None,
-                 log=print):
-    """Apply ONE previously reviewed dry-run report: only its 'correct' rows,
-    never a fresh scan. Needs the report to be complete ('done') and not
-    expired; every write waits for the quiet window and no letter in flight,
-    and re-checks that the new day still keeps the to-do listed for the
-    family. The report is saved after every row so a retry resumes."""
-    now_fn = now_fn or _dt.datetime.utcnow
-    today_fn = today_fn or today_in
-    report = store.get_json(REPORT_KEY.format(run_id=run_id), None)
-    if report is None:
-        return {'error': 'no such run'}
-    if report_expired(report, now_fn()):
-        return {'error': 'report_expired'}
-    if report.get('status') != 'done':
-        return {'error': f'report_not_complete:{report.get("status")}'}
-    out = {'run_id': run_id, 'applied': 0, 'recovered': 0, 'skipped': 0,
-           'stopped': '', 'rows': []}
-    for r in report.get('rows') or []:
-        if r.get('decision') != 'correct' or not r.get('new_deadline'):
-            continue
-        res = {'item_id': r['item_id'], 'user_id': r['user_id']}
-        if r.get('applied') is True:
-            res['result'] = 'already_applied'
-            out['skipped'] += 1
-            out['rows'].append(res)
-            continue
-        reason = _write_gate(db, now_fn, in_flight)
-        if reason:
-            out['stopped'] = reason
-            break
-        new_day = _to_date(r['new_deadline'])
-        if new_day is None or not stays_listed_for_next_letter(
-                new_day, today_fn(r.get('tz'))):
-            res['result'] = 'now_past'
-            out['skipped'] += 1
-            out['rows'].append(res)
-            continue
-        es = event_survival(db, r['user_id'], r.get('event_id') or
-                            (r.get('event_survives') or {}).get('event_id'),
-                            new_day)
-        if not es['survives']:
-            res['result'] = survival_reason(es)
-            out['skipped'] += 1
-            out['rows'].append(res)
-            continue
-        info = {}
-        try:
-            result = _apply(db, store, run_id, r['user_id'], r, info)
-        except Exception as e:  # noqa: BLE001 - e.g. the journal could not be written
-            res['result'] = f'journal_failed:{type(e).__name__}'
-            out['rows'].append(res)
-            out['stopped'] = res['result']
-            break
-        if result is True or result == 'recovered':
-            r['applied'] = True
-            res['result'] = 'applied' if result is True else 'already_applied'
-            out['applied' if result is True else 'recovered'] += 1
-            out['rows'].append(res)
-            try:
-                _save(store, run_id, report)
-            except Exception as e:  # noqa: BLE001 - retry sees the row and the journal
-                out['stopped'] = f'report_save_failed:{type(e).__name__}'
-                break
-            continue
-        res['result'] = result
-        if info.get('changed'):
-            res['changed'] = info['changed']
-        out['skipped'] += 1
-        out['rows'].append(res)
-    try:
-        _save(store, run_id, report)
-    except Exception as e:  # noqa: BLE001
-        out['stopped'] = out['stopped'] or f'report_save_failed:{type(e).__name__}'
-    log(f'[todo-deadline-cleanup] apply run={run_id} applied={out["applied"]} '
-        f'recovered={out["recovered"]} skipped={out["skipped"]} '
-        f'stopped={out["stopped"] or "no"}')
-    return out
-
-
-def undo_run(db, store, run_id, execute, *, in_flight=None, now_fn=None,
-             log=print, force_undo_unverified=False):
-    """Restore the old value for every row this run wrote, each by a
-    compare-and-set that only fires if the deadline is still the value the run
-    wrote AND the row is still the same to-do (task text, source email) the
-    scan saw, so a parent's later edit, done tap or dismissal wins. Executing
-    needs the same quiet window and no-letters-in-flight gate as apply.
-
-    LIMIT (see LIMITS): the compare-and-set proves the value and the run's
-    ownership record, not that this run is still the LATEST writer. A parent's
-    edit that returns to the run's value is invisible (the table has no
-    revision column and not every edit path leaves a trace), so executing
-    needs `force_undo_unverified=True`; without it the rows are refused and a
-    dry run lists them as needing the override."""
-    entries = store.get_json(UNDO_KEY.format(run_id=run_id), None)
-    if entries is None:
-        return {'error': 'no undo log for that run'}
-    now_fn = now_fn or _dt.datetime.utcnow
-    if execute and in_flight is None:
-        return {'error': 'gate_missing'}
-    out = {'run_id': run_id, 'execute': bool(execute), 'entries': len(entries),
-           'restored': 0, 'skipped': 0, 'stopped': '', 'rows': [],
-           'force_undo_unverified': bool(force_undo_unverified),
-           'limit': LIMITS[-1]}
-    for e in entries:
-        row = {'item_id': e['item_id'], 'user_id': e['user_id'],
-               'restore_to': e['old']}
-        identity = e.get('identity') or {}
-        cur = _current_row(db, e['user_id'], e['item_id'], identity)
-        row['current'] = None if cur is None else cur['deadline']
-        holds_new = cur is not None and str(cur['deadline'] or '') == str(e['new'])
-        field = '' if cur is None else _changed_field(cur, identity)
-        if e.get('state') == 'undone' or (
-                cur is not None and str(cur['deadline'] or '') == str(e['old'])):
-            row['result'] = ('already_restored' if e.get('state') == 'undone'
-                             else 'never_applied' if e.get('state') == 'intent'
-                             else 'already_at_old_value')
-            out['skipped'] += 1
-        elif field or not holds_new:
-            row['result'] = 'skipped_changed_since'
-            out['skipped'] += 1
-        else:
-            owned = _owned_by_entry(db, run_id, e['user_id'], e['item_id'], e)
-            if not owned:
-                # The row holds the value, but no committed write of this run
-                # put it there: it is the parent's (or someone's) own edit.
-                row['result'] = 'skipped_not_written_by_this_run'
-                out['skipped'] += 1
-            elif not execute:
-                row['result'] = 'would_restore'
-                row['requires_force_undo_unverified'] = True
-            elif not force_undo_unverified:
-                row['result'] = 'refused_undo_unverified'
-                out['skipped'] += 1
-            else:
-                reason = _write_gate(db, now_fn, in_flight)
-                if reason:
-                    out['stopped'] = reason
-                    break
-                if _cas_deadline(db, e['user_id'], e['item_id'], e['new'],
-                                 e['old'], identity, require_own=owned):
-                    row['result'] = 'restored'
-                    out['restored'] += 1
-                    try:
-                        _set_state(store, run_id, e['user_id'], e['item_id'],
-                                   'undone')
-                    except Exception:  # noqa: BLE001 - CAS makes a second undo a no-op
-                        pass
-                else:
-                    row['result'] = 'skipped_changed_since'
-                    out['skipped'] += 1
-        out['rows'].append(row)
-    log(f'[todo-deadline-cleanup] undo run={run_id} execute={bool(execute)} '
-        f'restored={out["restored"]} skipped={out["skipped"]} '
-        f'stopped={out["stopped"] or "no"}')
-    return out
