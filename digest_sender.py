@@ -27983,7 +27983,7 @@ class DigestSender:
             '.dn-headline{font-size:24px!important}'
             f'{sunday_mobile_css}'
             ' }'
-            '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
+            '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700;display:inline-block;padding:6px 0}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
@@ -27999,7 +27999,10 @@ class DigestSender:
             '.dn-kid-sep{color:#C9C2B5;padding:0 2px}'
             '.dn-row-detail{font:13px/1.45 Nunito,Arial,sans-serif;'
             'color:#6B6B73;margin:5px 0 0}'
-            '.dn-row-links{font:10px/1.4 Nunito,Arial,sans-serif;margin-top:8px}'
+            # Buttons under each row (+Calendar / See email / Hide / Did it): 13px
+            # with a 6px tap pad (founder 2026-10-29: too small to tap at 10px).
+            # Lives once in this style block, so it adds bytes once, not per row.
+            '.dn-row-links{font:13px/1.4 Nunito,Arial,sans-serif;margin-top:4px}'
             '</style></head>'
             '<body style="margin:0;padding:0;background:#FFFFFF;">'
             f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
