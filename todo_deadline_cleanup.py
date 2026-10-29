@@ -329,7 +329,9 @@ def shares_distinctive_word(task, title, kid_names):
 
 
 def _columns(conn, table):
-    return {r[1] for r in conn.execute(f'PRAGMA table_info({table})').fetchall()}
+    # Portable (SQLite and Postgres): read the column names off an empty select.
+    cur = conn.execute(f'SELECT * FROM {table} LIMIT 0')
+    return {d[0] for d in (cur.description or ())}
 
 
 def find_candidates(conn, user_id, today, kid_names=(), horizon_days=HORIZON_DAYS):
