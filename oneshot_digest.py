@@ -3543,8 +3543,6 @@ def _stamp_parsed_clocks(parsed):
     return out
 
 
-_RSVP_ACTION_RE = re.compile(
-    r'\b(?:rsvp|reply to|respond to|please rsvp)\b', re.I)
 _STOP_TOKENS = frozenset({
     'the', 'a', 'an', 'to', 'for', 'of', 'and', 'or', 'in', 'on', 'at',
     'ecfs', 'please', 'dear', 'this', 'that', 'with', 'from',
@@ -3647,46 +3645,6 @@ def _relabel_unique_grade_child(parsed, children):
             if current_grade and _title_mentions_grade(title, current_grade):
                 continue
             row['child'] = unique
-    return parsed
-
-
-def _stamp_implied_action_deadlines(parsed):
-    """Copy the matching event's day onto an RSVP/reply with no deadline.
-
-    Never invents a date — only copies a day already on a sibling event.
-    Ambiguous overlap (two events, same token score) leaves the to-do
-    undated.
-    """
-    parsed = parsed or {}
-    events = []
-    for e in parsed.get('events') or []:
-        if not isinstance(e, dict):
-            continue
-        day = str(e.get('date') or '')[:10]
-        if re.match(r'^\d{4}-\d{2}-\d{2}$', day):
-            events.append(e)
-    for a in parsed.get('action_items') or []:
-        if not isinstance(a, dict) or a.get('deadline'):
-            continue
-        task = a.get('task') or ''
-        if not _RSVP_ACTION_RE.search(task):
-            continue
-        ttoks = _significant_tokens(task)
-        if not ttoks:
-            continue
-        scored = []
-        for e in events:
-            etoks = _significant_tokens(
-                (e.get('title') or '') + ' ' + (e.get('description') or ''))
-            n = len(ttoks & etoks)
-            if n:
-                scored.append((n, e))
-        if not scored:
-            continue
-        scored.sort(key=lambda x: -x[0])
-        if len(scored) > 1 and scored[0][0] == scored[1][0]:
-            continue
-        a['deadline'] = str(scored[0][1].get('date') or '')[:10]
     return parsed
 
 
@@ -4006,15 +3964,112 @@ _RSVP_SENTENCE_RE = re.compile(
     r'([^.!?\n]{0,160}\b(?:please\s+)?rsvp\b[^.!?\n]{0,160})',
     re.I,
 )
-# Recoverer only. `_RSVP_ACTION_RE` also matches "reply to" / "respond to",
-# which would mint a to-do from every "please reply to this email" footer.
+# Recoverer only: matching "reply to" / "respond to" as well would mint a
+# to-do from every "please reply to this email" footer.
 _RSVP_WORD_RE = re.compile(r'\brsvp\b', re.I)
+
+
+def _is_rsvp_receipt(subject, body):
+    """True when every RSVP mention in this email is a receipt ("thanks for
+    your RSVP", "you're registered for ...") and none is an ask. Such an
+    email confirms an answer; it must not mint a new RSVP to-do."""
+    try:
+        import reminder_memory as rm
+        places = [m.group(1) for m in _RSVP_SENTENCE_RE.finditer(body or '')]
+        if _RSVP_WORD_RE.search(subject or ''):
+            places.append(subject)
+        if not places:
+            return False
+        for place in places:
+            if not rm._CONFIRM_RE.search(place):
+                return False
+            if (rm._NOT_A_RECEIPT_RE.search(place)
+                    or rm._ASKING_RE.search(place)
+                    or rm._ASK_AGAIN_RE.search(place)
+                    or rm._NOT_DONE_RE.search(place)):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _rsvp_only_in_quoted_text(subject, body):
+    """A "Re:" message whose RSVP word sits only in the quoted text below
+    the reply asks nothing new (the parent's own "yes, we'll be there"
+    quotes the original ask). Not a source for a fresh RSVP to-do."""
+    try:
+        if not re.match(r'\s*re\s*:', subject or '', re.I):
+            return False
+        import reminder_memory as rm
+        return not _RSVP_WORD_RE.search(
+            '%s %s' % (re.sub(r'^\s*re\s*:\s*', '', subject or '', flags=re.I),
+                       rm._reply_text(body)))
+    except Exception:
+        return False
+
+
+def _rsvp_already_answered(ask_email, subject, child, emails, children):
+    """True only when a NEWER message in this window proves the RSVP in
+    `ask_email` is already answered, so recovery must not mint it again
+    (PR 704's rule for the one-brain writer, applied to this older mode).
+
+    Two proofs, both reusing reminder_memory's vocabulary: a receipt that
+    names the same event ("thanks for your RSVP", "you're registered for
+    the Welcome Picnic"), or a later message in the same thread from the
+    address the ask was sent to that plainly answers it. Anything unsure
+    returns False, so a real ask is kept. A fee or form ask is a separate
+    to-do and is never touched here.
+    """
+    try:
+        import reminder_memory as rm
+        asked_day = rm.email_day(ask_email)
+        asked_ms = rm._ms(ask_email)
+        if not asked_day and not asked_ms:
+            return False  # cannot prove "newer"
+        title = re.sub(
+            r'^\s*(?:(?:re|fwd?|fw|reminder|update|final reminder)\s*:\s*)+',
+            '', subject or '', flags=re.I)
+        title = re.sub(r'\b(?:please\s+)?r\.?s\.?v\.?p\.?\b[\s:,-]*'
+                       r'(?:to|for|by)?', ' ', title, flags=re.I)
+        title = ' '.join(title.split())
+        if not title:
+            return False
+        todos = [{'task': '%s %s' % (verb, title), 'child': child}
+                 for verb in ('RSVP to', 'Register for')]
+        asker = rm._addresses(ask_email.get('sender') or ask_email.get('from'))
+        parent = rm._addresses(ask_email.get('to'))
+        thread = str(ask_email.get('threadId') or '').strip()
+        for other in emails or []:
+            if other is ask_email or not isinstance(other, dict):
+                continue
+            if not rm._after(other, rm.email_day(other), asked_day,
+                             asked_ms, strict_day=True):
+                continue
+            if any(rm._confirming_sentence(t, other, children)
+                   for t in todos):
+                return True
+            if (thread and parent and asker
+                    and str(other.get('threadId') or '').strip() == thread
+                    and rm._addresses(other.get('sender')
+                                      or other.get('from')) & parent
+                    and not rm._addresses(other.get('sender')
+                                          or other.get('from')) & asker):
+                reply = rm._reply_text(other.get('body')
+                                       or other.get('snippet'))
+                if ('?' not in reply and not rm._HEDGE_RE.search(reply)
+                        and not rm._REPLY_NOT_ANSWER_RE.search(reply)
+                        and rm._ANSWER_RE.search(reply)):
+                    return True
+    except Exception as e:
+        print('[oneshot] rsvp-answered check skipped (non-fatal): %s' % e)
+    return False
 
 
 def recover_rsvp_asks(parsed, emails, children):
     """Mint an RSVP to-do the brief skipped. Subject or body must say
-    RSVP. Never invents a deadline. Skips frozen junk. Skips if a to-do
-    already shares two tokens with this ask."""
+    RSVP. Never invents a deadline (the row stays undated). Skips frozen
+    junk. Skips if a to-do already shares two tokens with this ask, or if
+    a later message in the window proves the RSVP was already answered."""
     parsed = parsed or {}
     actions = list(parsed.get('action_items') or [])
     existing = [_significant_tokens(a.get('task')) for a in actions
@@ -4031,6 +4086,10 @@ def recover_rsvp_asks(parsed, emails, children):
         if adult_errands_floor_enabled() and _adult_errand_hit(blob):
             continue
         if not _RSVP_WORD_RE.search(blob):
+            continue
+        if _is_rsvp_receipt(subj, body):
+            continue
+        if _rsvp_only_in_quoted_text(subj, body):
             continue
         if re.search(r'\b(ticketmaster|comedy|adult tickets?)\b', low):
             continue
@@ -4058,6 +4117,10 @@ def recover_rsvp_asks(parsed, emails, children):
                     low):
                 continue
             child = 'Unknown'
+        if _rsvp_already_answered(em, subj, child, emails, children):
+            print('[oneshot] rsvp recovery skipped: already answered (%s)'
+                  % subj.strip()[:60])
+            continue
         actions.append({
             'task': _todo_title_for_letter(sentence),
             'deadline': None,
@@ -4377,7 +4440,11 @@ def _normalize_parsed(data, children, one_brain=False):
             parsed['_ignored_source_email_nums'] = ignored
         return parsed
     _relabel_unique_grade_child(parsed, children)
-    _stamp_implied_action_deadlines(parsed)
+    # An RSVP / reply with no stated due date stays undated in this older
+    # mode too (PR 704's rule for the one-brain writer). The old
+    # `_stamp_implied_action_deadlines` copied a sibling event's day onto
+    # it, so a picnic on Nov 7 with no reply deadline printed "RSVP due
+    # Nov 7". The event keeps its date; the to-do keeps no invented one.
     return _promote_blob_titles(parsed, include_store_floor=False)
 
 
