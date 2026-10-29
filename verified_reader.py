@@ -1086,10 +1086,35 @@ def statement_around(q, m):
     raw, start, end = b
     sent = raw[start + 1:end + 1]
     if len(re.findall(r'\w+', sent)) <= 3 and end + 1 < len(raw):
-        nxt = [raw.find(c, end + 1) for c in '.!?\n']
+        # the next sentence, past any line break between the two
+        at = end + 1
+        while at < len(raw) and raw[at].isspace():
+            at += 1
+        nxt = [raw.find(c, at) for c in '.!?\n']
         nxt = [e for e in nxt if e >= 0]
         sent += raw[end + 1:(min(nxt) + 1) if nxt else len(raw)]
     return sent
+
+
+REPLY_HEAD_CHARS = 1000
+
+
+def reply_head(m, cap=REPLY_HEAD_CHARS):
+    """The fresh words of a message: everything above its quoted reply text
+    (and above any appended attachment text), without "> " lines, flattened
+    and bounded. This is the WHOLE reply a short answer sits in."""
+    body = msg_text(m)
+    cut = _quoted_cut(body, m.get('subject'))
+    head = body[:cut] if cut is not None else body
+    try:
+        import attachment_text
+        att = attachment_text.marker_index(head)
+    except Exception:
+        att = -1
+    if att >= 0:
+        head = head[:att]
+    head = '\n'.join(l for l in head.splitlines() if not l.lstrip().startswith('>'))
+    return _flat_raw(head)[:cap]
 
 
 def quote_in_question(q, m):
@@ -1470,7 +1495,65 @@ def evidence_kinds(text):
     return {k for k, rx in _EVIDENCE_KIND_RES if rx.search(t)}
 
 
-def deadline_governed(qr, value, anchor, title=None, ctx=None, subject='', whole=''):
+def _absolute_spans(qr, anchor):
+    """Every calendar date the text writes in full ("Nov 14", "Nov 14, 2027",
+    "11/14"): [(start, end, iso)] with the year resolved. A relative word or a
+    bare weekday is not a calendar date and is left out."""
+    out = []
+    try:
+        hits = date_reader.find_dates(qr, anchor=anchor)
+    except Exception:
+        hits = []
+    for hit in hits:
+        if hit.get('date'):
+            out.append((hit['start'], hit['start'] + len(hit['raw']), hit['date'][:10]))
+    return sorted(out)
+
+
+# "by", "before", "due", "until" ... right before a date, a weekday between
+# them and the date allowed ("by Wed, Nov 4", "due on Nov 4").
+_DATE_CUE_BEFORE_RE = re.compile(
+    r'\b(?:by|before|prior to|due|until|till|no later than|on or before|deadline(?: is)?|closes?|closing|'
+    r'expires?|rsvp by)\s*(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?$', re.I)
+_DATE_CUE_AFTER_RE = re.compile(r'^\W*(?:is\s+)?(?:the\s+)?(?:\w+\s+){0,2}?(?:deadline|due)\b', re.I)
+
+
+def _is_deadline_date(qr, a, b):
+    """True when the date written at a..b is itself called a deadline."""
+    before = _CLAUSE_BREAK_RE.split(qr[:a])[-1]
+    after = _CLAUSE_BREAK_RE.split(qr[b:])[0]
+    return bool(_DATE_CUE_BEFORE_RE.search(before.rstrip()[-40:])
+                or _DATE_CUE_AFTER_RE.search(after[:40]))
+
+
+def _event_days_agree(qr, a, b, value, anchor, event_days):
+    """The clause that dates a to-do's deadline may also name the day of the
+    EVENT ("RSVP for the museum trip on Nov 14 by Nov 10"). That deadline is
+    the Nov 14 trip's. It belongs to this item only when the item's own
+    occurrence day (`event_days`: the day or days of the event it is linked
+    to, ISO) is one of the days the clause names, in the same year. When the
+    item's event day is unknown the binding is uncertain, and an uncertain
+    binding never lends a date: the phrase around the deadline (cut at
+    commas and colons) may not name an event day at all. (With the day
+    known, the WHOLE quote is read: "The museum trip is Nov 14; please RSVP
+    by Nov 10" is the Nov 14 trip's, split by a semicolon or not.)"""
+    if event_days:
+        clause = qr
+    else:
+        c0, c1 = _clause_bounds(qr, a, b)
+        clause = qr[c0:c1]
+        p0, p1 = a - c0, b - c0
+        lo = max([m_.end() for m_ in re.finditer(r'[,:]', clause) if m_.end() <= p0] or [0])
+        hi = min([m_.start() for m_ in re.finditer(r'[,:]', clause) if m_.start() >= p1] or [len(clause)])
+        clause = clause[lo:hi]
+    named = {d for x, y, d in _absolute_spans(clause, anchor)
+             if d != value and not _is_deadline_date(clause, x, y)}
+    if not named:
+        return True
+    return bool(event_days) and named <= set(event_days)
+
+
+def deadline_governed(qr, value, anchor, title=None, ctx=None, subject='', whole='', event_days=None):
     """True when the quote writes `value` AS A DEADLINE: a deadline cue
     governs it in its own clause ("please RSVP by Nov 4"), and that clause is
     about this item's obligation when a title is given. "The party is Nov 7;
@@ -1499,36 +1582,47 @@ def deadline_governed(qr, value, anchor, title=None, ctx=None, subject='', whole
                 # The same KIND of ask ("RSVP") is not the same ask: the clause
                 # must also be about this item, not another event's.
                 if tk and ck:
-                    ok = bool(tk & ck) and quote_about_item(title, clause, subject, whole, ctx, kind_agrees=True)
+                    ok = bool(tk & ck) and quote_about_item(title, clause, subject, whole, ctx, kind_agrees=True, anchor=anchor)
                 elif tk:
-                    ok = quote_about_item(title, clause, subject, whole, ctx)
+                    ok = quote_about_item(title, clause, subject, whole, ctx, anchor=anchor)
                 else:
                     ok = ((not ck) and not names_foreign_event(title, clause)
                           and not names_other_obligation(title, clause, ctx)
-                          and not names_other_occurrence(title, clause)) \
-                        or quote_about_item(title, clause, subject, whole, ctx)
+                          and not names_other_occurrence(title, clause, anchor=anchor)) \
+                        or quote_about_item(title, clause, subject, whole, ctx, anchor=anchor)
                 # ... and the WHOLE clause the date sits in, even the part an earlier
                 # date in it cut off ("the Saturday museum trip by Nov 4")
                 if ok:
                     whole_clause = _clause_around(qr, a, b)
-                    if names_other_obligation(title, whole_clause, ctx) or names_other_occurrence(title, whole_clause):
+                    if names_other_obligation(title, whole_clause, ctx) \
+                            or names_other_occurrence(title, whole_clause, anchor=anchor):
                         ok = False
+                # ... and a clause that names the event's own day must name THIS
+                # item's day: a later trip's deadline is not this trip's.
+                if ok and not _event_days_agree(qr, a, b, value, anchor, event_days):
+                    ok = False
                 if ok:
                     return True
         prev_end = b
     return False
 
 
-def _clause_around(text, a, b):
-    """The clause of `text` that holds the span a..b, cut only at clause
-    breaks (never at another date)."""
+def _clause_bounds(text, a, b):
+    """(start, end) of the clause of `text` that holds the span a..b, cut
+    only at clause breaks (never at another date)."""
     start = 0
     for mm in _CLAUSE_BREAK_RE.finditer(text):
         if mm.end() <= a:
             start = mm.end()
         elif mm.start() >= b:
-            return text[start:mm.start()]
-    return text[start:]
+            return start, mm.start()
+    return start, len(text)
+
+
+def _clause_around(text, a, b):
+    """The clause of `text` that holds the span a..b."""
+    c0, c1 = _clause_bounds(text, a, b)
+    return text[c0:c1]
 
 
 # A clock time in a clause about doors, check-in, arrival, warm-ups, drop-off,
@@ -1569,10 +1663,12 @@ def _time_is_not_start(qr, q, m, mins):
     return seen_non_start
 
 
-def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
+def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
-    and the value is not empty. Pure: nothing is changed."""
+    and the value is not empty. `event_days` is the day or days (ISO) of the
+    event a to-do is linked to; a deadline quote that names an event day
+    must name one of them. Pure: nothing is changed."""
     if value in (None, '', [], {}):
         return True, 'empty', None
     if not isinstance(ev, dict) or not isinstance(ev.get('m'), str) or not ev.get('m') \
@@ -1619,7 +1715,7 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
             if not CUE.search(q):
                 return False, 'deadline quote has no deadline word', None
             if not deadline_governed(qr, value, anchor, title=title, ctx=ctx,
-                                     subject=m.get('subject', ''), whole=msg_text(m)):
+                                     subject=m.get('subject', ''), whole=msg_text(m), event_days=event_days):
                 return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
         if fld in ('start', 'end') and _only_as_deadline(qr, value, anchor):
             return False, f'date {value} is a deadline in the quote, not the event day', None
@@ -1875,17 +1971,23 @@ _WEEKDAY_BEFORE_DATE_RE = re.compile(
     r'\b(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s+(?=(?:[a-z]{3,9}\.?\s+\d{1,2}|\d{1,2}/\d{1,2}))', re.I)
 
 
-def _occurrence_marks(text):
+def _occurrence_marks(text, anchor=None):
     """What says WHICH occurrence of an event a text is about: a part of the
     day, a session / group / week number, a clock time, a weekday. Dates and
     the deadline's own weekday or clock ("by Friday", "before 5 pm") are not
     marks. Returns {class: set}."""
     t = str(text or '')
+    marks = {}
+    if anchor is not None:
+        # Calendar dates (year resolved) say which occurrence it is; the date
+        # a deadline cue governs is the deadline, not the occurrence.
+        days = {d for x, y, d in _absolute_spans(t, anchor) if not _is_deadline_date(t, x, y)}
+        if days:
+            marks['date'] = days
     t = _DEADLINE_TAIL_RE.sub(' ', t)
     t = _WEEKDAY_BEFORE_DATE_RE.sub(' ', t)
     # the clock right after a date ("by Nov 4 at 5 PM") is that date's own time
     t = re.sub(r'(?<=\d)\s*,?\s*(?:at|@)?\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?|noon)', ' ', t, flags=re.I)
-    marks = {}
     pod = {m.lower() for m in _PART_OF_DAY_RE.findall(t)}
     if pod:
         marks['part'] = pod
@@ -1909,12 +2011,12 @@ def _occurrence_marks(text):
     return marks
 
 
-def names_other_occurrence(title, text):
+def names_other_occurrence(title, text, anchor=None):
     """True when the text names a different occurrence than the title does:
     in some class both say something (a part of the day, a session, a clock
     time, a weekday) and the two do not overlap. "Morning session" is not the
     afternoon one; Friday is not Saturday."""
-    a, b = _occurrence_marks(title), _occurrence_marks(text)
+    a, b = _occurrence_marks(title, anchor), _occurrence_marks(text, anchor)
     return any(a[k] and b[k] and not (a[k] & b[k]) for k in a.keys() & b.keys())
 
 
@@ -1934,7 +2036,7 @@ def names_other_obligation(title, text, ctx):
     return not (want and want <= have)
 
 
-def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False):
+def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False, anchor=None):
     """Is this clause about THIS item? It names no event the item is not; and
     the item's own distinctive words are in the clause or the subject, or the
     message is about one event only (the item's own) and says its words.
@@ -1947,7 +2049,7 @@ def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False):
     # Sharing a word is not sharing the obligation: another kind of event
     # (the museum fundraiser) or another occurrence (the afternoon session)
     # in the clause refuses the quote whatever words are shared.
-    if names_other_obligation(title, clause, ctx) or names_other_occurrence(title, clause):
+    if names_other_obligation(title, clause, ctx) or names_other_occurrence(title, clause, anchor=anchor):
         return False
     if _shares_title_word(title, f'{clause} {subject}', ctx):
         return True
@@ -2177,6 +2279,42 @@ def _clean_answer(answer, log):
     return {'items': items, 'messages': msgs}
 
 
+def _event_item_days(it):
+    """The day or days (ISO) a stored event happens: its start, through its
+    last day when it runs several. Empty when it has no verified day."""
+    start = fact_value(it, 'start') if it else None
+    if not start:
+        return set()
+    out = {start}
+    end = fact_value(it, 'end')
+    try:
+        d0, d1 = date.fromisoformat(start), date.fromisoformat(end) if end else None
+        while d1 and d0 < d1 and len(out) < 62:
+            d0 += timedelta(days=1)
+            out.add(d0.isoformat())
+    except ValueError:
+        pass
+    return out
+
+
+def _linked_event_days(a, old, items, imap, nlabel, answer):
+    """The days of the event a to-do is linked to (`event_of`), so a deadline
+    quote that names an event day can be tied to THIS occurrence. A linked
+    event already in the store uses its verified days; one created in the
+    same answer uses the answer's own claim (only ever used to REFUSE a
+    deadline that names another day). Unknown links give an empty set."""
+    eo = a.get('event_of') or (old or {}).get('event_of')
+    if not eo:
+        return set()
+    iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
+    if iid and items.get(iid):
+        return _event_item_days(items[iid])
+    for x in answer.get('items') or []:
+        if x.get('ref') == eo and isinstance(x.get('start'), str) and x.get('start'):
+            return {x['start']}
+    return set()
+
+
 def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     """Check every fact in the reader's answer and write the result into the
     store. Returns a log. Nothing the reader says is trusted: a fact that
@@ -2245,7 +2383,8 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
                         _add_mention(old, mid)
                 log['rejected'].append((old['title'], f"update of a {old['status']} item: not reopened"))
                 continue
-        rec = _build_item(store, a, old, iid, mmap, corpus, ctx, today, log)
+        rec = _build_item(store, a, old, iid, mmap, corpus, ctx, today, log,
+                          event_days=_linked_event_days(a, old, items, imap, nlabel, answer))
         if rec is None:
             continue
         if old is None:
@@ -2593,6 +2732,36 @@ _LET_ME_KNOW_IF_RE = re.compile(
     r"\b(?:let (?:me|us) know|tell (?:me|us)|call (?:me|us)|reach out|feel free)\b[^.!?]*?\bif\b[^.!?]*", re.I)
 
 
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
+_LATER_CONDITION_RE = re.compile(r"\b(?:only if|unless|depending on|assuming|provided that|as long as)\b", re.I)
+_ATTENDANCE_WORDS_RE = re.compile(
+    r"\b(?:plans?|schedule|calendar|work(?:s|ed)? out|allow\w*|permit\w*|weather|make it|come|coming|attend\w*|"
+    r"there|free|available|go(?:ing)?)\b", re.I)
+
+
+def _reply_takes_back(q, m, conditional=True):
+    """Does ANY sentence of the whole reply the quote sits in condition or
+    defer the attendance decision? "Yes, we will come. But only if our plans
+    work out." and "Yes." / "I need to check our plans first." both do,
+    whichever sentence or line the quote was cropped from. A question asked of
+    the host ("Maybe we can carpool?") conditions nothing."""
+    head = reply_head(m) if m else ''
+    if not head or norm(q) not in norm(head):
+        return False
+    head = _LET_ME_KNOW_IF_RE.sub(' ', head)
+    for sent in _SENTENCE_SPLIT_RE.split(head):
+        sent = sent.strip()
+        if not sent or sent.endswith('?'):
+            continue
+        if _HEDGE_RE.search(sent) or _PROMISE_TO_ANSWER_RE.search(sent):
+            return True
+        if conditional and (_LATER_CONDITION_RE.search(sent)
+                            or (re.match(r"(?:but\W+)?(?:if|unless)\b", sent, re.I)
+                                and _ATTENDANCE_WORDS_RE.search(sent))):
+            return True
+    return False
+
+
 def _statement_blocks_answer(q, m, conditional=True):
     """The whole statement around an RSVP quote takes the answer back or is
     not one: a hedge, a promise to answer later, an "if", or an
@@ -2603,6 +2772,8 @@ def _statement_blocks_answer(q, m, conditional=True):
     # "please let us know if there is anything to bring" asks the host something; it hedges nothing
     text = _LET_ME_KNOW_IF_RE.sub(' ', text)
     if _HEDGE_RE.search(text) or _PROMISE_TO_ANSWER_RE.search(text):
+        return True
+    if m and _reply_takes_back(q, m, conditional):
         return True
     if conditional and _CONDITIONAL_RE.search(text):
         return True
@@ -2694,18 +2865,34 @@ def _same_obligation_siblings(item, store, ctx):
 
 
 def participant_ok(item, store, q, m, ctx):
-    """A completion or receipt closes the item of the child it names. One
-    naming a different child does not; one naming nobody does not when a
-    sibling holds the same obligation (it could be either child's)."""
-    named = kids_named(f"{q} {sentence_around(q, m) or ''} {m.get('subject', '')}", ctx)
+    """A completion or receipt closes the item of the child it names. The
+    child is read from the COMPLETE message, nearest words first: the quote
+    and its sentence; else the message's own fresh words (everything above
+    any quoted reply: "Your museum permission form has been received.
+    Participant: Jack."); else its subject. A layer that names exactly one
+    child decides. One that names several without the quote pinning one
+    (a subject "Forms for Jack and Lucie") is proof for neither alone.
+    Naming a different child does not close the item; naming nobody does not
+    when a sibling holds the same obligation (it could be either child's)."""
+    roster = {norm(n) for n in ctx.names}
     kid = norm(item.get('kid'))
-    if kid not in {norm(n) for n in ctx.names}:
+    if kid not in roster:
         kid = ''
     sibs = _same_obligation_siblings(item, store, ctx)
+    near = kids_named(f"{q} {sentence_around(q, m) or ''}", ctx)
+    named = near
+    if not named:
+        for layer in (reply_head(m, cap=3000), m.get('subject', '')):
+            named = kids_named(layer, ctx)
+            if named:
+                if len(named) > 1:
+                    # several children, and nothing in the quote says which: not proof of any one
+                    return False
+                break
     if kid:
         if named:
             return kid in named
-        return not [o for o in sibs if norm(o.get('kid')) in {norm(n) for n in ctx.names}]
+        return not [o for o in sibs if norm(o.get('kid')) in roster]
     if named:
         # a family-wide item: a receipt for one child that has its own copy of
         # the item is that copy's receipt, not this one's
@@ -2876,7 +3063,7 @@ def _flag_possible_dup(items, rec, ctx, log):
             return
 
 
-def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
+def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=None):
     """One new or updated item, every fact checked. Returns the record."""
     title = str(a.get('title') or (old or {}).get('title') or '').strip()[:140]
     if not title:
@@ -2905,14 +3092,14 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
             if fld in conflicts:
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
-                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title)
+                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days)
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
                     facts[fld] = rec_c
                     conflicts.pop(fld, None)
             continue
-        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title)
+        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days)
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
@@ -3220,6 +3407,17 @@ def reopen_undone_parent_actions(store, actions, today):
     floor = (date.fromisoformat(today) - timedelta(days=sl.PARENT_ACTION_DAYS - 2)).isoformat()
     n = 0
     for it in store.get('items', {}).values():
+        # A weekly series keeps one exception per day she hid or finished; an
+        # undo of one day removes that day's exception and nothing else.
+        for iso, rec in list((it.get('skip_records') or {}).items()):
+            if not rec.get('when') or rec['when'] < floor:
+                continue
+            if any(_same_action(a, rec) for a in actions):
+                continue
+            it['skip_records'].pop(iso, None)
+            it['skip_dates'] = sorted(set(it.get('skip_dates') or []) - {iso})
+            it.setdefault('history', []).append({'on': today, 'action': 'parent_undo', 'day': iso})
+            n += 1
         rec = it.get('parent_action')
         if it.get('status') not in ('done', 'hidden') or it.get('closed_by') != 'parent' or not rec:
             continue
@@ -3255,6 +3453,32 @@ def mark_parent_decisions(store, actions, today):
                 continue
             if not action_day_fits(a.get('date'), it):
                 continue                  # another day's occurrence of the same title
+            rep = fact_value(it, 'repeat') or {}
+            if rep.get('weekdays'):
+                # One day of a weekly series is not the series: the day gets
+                # its own exception and every other day stays. An action with
+                # no day cannot say which one, so it closes nothing (flagged
+                # for review, never silently ending every future week).
+                d = _day(a.get('date'))
+                if not d:
+                    flags = it.setdefault('flags', {})
+                    if not flags.get('unsupported_series_action'):
+                        flags['unsupported_series_action'] = {
+                            'what': a.get('what'), 'on': today,
+                            'why': 'a Hide or Done with no day on a weekly series: left open'}
+                        n += 1
+                    continue
+                iso = d.isoformat()
+                if iso in (it.get('skip_dates') or []):
+                    continue
+                it['skip_dates'] = sorted(set(it.get('skip_dates') or []) | {iso})
+                it.setdefault('skip_records', {})[iso] = {
+                    'what': a.get('what'), 'title': a.get('title'), 'kid': a.get('kid') or '',
+                    'date': iso, 'item_id': it.get('id'), 'when': a.get('when') or today}
+                it.setdefault('history', []).append({'on': today, 'action': 'parent_' + (
+                    'done' if a.get('what') == 'done' else 'hidden') + '_one_day', 'day': iso})
+                n += 1
+                continue
             it['status'] = 'done' if a.get('what') == 'done' else 'hidden'
             it['closed_on'] = today
             it['closed_by'] = 'parent'
@@ -3293,16 +3517,21 @@ def fmt_day(iso):
 
 
 def next_occurrence(item, today):
-    """The next day a repeating item happens on or after `today`, or None."""
+    """The next day a repeating item happens on or after `today`, or None.
+    A day the parent hid or finished on its own (an exception recorded on the
+    series, `skip_dates`) is passed over; every other day still happens."""
     rep = fact_value(item, 'repeat') or {}
     days = [str(w).lower()[:3] for w in rep.get('weekdays') or []]
     if not days:
         return None
     start = max(today, _day(rep['from'])) if _day(rep.get('from')) else today
     until = _day(rep.get('until'))
-    for i in range(0, 8):
+    skips = set(item.get('skip_dates') or [])
+    for i in range(0, 8 + 7 * len(skips)):
         d = start + timedelta(days=i)
-        if _DOW[d.weekday()].lower() in days and (not until or d <= until):
+        if until and d > until:
+            break
+        if _DOW[d.weekday()].lower() in days and d.isoformat() not in skips:
             return d.isoformat()
     return None
 
@@ -3627,17 +3856,25 @@ def _hhmm_minutes(t):
 def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
     """The whole "+ Calendar" interval must be the item's known interval and
     nothing else. Returns a short description of what the link carries when
-    it is not, else None. An all-day single day ends on the next day (Google's
-    exclusive end, which is what the renderer writes); an all-day range ends
-    on its last day or the day after it, never earlier (a shortened range
-    drops days from her calendar) and never later; a timed row starts at the
-    row's own clock time and runs the renderer's one hour (a clock the item
-    does not have, or any other end, is wrong)."""
+    it is not, else None. Google's all-day end is EXCLUSIVE, so an all-day
+    item ends on the day after its last day: a single day Nov 2 is
+    20261102/20261103 and a Nov 2-6 range is 20261102/20261107. A shorter
+    end drops days from her calendar, a longer one adds days, and a link
+    with no end at all is not an interval. A multi-day item is one all-day
+    interval, never a one-hour timed link on its first day. A timed
+    one-day row starts at the row's own clock time and runs the renderer's
+    one hour (a clock the item does not have, or any other end, is wrong)."""
     cs, ce = pr.get('cal_full'), pr.get('cal_end')
-    if cs is None or ce is None:
+    if cs is None:
         return None
+    if ce is None:
+        return f'calendar link starts {cs.isoformat()} and has no end day'
     st, et = pr.get('cal_start_t'), pr.get('cal_end_t')
+    multi_day = bool(want_end and want_d and want_end > want_d)
     if st is not None:
+        if multi_day:
+            return (f'calendar link is one timed hour on {cs.isoformat()}, '
+                    f'not the {want_d.isoformat()} to {want_end.isoformat()} interval')
         s_min = _hhmm_minutes(st)
         want_min = None
         if kind != 'todo' and want_time:
@@ -3655,12 +3892,9 @@ def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
         return None
     if et is not None:
         return f'calendar link ends {ce.isoformat()} at a clock time on an all-day row'
-    if want_end and want_end > want_d:
-        allowed = {want_end, want_end + timedelta(days=1)}
-    else:
-        allowed = {want_d + timedelta(days=1)}
-    if ce not in allowed:
-        return f"calendar link ends {ce.isoformat()}"
+    want_ce = (want_end if multi_day else want_d) + timedelta(days=1)
+    if ce != want_ce:
+        return f"calendar link ends {ce.isoformat()}, not {want_ce.isoformat()}"
     return None
 
 
@@ -3735,7 +3969,7 @@ def conservation(meta, rows, html, text, today, todo_cap=5, store=None):
                 cf = pr['cal_full']
                 res['wrong_date'].append((title, want, f'calendar link {cf.isoformat()}'))
                 bad = True
-            elif pr.get('cal_end') is not None:
+            elif pr.get('cal_full') is not None:
                 want_end = _day(r.get('end')) if r.get('kind') != 'todo' and r.get('end') else None
                 problem = calendar_interval_problem(pr, r.get('kind'), want_d, want_end, r.get('time'))
                 if problem:
@@ -4764,7 +4998,8 @@ def scrub_store(store):
             'first_seen': it.get('first_seen'), 'closed_on': it.get('closed_on'),
             'facts': sorted(k for k, f in (it.get('facts') or {}).items() if f),
             'to_confirm': sorted(((it.get('flags') or {}).get('conflicts') or {}).keys()),
-            'sources': list(it.get('sources') or []), 'moves': len(it.get('moves') or [])}
+            'sources': list(it.get('sources') or []), 'moves': len(it.get('moves') or []),
+            'skipped_days': len(it.get('skip_dates') or [])}
     cold = store.get('cold') or {}
     return {'version': store.get('version'), 'cursor': store.get('cursor'), 'last_daily': store.get('last_daily'),
             'cold': {'status': cold.get('status'), 'next': cold.get('next', 0),

@@ -313,11 +313,11 @@ def test_the_new_scenarios_are_astras_counterexamples_and_all_pass_on_the_real_r
 
 def test_the_grader_rejects_a_shortened_range_and_a_zero_length_link():
     rng = [{'item': 'x', 'title_has': 'camp', 'date': '2026-11-02', 'end': '2026-11-06', 'because': {}}]
-    # the quoted last day, or the day after it, covers all five days
-    assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', '20261106'), rng)['wrong_date'] == 0
+    # Google's all-day end is exclusive: Nov 2-6 is 20261102/20261107, and only that
     assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', '20261107'), rng)['wrong_date'] == 0
-    # an end equal to the start (zero length), or short of the last day, drops days from her calendar
-    for end in ('20261102', '20261103', '20261105'):
+    # an end equal to the start (zero length), or short of the last day (including the
+    # last day itself, which Google reads as excluding it), drops days from her calendar
+    for end in ('20261102', '20261103', '20261105', '20261106', '20261108'):
         got = _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', end), rng)
         assert got['wrong_date'] == 1, end
     # a one-day item ends on the next day, never the same day
@@ -325,6 +325,16 @@ def test_the_grader_rejects_a_shortened_range_and_a_zero_length_link():
     assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261104'), one)['wrong_date'] == 0
     assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261103'), one)['wrong_date'] == 1
     assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261105'), one)['wrong_date'] == 1
+
+
+def test_the_grader_rejects_a_link_with_no_end_and_a_timed_hour_on_a_range():
+    rng = [{'item': 'x', 'title_has': 'camp', 'date': '2026-11-02', 'end': '2026-11-06', 'because': {}}]
+    one = [{'item': 'x', 'title_has': 'picture', 'date': '2026-11-03', 'because': {}}]
+    # a calendar link with no end at all is not an interval
+    assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', None), rng)['wrong_date'] == 1
+    assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', None), one)['wrong_date'] == 1
+    # a multi-day item is one all-day interval, never one timed hour on its first day
+    assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102T090000', '20261102T100000'), rng)['wrong_date'] == 1
 
 
 def test_the_grader_reads_a_timed_range_start_and_end():

@@ -427,15 +427,22 @@ def _date_state(row):
 
 def _calendar_interval_problem(exp, row, days_ok):
     """The "+ Calendar" link must carry the whole interval the email gives
-    and nothing else. A multi-day item ends on its quoted last day (or the
-    day after, the exclusive form); a single all-day day ends on the day
-    after it; a timed link runs one hour from the row's own start. An end
-    equal to the start, or short of the last day, drops days from her
-    calendar and fails."""
+    and nothing else. Google's all-day end is exclusive, so an all-day item
+    ends on the day AFTER its last day (a Nov 2-6 camp is 20261102/20261107,
+    a single day Nov 2 is 20261102/20261103); a multi-day item is never a
+    one-hour timed link; a timed one-day link runs one hour from the row's
+    own start. A missing end, an end equal to the start, or short of the
+    last day, drops days from her calendar and fails."""
     cs, ce = row.get('cal_full'), row.get('cal_end')
-    if cs is None or ce is None or not days_ok:
+    if cs is None or not days_ok:
         return ''
+    if ce is None:
+        return f'the calendar link starts {cs.isoformat()} and has no end day'
+    end = date.fromisoformat(exp['end']) if exp.get('end') else None
     if row.get('cal_start_t') is not None:
+        if end and end > cs:
+            return (f'the calendar link is one timed hour on {cs.isoformat()}; '
+                    f"the email says the item runs through {exp['end']}")
         sm, em = _hhmm(row.get('cal_start_t')), _hhmm(row.get('cal_end_t'))
         if sm is None or em is None:
             return f'the calendar link ends {ce.isoformat()} with no clock'
@@ -448,14 +455,13 @@ def _calendar_interval_problem(exp, row, days_ok):
             if want is not None and sm != want:
                 return f"the calendar link starts at {row['cal_start_t'][:4]}, not at {exp['time_has']}"
         return ''
-    end = date.fromisoformat(exp['end']) if exp.get('end') else None
     if end and end > cs:
-        ok = {end, end + timedelta(days=1)}
-        what = f"the email says the last day is {exp['end']}"
+        ok = end + timedelta(days=1)
+        what = f"the email says the last day is {exp['end']}, so an all-day link ends {ok.isoformat()}"
     else:
-        ok = {cs + timedelta(days=1)}
+        ok = cs + timedelta(days=1)
         what = 'a one-day item ends on the next day'
-    if ce not in ok:
+    if ce != ok:
         return f'the calendar link ends {ce.isoformat()}; {what}'
     return ''
 
