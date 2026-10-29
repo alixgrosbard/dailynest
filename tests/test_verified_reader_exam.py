@@ -17,6 +17,7 @@ expected answers are never edited to fit the reader.
 import copy
 import json
 import os
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -166,7 +167,9 @@ def test_the_two_families_share_message_ids_and_stay_apart(exam):
 # ---------------------------------------------------------------------------
 
 def _row(title, date_label='', cal='', time='', kid='Ava', extra=''):
-    link = (f'<a href="https://calendar.google.com/calendar/render?action=TEMPLATE&amp;dates={cal}%2F{cal}">'
+    # an all-day link ends on the day AFTER the day (an end equal to the start is a zero-length event)
+    nxt = (date.fromisoformat(f'{cal[:4]}-{cal[4:6]}-{cal[6:8]}') + timedelta(days=1)).strftime('%Y%m%d') if cal else ''
+    link = (f'<a href="https://calendar.google.com/calendar/render?action=TEMPLATE&amp;dates={cal}%2F{nxt}">'
             '+Calendar</a>') if cal else ''
     return (f'<table class="dn-row" data-x="1"><tr><td><div class="dn-row-date">{date_label}</div>'
             f'<div class="dn-row-title">{title}<span class="dn-row-time"> {time}</span></div>'
@@ -302,3 +305,45 @@ def test_the_new_scenarios_are_astras_counterexamples_and_all_pass_on_the_real_r
     assert any('same_as refused' in str(x) for x in (v.get('reader_log') or {}).get('rejected', []))
     q = exam['by_case']['parent_question_not_rsvp/day2/question_closes_the_rsvp']
     assert any('question' in str(x) for x in (q.get('reader_log') or {}).get('rejected', []))
+
+
+# ---------------------------------------------------------------------------
+# Astra's third review: the grader reads the whole calendar interval
+# ---------------------------------------------------------------------------
+
+def test_the_grader_rejects_a_shortened_range_and_a_zero_length_link():
+    rng = [{'item': 'x', 'title_has': 'camp', 'date': '2026-11-02', 'end': '2026-11-06', 'because': {}}]
+    # the quoted last day, or the day after it, covers all five days
+    assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', '20261106'), rng)['wrong_date'] == 0
+    assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', '20261107'), rng)['wrong_date'] == 0
+    # an end equal to the start (zero length), or short of the last day, drops days from her calendar
+    for end in ('20261102', '20261103', '20261105'):
+        got = _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', end), rng)
+        assert got['wrong_date'] == 1, end
+    # a one-day item ends on the next day, never the same day
+    one = [{'item': 'x', 'title_has': 'picture', 'date': '2026-11-03', 'because': {}}]
+    assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261104'), one)['wrong_date'] == 0
+    assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261103'), one)['wrong_date'] == 1
+    assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261105'), one)['wrong_date'] == 1
+
+
+def test_the_grader_reads_a_timed_range_start_and_end():
+    want = [{'item': 'x', 'title_has': 'concert', 'date': '2026-11-04', 'time_has': '6:00 PM', 'because': {}}]
+    row = _link_row('Fall Concert', 'Wed, Nov 4', '20261104T180000', '20261104T190000')
+    row = row.replace('</td>', ' 6:00 PM</td>')
+    assert _grade(row, want)['wrong_date'] == 0
+    for start, end in (('20261104T180000', '20261104T180000'), ('20261104T180000', '20261105T190000'),
+                       ('20261104T170000', '20261104T190000')):
+        bad = _link_row('Fall Concert', 'Wed, Nov 4', start, end).replace('</td>', ' 6:00 PM</td>')
+        assert _grade(bad, want)['wrong_date'] == 1, (start, end)
+
+
+def test_the_third_review_scenarios_pass_on_the_real_reader(exam):
+    ids = {'shared_word_other_obligation', 'whole_statement_and_child', 'same_title_two_days'}
+    assert ids <= {s['id'] for s in SCENARIOS}
+    for cid, d in exam['by_case'].items():
+        if cid.split('/')[0] in ids:
+            assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
+    # each scenario brings its wrong-but-tempting answer, and the reader refuses it
+    variants = [cid for cid, d in exam['by_case'].items() if cid.split('/')[0] in ids and d.get('variant')]
+    assert len(variants) == 4, variants

@@ -1049,21 +1049,47 @@ def _flat_raw(text):
     return t.replace('”', '"').replace('–', '-').replace('—', '-').replace('\xa0', ' ')
 
 
-def sentence_around(q, m):
-    """The sentence of the message that holds the quote (bounded by . ! ?
-    or a line break), or '' when it cannot be located."""
+def _sentence_bounds(q, m):
+    """(raw text, start, end) of the sentence that holds the quote, or None."""
     raw = _flat_raw(msg_text(m))
     words = [re.escape(w) for w in _flat_raw(q).split()]
     if not words:
-        return ''
+        return None
     hit = re.search(r'\s+'.join(words), raw, re.I)
     if not hit:
-        return ''
+        return None
     start = max(raw.rfind(c, 0, hit.start()) for c in '.!?\n')
     ends = [raw.find(c, hit.end()) for c in '.!?\n']
     ends = [e for e in ends if e >= 0]
     end = min(ends) if ends else len(raw) - 1
+    return raw, start, end
+
+
+def sentence_around(q, m):
+    """The sentence of the message that holds the quote (bounded by . ! ?
+    or a line break), or '' when it cannot be located."""
+    b = _sentence_bounds(q, m)
+    if not b:
+        return ''
+    raw, start, end = b
     return raw[start + 1:end + 1]
+
+
+def statement_around(q, m):
+    """The whole statement the quote sits in: its full sentence, and, when
+    that sentence is only a word or two ("Yes."), the sentence after it,
+    which may take the answer back ("I need to check our plans"). A quote is
+    judged by this, never by the excerpt alone."""
+    b = _sentence_bounds(q, m)
+    if not b:
+        return ''
+    raw, start, end = b
+    sent = raw[start + 1:end + 1]
+    if len(re.findall(r'\w+', sent)) <= 3 and end + 1 < len(raw):
+        nxt = [raw.find(c, end + 1) for c in '.!?\n']
+        nxt = [e for e in nxt if e >= 0]
+        sent += raw[end + 1:(min(nxt) + 1) if nxt else len(raw)]
+    return sent
 
 
 def quote_in_question(q, m):
@@ -1477,12 +1503,32 @@ def deadline_governed(qr, value, anchor, title=None, ctx=None, subject='', whole
                 elif tk:
                     ok = quote_about_item(title, clause, subject, whole, ctx)
                 else:
-                    ok = ((not ck) and not names_foreign_event(title, clause)) \
+                    ok = ((not ck) and not names_foreign_event(title, clause)
+                          and not names_other_obligation(title, clause, ctx)
+                          and not names_other_occurrence(title, clause)) \
                         or quote_about_item(title, clause, subject, whole, ctx)
+                # ... and the WHOLE clause the date sits in, even the part an earlier
+                # date in it cut off ("the Saturday museum trip by Nov 4")
+                if ok:
+                    whole_clause = _clause_around(qr, a, b)
+                    if names_other_obligation(title, whole_clause, ctx) or names_other_occurrence(title, whole_clause):
+                        ok = False
                 if ok:
                     return True
         prev_end = b
     return False
+
+
+def _clause_around(text, a, b):
+    """The clause of `text` that holds the span a..b, cut only at clause
+    breaks (never at another date)."""
+    start = 0
+    for mm in _CLAUSE_BREAK_RE.finditer(text):
+        if mm.end() <= a:
+            start = mm.end()
+        elif mm.start() >= b:
+            return text[start:mm.start()]
+    return text[start:]
 
 
 # A clock time in a clause about doors, check-in, arrival, warm-ups, drop-off,
@@ -1815,6 +1861,79 @@ def day_names_item(title, sentence):
     return (bool(xe & te) and xe <= te) if te else xe <= _DESCRIPTOR_NOUNS
 
 
+_PART_OF_DAY_RE = re.compile(r'\b(morning|afternoon|evening|night)\b', re.I)
+_SESSION_RE = re.compile(r'\b(?:session|group|section|shift)\s+(\w{1,2})\b|\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+'
+                         r'(?:session|group|section|shift)\b|\bweek\s+(\d{1,2})\b', re.I)
+_WEEKDAY_WORD_RE = re.compile(
+    r'\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?\b\.?', re.I)
+# A weekday or clock time right after a deadline cue is WHEN the answer is due
+# ("by Friday", "before 5 pm", "by Wed, Nov 4"), not which occurrence it is.
+_DEADLINE_TAIL_RE = re.compile(
+    r'\b(?:by|before|until|till|due|deadline(?: is)?|no later than|on or before|closes?)\s+'
+    r'(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\b)?', re.I)
+_WEEKDAY_BEFORE_DATE_RE = re.compile(
+    r'\b(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s+(?=(?:[a-z]{3,9}\.?\s+\d{1,2}|\d{1,2}/\d{1,2}))', re.I)
+
+
+def _occurrence_marks(text):
+    """What says WHICH occurrence of an event a text is about: a part of the
+    day, a session / group / week number, a clock time, a weekday. Dates and
+    the deadline's own weekday or clock ("by Friday", "before 5 pm") are not
+    marks. Returns {class: set}."""
+    t = str(text or '')
+    t = _DEADLINE_TAIL_RE.sub(' ', t)
+    t = _WEEKDAY_BEFORE_DATE_RE.sub(' ', t)
+    # the clock right after a date ("by Nov 4 at 5 PM") is that date's own time
+    t = re.sub(r'(?<=\d)\s*,?\s*(?:at|@)?\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?|noon)', ' ', t, flags=re.I)
+    marks = {}
+    pod = {m.lower() for m in _PART_OF_DAY_RE.findall(t)}
+    if pod:
+        marks['part'] = pod
+    ses = set()
+    for a, b, c in _SESSION_RE.findall(t):
+        v = (a or b or c).lower()
+        v = {'first': '1', '1st': '1', 'second': '2', '2nd': '2', 'third': '3', '3rd': '3',
+             'fourth': '4', '4th': '4'}.get(v, v)
+        ses.add(v)
+    if ses:
+        marks['session'] = ses
+    try:
+        clocks = set(sl._clock_minutes(t))
+    except Exception:
+        clocks = set()
+    if clocks:
+        marks['clock'] = clocks
+    days = {m.group(1).lower()[:3] for m in _WEEKDAY_WORD_RE.finditer(t)}
+    if days:
+        marks['weekday'] = days
+    return marks
+
+
+def names_other_occurrence(title, text):
+    """True when the text names a different occurrence than the title does:
+    in some class both say something (a part of the day, a session, a clock
+    time, a weekday) and the two do not overlap. "Morning session" is not the
+    afternoon one; Friday is not Saturday."""
+    a, b = _occurrence_marks(title), _occurrence_marks(text)
+    return any(a[k] and b[k] and not (a[k] & b[k]) for k in a.keys() & b.keys())
+
+
+def names_other_obligation(title, text, ctx):
+    """True when the title names an event and the text names a DIFFERENT one
+    beside it without the title's own (the museum FUNDRAISER is not the
+    museum TRIP). One shared word ("museum") is never enough: the text must
+    carry the item's own event nouns (its head noun, "trip") or every
+    distinctive word of the title."""
+    te, xe = event_nouns(title), event_nouns(text)
+    if not te or not (xe - te):
+        return False
+    if te <= xe:
+        return False
+    want = {_stem(w) for w in _title_words(title, ctx)}
+    have = {_stem(w) for w in re.findall(r'[a-z]{4,}', norm(text))}
+    return not (want and want <= have)
+
+
 def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False):
     """Is this clause about THIS item? It names no event the item is not; and
     the item's own distinctive words are in the clause or the subject, or the
@@ -1824,6 +1943,11 @@ def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False):
     other event (a picnic's RSVP is not a museum trip's); with the kind not
     agreeing, the message must also say the item's own words."""
     if names_foreign_event(title, clause):
+        return False
+    # Sharing a word is not sharing the obligation: another kind of event
+    # (the museum fundraiser) or another occurrence (the afternoon session)
+    # in the clause refuses the quote whatever words are shared.
+    if names_other_obligation(title, clause, ctx) or names_other_occurrence(title, clause):
         return False
     if _shares_title_word(title, f'{clause} {subject}', ctx):
         return True
@@ -2435,7 +2559,7 @@ def _kind_matches(item, q, m):
 _STRICT_RSVP_TITLE_RE = re.compile(r"\b(?:rsvp\w*|respond\w*|confirm (?:your )?attendance|attend\w*)\b", re.I)
 _QUESTION_OPEN_RE = re.compile(
     r"^\W*(?:what|when|where|which|who|whom|whose|why|how|is|are|was|were|does|do|did|can|could|will|would|"
-    r"should|shall|may)\b", re.I)
+    r"should|shall|may)\b(?![\u2019'])", re.I)
 _HEDGE_RE = re.compile(
     r"\b(?:maybe|might|perhaps|not sure|unsure|probably|hopefully|depends|tbd|we'?ll see|let (?:you|us|me) know|"
     r"get back to|check (?:with|on|our|my)|try to|if we can|if possible|not certain|possibly)\b", re.I)
@@ -2453,23 +2577,51 @@ def is_question_text(q, m=None):
     """A literal question: the quote or its sentence carries a question mark,
     or the sentence opens with an interrogative word."""
     sentence = (sentence_around(q, m) if m else '') or ''
-    for t in (q, sentence):
-        t = str(t or '')
-        if '?' in t or _QUESTION_OPEN_RE.search(t.strip()):
-            return True
+    # the opening word is the SENTENCE's (an excerpt that starts at "can't" is not asking anything)
+    return '?' in str(q or '') or '?' in sentence or bool(_QUESTION_OPEN_RE.search((sentence or str(q or '')).strip()))
+
+
+_RECEIPT_ACK_RE = re.compile(
+    r"\b(?:received|got (?:it|your|the|this)|noted|acknowledg\w*|saw your|read your)\b", re.I)
+# Said-yes-to-attending phrases that need more than a bare "yes".
+_ATTEND_STRONG_RE = re.compile(
+    r"\b(?:we(?:'ll| will|'d) (?:be there|attend|come|love to)|(?:i|we)(?:'ll| will) be there|"
+    r"will (?:be there|attend|come)|count (?:us|me) in|(?:we(?:'re| are)|i(?:'m| am)) (?:coming|attending|in)|"
+    r"see you there|(?:we|i) can (?:make it|come|attend))\b", re.I)
+_CONDITIONAL_RE = re.compile(r"\b(?:if|unless|depending|assuming|provided|as long as|only if)\b", re.I)
+_LET_ME_KNOW_IF_RE = re.compile(
+    r"\b(?:let (?:me|us) know|tell (?:me|us)|call (?:me|us)|reach out|feel free)\b[^.!?]*?\bif\b[^.!?]*", re.I)
+
+
+def _statement_blocks_answer(q, m, conditional=True):
+    """The whole statement around an RSVP quote takes the answer back or is
+    not one: a hedge, a promise to answer later, an "if", or an
+    acknowledgment of receipt with no attendance in it ("Yes, I received your
+    message"). Returns True when it does."""
+    stmt = (statement_around(q, m) if m else '') or q
+    text = stmt if norm(q) in norm(stmt) else f'{q} {stmt}'
+    # "please let us know if there is anything to bring" asks the host something; it hedges nothing
+    text = _LET_ME_KNOW_IF_RE.sub(' ', text)
+    if _HEDGE_RE.search(text) or _PROMISE_TO_ANSWER_RE.search(text):
+        return True
+    if conditional and _CONDITIONAL_RE.search(text):
+        return True
+    if _RECEIPT_ACK_RE.search(text) and not _ATTEND_STRONG_RE.search(text) and not _ATTEND_NO_RE.search(text):
+        return True
     return False
 
 
 def owner_answers_rsvp(q, m=None):
     """Her own sent words are an attendance answer: yes, no, we'll be there,
     can't make it, count us in. Never a question, an acknowledgment, a hedge
-    or a promise to answer later."""
+    or a promise to answer later, judged on the WHOLE statement the quote
+    sits in ("Maybe yes, but I need to check our plans" is not a yes)."""
     if is_question_text(q, m):
         return False
-    sentence = (sentence_around(q, m) if m else '') or ''
-    text = q if norm(q) in norm(sentence) or not sentence else f'{q} {sentence}'
-    if _HEDGE_RE.search(text) or _PROMISE_TO_ANSWER_RE.search(text):
+    if _statement_blocks_answer(q, m):
         return False
+    sentence = (sentence_around(q, m) if m else '') or ''
+    text = sentence if sentence and norm(q) in norm(sentence) else f'{q} {sentence}'.strip()
     if _ATTEND_NO_RE.search(text):
         return True
     return bool(_ATTEND_YES_RE.search(text)) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", text, re.I)
@@ -2490,6 +2642,9 @@ def _says_done(q, owner, item=None, m=None):
                 return owner_answers_rsvp(q, m)
             if is_question_text(q, m) and '?' in q:
                 return False
+            # (a reply that offers a time "if that works" is still her answer to a reply-to-pick-a-time)
+            if _statement_blocks_answer(q, m, conditional=False):
+                return False
             answer = _DECLINE_PHRASES_RE.sub(' ', q)
             return not _PROMISE_TO_ANSWER_RE.search(q) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", answer, re.I)
         for clause in _CLAUSE_SPLIT_RE.split(q):
@@ -2501,10 +2656,61 @@ def _says_done(q, owner, item=None, m=None):
         # an item whose title names no kind: a reply-shaped word, but no promise of later
         return bool(_OWNER_REPLY_RE.search(_ACK_RE.sub(' ', q))) and not _FUTURE_RE.search(q) \
             and not _TODAY_RE.search(q) and not _PROMISE_TO_ANSWER_RE.search(q)
+    # a status quoted out of a sentence that says it has NOT happened is no status
+    stmt = (statement_around(q, m) if m else '') or ''
+    if stmt and _NOT_RECEIVED_RE.search(stmt):
+        return False
     for clause in _CLAUSE_SPLIT_RE.split(q):
         if _CLOSE_STATUS_RE.search(clause) and not _NEGATION_RE.search(clause):
             return True
     return False
+
+
+def kids_named(text, ctx):
+    """The registered kids a text names, by name or nickname."""
+    low = norm(re.sub(r'([a-z])([A-Z])', r'\1 \2', str(text or '')))
+    out = set()
+    for n in ctx.names:
+        if any(re.search(r'\b' + re.escape(a) + r'\b', low) for a in ctx.kid_aliases(n)):
+            out.add(norm(n))
+    return out
+
+
+def _same_obligation_siblings(item, store, ctx):
+    """Other OPEN items that are the same obligation as this one (same kind
+    of ask, same thing by title) for another kid or none."""
+    mine = norm(item.get('kid'))
+    out = []
+    for other in (store.get('items') or {}).values():
+        if other is item or other.get('id') == item.get('id') or other.get('status') != 'open':
+            continue
+        if norm(other.get('kid')) == mine:
+            continue
+        if (title_kinds(item.get('title')) & title_kinds(other.get('title'))
+                or not (title_kinds(item.get('title')) or title_kinds(other.get('title')))) \
+                and same_thing_words(item.get('title') or '', other.get('title') or '', ctx):
+            out.append(other)
+    return out
+
+
+def participant_ok(item, store, q, m, ctx):
+    """A completion or receipt closes the item of the child it names. One
+    naming a different child does not; one naming nobody does not when a
+    sibling holds the same obligation (it could be either child's)."""
+    named = kids_named(f"{q} {sentence_around(q, m) or ''} {m.get('subject', '')}", ctx)
+    kid = norm(item.get('kid'))
+    if kid not in {norm(n) for n in ctx.names}:
+        kid = ''
+    sibs = _same_obligation_siblings(item, store, ctx)
+    if kid:
+        if named:
+            return kid in named
+        return not [o for o in sibs if norm(o.get('kid')) in {norm(n) for n in ctx.names}]
+    if named:
+        # a family-wide item: a receipt for one child that has its own copy of
+        # the item is that copy's receipt, not this one's
+        return not [o for o in sibs if norm(o.get('kid')) in named]
+    return True
 
 
 def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
@@ -2556,6 +2762,9 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
                 owner and 'rsvp' in title_kinds(item.get('title'))) and not _kind_matches(item, q, m):
             ok, why = False, ('the quote settles a different kind of obligation '
                               '(a form receipt does not close a payment, an RSVP does not close a form)')
+        elif act == 'close' and not _OPTOUT_RE.search(q) and not participant_ok(item, store, q, m, ctx):
+            ok, why = False, ('the quote is about a different child (or none, with a sibling holding '
+                              'the same obligation)')
     if ok:
         times = [f.get('msg_time') for f in (item.get('facts') or {}).values() if f]
         if times and _utc(m['when']) < min(times):
@@ -2950,10 +3159,50 @@ def read_parent_actions(db, user_id, today_iso, days=sl.PARENT_ACTION_DAYS, limi
     return out
 
 
+def item_occurrence_days(item):
+    """The days that identify THIS occurrence of an item in the app: its
+    start day (an event), its deadline and the last day it can be done (a
+    to-do). The app's own Done / Hide record carries one of them."""
+    days = set()
+    for fld in ('start', 'deadline'):
+        v = fact_value(item, fld)
+        if _day(v):
+            days.add(_day(v).isoformat())
+    due = todo_due_day(item)
+    if due:
+        days.add(due.isoformat())
+    return days
+
+
+def action_day_fits(action_day, item):
+    """Does a parent action's date name this item's occurrence? An action
+    with no date, or an item with no day to compare, fits by title alone (it
+    always did); an action dated to another day of the same title is that
+    OTHER occurrence's. A repeating item has one record for all its days, so
+    a day on its weekdays fits it."""
+    d = _day(action_day)
+    if not d:
+        return True
+    days = item_occurrence_days(item)
+    rep = fact_value(item, 'repeat') or {}
+    if rep.get('weekdays'):
+        wd = {str(w).lower()[:3] for w in rep['weekdays']}
+        if _DOW[d.weekday()].lower() in wd:
+            return True
+    if not days:
+        return True
+    return d.isoformat() in days
+
+
 def _same_action(a, rec):
     """Is this current parent action the one an item recorded when it was
-    closed? Same kind of action, same title, kids that do not disagree."""
+    closed? Same kind of action, same title, kids that do not disagree, and
+    the same day when both carry one (hiding Nov 2's practice is not hiding
+    Nov 9's)."""
     if a.get('what') != rec.get('what') or norm(a.get('title')) != norm(rec.get('title')):
+        return False
+    da, dr = _day(a.get('date')), _day(rec.get('date'))
+    if da and dr and da != dr:
         return False
     kid_a, kid_i = (a.get('kid') or '').strip(), (rec.get('kid') or '').strip()
     return not (kid_a and kid_i and norm(kid_a) != norm(kid_i) and 'family' not in (norm(kid_a), norm(kid_i)))
@@ -3004,11 +3253,14 @@ def mark_parent_decisions(store, actions, today):
             kid_a, kid_i = (a.get('kid') or '').strip(), (it.get('kid') or '').strip()
             if kid_a and kid_i and norm(kid_a) != norm(kid_i) and 'family' not in (norm(kid_a), norm(kid_i)):
                 continue
+            if not action_day_fits(a.get('date'), it):
+                continue                  # another day's occurrence of the same title
             it['status'] = 'done' if a.get('what') == 'done' else 'hidden'
             it['closed_on'] = today
             it['closed_by'] = 'parent'
             it['parent_action'] = {'what': a.get('what'), 'title': a.get('title'), 'kid': a.get('kid') or '',
-                                   'when': a.get('when') or today}
+                                   'date': _day(a.get('date')).isoformat() if _day(a.get('date')) else '',
+                                   'item_id': it.get('id'), 'when': a.get('when') or today}
             it.setdefault('history', []).append({'on': today, 'action': 'parent_' + it['status']})
             n += 1
     return n
@@ -3343,16 +3595,73 @@ def rendered_rows(html):
         mm = re.search(r'\b(' + _MONTHS_RE + r')\.?\s+(\d{1,2})\b', label, re.I)
         if mm:
             md = (_MONTH_NUM.get(mm.group(1)[:3].lower()), int(mm.group(2)))
-        cal = cal_full = cal_end = None
-        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})(?:T\d{4,6})?(?:(?:/|%2F)(\d{8}))?',
-                       seg.replace('&amp;', '&'))
+        cal = cal_full = cal_end = cal_start_t = cal_end_t = None
+        cm = re.search(CAL_DATES_RE, seg.replace('&amp;', '&'))
         if cm:
             cal = (int(cm.group(1)[4:6]), int(cm.group(1)[6:8]))
             cal_full = _ymd(cm.group(1))
-            cal_end = _ymd(cm.group(2)) if cm.group(2) else None
+            cal_start_t = cm.group(2) or None
+            cal_end = _ymd(cm.group(3)) if cm.group(3) else None
+            cal_end_t = cm.group(4) or None
         out.append({'title': _strip_tags(title_html), 'date_label': label, 'md': md, 'cal': cal,
-                    'cal_full': cal_full, 'cal_end': cal_end, 'text': _strip_tags(seg)})
+                    'cal_full': cal_full, 'cal_end': cal_end, 'cal_start_t': cal_start_t,
+                    'cal_end_t': cal_end_t, 'text': _strip_tags(seg)})
     return out
+
+
+# The "+ Calendar" link's whole interval: start day, optional start clock,
+# end day, optional end clock (YYYYMMDD[THHMM[SS]]/YYYYMMDD[THHMM[SS]]).
+CAL_DATES_RE = (r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})(?:T(\d{4,6}))?'
+                r'(?:(?:/|%2F)(\d{8})(?:T(\d{4,6}))?)?')
+
+
+def _hhmm_minutes(t):
+    """'180000' / '1800' -> minutes since midnight; None when it is not a clock."""
+    t = str(t or '')
+    if len(t) < 4 or not t[:4].isdigit():
+        return None
+    h, mi = int(t[:2]), int(t[2:4])
+    return h * 60 + mi if h < 24 and mi < 60 else None
+
+
+def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
+    """The whole "+ Calendar" interval must be the item's known interval and
+    nothing else. Returns a short description of what the link carries when
+    it is not, else None. An all-day single day ends on the next day (Google's
+    exclusive end, which is what the renderer writes); an all-day range ends
+    on its last day or the day after it, never earlier (a shortened range
+    drops days from her calendar) and never later; a timed row starts at the
+    row's own clock time and runs the renderer's one hour (a clock the item
+    does not have, or any other end, is wrong)."""
+    cs, ce = pr.get('cal_full'), pr.get('cal_end')
+    if cs is None or ce is None:
+        return None
+    st, et = pr.get('cal_start_t'), pr.get('cal_end_t')
+    if st is not None:
+        s_min = _hhmm_minutes(st)
+        want_min = None
+        if kind != 'todo' and want_time:
+            mins = sl._clock_minutes(str(want_time))
+            want_min = min(mins) if mins else None
+        if s_min is None or want_min is None or s_min != want_min:
+            return f'calendar link starts {cs.isoformat()} at {str(st)[:4]}, not at the row\'s time'
+        e_min = _hhmm_minutes(et) if et is not None else None
+        if e_min is None:
+            return f'calendar link ends {ce.isoformat()} with no clock'
+        end_total = datetime.combine(ce, datetime.min.time()) + timedelta(minutes=e_min)
+        start_total = datetime.combine(cs, datetime.min.time()) + timedelta(minutes=s_min)
+        if end_total != start_total + timedelta(hours=1):
+            return f"calendar link ends {ce.isoformat()} at {str(et)[:4]}"
+        return None
+    if et is not None:
+        return f'calendar link ends {ce.isoformat()} at a clock time on an all-day row'
+    if want_end and want_end > want_d:
+        allowed = {want_end, want_end + timedelta(days=1)}
+    else:
+        allowed = {want_d + timedelta(days=1)}
+    if ce not in allowed:
+        return f"calendar link ends {ce.isoformat()}"
+    return None
 
 
 def _title_match_score(want, got):
@@ -3428,11 +3737,9 @@ def conservation(meta, rows, html, text, today, todo_cap=5, store=None):
                 bad = True
             elif pr.get('cal_end') is not None:
                 want_end = _day(r.get('end')) if r.get('kind') != 'todo' and r.get('end') else None
-                allowed_end = {want_d, want_d + timedelta(days=1)}
-                if want_end:
-                    allowed_end |= {want_end, want_end + timedelta(days=1)}
-                if pr['cal_end'] not in allowed_end:
-                    res['wrong_date'].append((title, want, f"calendar link ends {pr['cal_end'].isoformat()}"))
+                problem = calendar_interval_problem(pr, r.get('kind'), want_d, want_end, r.get('time'))
+                if problem:
+                    res['wrong_date'].append((title, want, problem))
                     bad = True
         elif pr['md'] is not None:
             res['wrong_date'].append((title, 'no date', f'{pr["md"][0]}/{pr["md"][1]}'))

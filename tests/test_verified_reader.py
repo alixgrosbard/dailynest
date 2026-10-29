@@ -2450,11 +2450,12 @@ def test_a_readable_answer_clears_the_unreadable_count(db_env):
 
 # --- A2 / A4: real confirmations close, real reschedules move ---------------
 
-def _closing_trial(title, body, sender, subject, thread='tb', act='close', src_sender='host@x.com'):
+def _closing_trial(title, body, sender, subject, thread='tb', act='close', src_sender='host@x.com', quote=None,
+                   kid=''):
     t0, t1 = at(10), at(20)
     src = msg('a', t0, frm=src_sender, subject="Maya's 6th birthday party", thread='ta',
               body="Please RSVP by Oct 30 for Maya's party on Nov 8.")
-    item = _todo('it0001', title, deadline='2026-10-30')
+    item = _todo('it0001', title, deadline='2026-10-30', kid=kid)
     item['sources'] = ['a']
     item['facts']['deadline']['msg_id'] = 'a'
     b = msg('b', t1, frm=sender, subject=subject, thread=thread, body=body)
@@ -2462,7 +2463,7 @@ def _closing_trial(title, body, sender, subject, thread='tb', act='close', src_s
     store['items']['it0001'] = item
     corpus, mmap = world(src, b)
     maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
-    q = body.split('\n')[0].rstrip('.')
+    q = quote or body.split('\n')[0].rstrip('.')
     vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': act, 'evidence': {'status': {'m': 'M2', 'q': q}}}]},
                     corpus, TODAY, ctx())
     return store['items']['it0001']['status']
@@ -3831,3 +3832,262 @@ def test_a_calendar_link_whose_range_end_is_wrong_fails_conservation():
     cons = vr.conservation(meta, rows, bad, text, TODAY.date(), store=store)
     assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']]
     assert vr.rendered_rows(bad)[0]['cal_end'].year == 2027
+
+
+
+# ---------------------------------------------------------------------------
+# Astra's third review of PR 706 (head 861c49e): four shared rules. Each case
+# below is one she ran and failed on 861c49e; each has a neighbour that must
+# keep passing.
+# ---------------------------------------------------------------------------
+
+# --- 1. one shared word is not the same obligation or occurrence -------------
+
+def test_a_museum_fundraiser_deadline_is_not_the_museum_trips_deadline():
+    quote = 'Please RSVP to the museum fundraiser by Nov 4'
+    ok, why, _ = _deadline('2026-11-04', quote, title=MUSEUM, subject='School news')
+    assert not ok and 'deadline' in why
+    # the trip's own words, in any ordering or with extra words, still carry it
+    for own in ('Please RSVP to the museum trip by Nov 4', 'Please RSVP for the museum field trip by Nov 4',
+                'RSVP by Wed, Nov 4 for the museum trip', 'Please RSVP to the museum trip fundraiser lunch by Nov 4'):
+        assert _deadline('2026-11-04', own, title=MUSEUM, subject='School news')[0], own
+    # a different place with the same kind of event is a different trip
+    ok2, _w, _r = _deadline('2026-11-04', 'Please RSVP to the aquarium trip by Nov 4', title=MUSEUM, subject='News')
+    assert not ok2
+    # a title that names no event of its own is still tied by its own words
+    assert _deadline('2026-11-04', 'Please return the permission slip for the zoo trip by Nov 4',
+                     title='Return the permission slip', subject='News')[0]
+
+
+def test_a_different_occurrence_in_the_clause_refuses_the_deadline():
+    title = 'RSVP for the museum trip (morning session)'
+    assert not _deadline('2026-11-04', 'Please RSVP for the museum trip afternoon session by Nov 4', title=title)[0]
+    assert _deadline('2026-11-04', 'Please RSVP for the museum trip morning session by Nov 4', title=title)[0]
+    # a clock time, a session number, a weekday
+    assert not _deadline('2026-11-04', 'Please RSVP for the 1 PM museum trip by Nov 4',
+                         title='RSVP for the 9 AM museum trip')[0]
+    assert _deadline('2026-11-04', 'Please RSVP for the 9 AM museum trip by Nov 4',
+                     title='RSVP for the 9 AM museum trip')[0]
+    assert not _deadline('2026-11-04', 'RSVP for the museum trip session 2 by Nov 4',
+                         title='RSVP for the museum trip session 1')[0]
+    assert not _deadline('2026-11-04', 'RSVP for the Saturday museum trip by Nov 4',
+                         title='RSVP for the Friday museum trip')[0]
+    # the deadline's own weekday or clock is not an occurrence ("by Friday", "before 5 pm")
+    assert _deadline('2026-11-04', 'Please RSVP for the museum trip by Wed, Nov 4 at 5 PM',
+                     title='RSVP for the 9 AM museum trip')[0]
+
+
+def test_the_museum_fundraiser_deadline_never_reaches_the_letter():
+    store = vr.new_store(USER_ID, OWNER)
+    m = msg('d1', at(20), subject='School news',
+            body='Please RSVP to the museum fundraiser by Nov 4. The museum trip is Friday, Nov 13.')
+    corpus, mmap = world(m)
+    new = {'ref': 'N1', 'action': 'new', 'kind': 'todo', 'title': MUSEUM, 'kid': '', 'certainty': 'confirmed',
+           'deadline': {'date': '2026-11-04', 'type': 'by'},
+           'evidence': {'deadline': {'m': 'M1', 'q': 'Please RSVP to the museum fundraiser by Nov 4'}}}
+    run_answer(store, corpus, mmap, {'items': [new], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']}]})
+    it = next(iter(store['items'].values()))
+    assert it['status'] == 'open' and not it['facts'].get('deadline')
+    parsed, meta, rows, html, text = _render_rows(store)
+    printed = {r['title']: r for r in vr.rendered_rows(html)}
+    assert printed[MUSEUM]['md'] is None and 'Nov 4' not in printed[MUSEUM]['text']
+    assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+
+
+# --- 2. the whole statement closes a task, and only the child it names -------
+
+RSVP_T = "RSVP to Maya's party"
+RSVP_SUBJECT = "Re: Maya's 6th birthday party"
+
+
+def test_an_excerpt_cannot_close_an_rsvp_the_whole_sentence_takes_back():
+    cases = (
+        ('Maybe yes, but I need to check our plans.', 'yes'),
+        ('Maybe yes, but I need to check our plans.', 'Maybe yes'),
+        ('Yes, I received your message.', 'Yes'),
+        ('Yes, I received your message.', 'Yes, I received your message'),
+        ('Yes if the weather holds.', 'Yes'),
+        ('Yes. I need to check our plans first.', 'Yes'),
+        ('Got your email, noted, yes.', 'yes'),
+    )
+    for body, quote in cases:
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'open', (body, quote)
+    # neighbours: a real attendance statement closes it, by the excerpt or the whole sentence
+    for body, quote in (("Yes, we'll be there!", 'Yes'), ("Yes, we'll be there!", "Yes, we'll be there"),
+                        ('Yes, I received your invitation and we will be there.', 'Yes'),
+                        ('Thanks for the invite, count us in!', 'count us in'),
+                        ('Yes! Please let us know if there is anything to bring.', 'Yes'),
+                        ("Sorry, we can't make it.", "can't make it")):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'done', (body, quote)
+
+
+def _receipt_trial(item_kid, body, siblings=(), title='Return the museum permission form'):
+    src = msg('a', at(10), frm='teacher@school.org', subject='Museum trip', thread='ta',
+              body='Return the museum permission form by Oct 30.')
+    item = _todo('it0001', title, deadline='2026-10-30', kid=item_kid)
+    item['sources'] = ['a']
+    item['facts']['deadline']['msg_id'] = 'a'
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = item
+    for n, kid in enumerate(siblings, 2):
+        sib = _todo(f'it000{n}', title, deadline='2026-10-30', kid=kid)
+        sib['sources'] = ['a']
+        sib['facts']['deadline']['msg_id'] = 'a'
+        store['items'][sib['id']] = sib
+    b = msg('b', at(20), frm='teacher@school.org', subject='Museum trip', thread='ta', body=body)
+    corpus, mmap = world(src, b)
+    maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
+    vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': 'close', 'evidence': {
+        'status': {'m': 'M2', 'q': body.rstrip('.')}}}]}, corpus, TODAY, ctx())
+    return {k: v['status'] for k, v in store['items'].items()}
+
+
+def test_a_receipt_naming_jack_does_not_close_lucies_form():
+    jack = "Jack's museum permission form has been received."
+    assert _receipt_trial('Lucie', jack)['it0001'] == 'open'
+    assert _receipt_trial('Lucie', jack, siblings=('Jack',))['it0001'] == 'open'
+    # neighbours: it closes the child it names, either child, or both named
+    assert _receipt_trial('Jack', jack, siblings=('Lucie',))['it0001'] == 'done'
+    assert _receipt_trial('Lucie', "Lucie's museum permission form has been received.", siblings=('Jack',)) \
+        == {'it0001': 'done', 'it0002': 'open'}
+    assert _receipt_trial('Lucie', 'The museum permission forms for Jack and Lucie have been received.',
+                          siblings=('Jack',))['it0001'] == 'done'
+    # no child named and nobody else holds the form: it closes
+    assert _receipt_trial('Lucie', 'Your museum permission form has been received.')['it0001'] == 'done'
+    # no child named but a sibling holds the same form: it could be either child's, so neither closes
+    assert _receipt_trial('Lucie', 'Your museum permission form has been received.', siblings=('Jack',)) \
+        == {'it0001': 'open', 'it0002': 'open'}
+    # a family-wide item is not closed by the receipt of a child that has their own copy
+    assert _receipt_trial('', jack, siblings=('Jack',))['it0001'] == 'open'
+
+
+# --- 3. Done, Hide and Undo are about one occurrence --------------------------
+
+def _soccer_store():
+    store = vr.new_store(USER_ID, OWNER)
+    for iid, day in (('it0001', '2026-11-02'), ('it0002', '2026-11-09')):
+        ev = _event(iid, 'Soccer practice', start=day, kid='Jack')
+        ev['facts']['start']['quote'] = f'Practice {day}'
+        store['items'][iid] = ev
+    return store
+
+
+def test_hiding_one_soccer_practice_leaves_the_same_title_next_week():
+    store = _soccer_store()
+    hide = {'what': 'hid', 'title': 'Soccer practice', 'kid': 'Jack', 'date': '2026-11-02', 'when': '2026-10-28'}
+    assert vr.mark_parent_decisions(store, _actions(hide), '2026-10-28') == 1
+    a, b = store['items']['it0001'], store['items']['it0002']
+    assert a['status'] == 'hidden' and b['status'] == 'open'
+    assert a['parent_action']['date'] == '2026-11-02' and a['parent_action']['item_id'] == 'it0001'
+    # Done on a to-do works the same way (the deadline is its occurrence)
+    t1 = _todo('it0003', 'Sign field trip form', deadline='2026-11-04')
+    t2 = _todo('it0004', 'Sign field trip form', deadline='2026-11-11')
+    store['items'].update({'it0003': t1, 'it0004': t2})
+    done = {'what': 'done', 'title': 'Sign field trip form', 'kid': '', 'date': '2026-11-11', 'when': '2026-10-28'}
+    assert vr.mark_parent_decisions(store, _actions(done), '2026-10-28') == 1
+    assert store['items']['it0003']['status'] == 'open' and store['items']['it0004']['status'] == 'done'
+    # neighbour: a record with no day still closes by title (it always did)
+    store2 = _soccer_store()
+    nodate = {'what': 'hid', 'title': 'Soccer practice', 'kid': 'Jack', 'when': '2026-10-28'}
+    assert vr.mark_parent_decisions(store2, _actions(nodate), '2026-10-28') == 2
+
+
+def test_undoing_one_occurrences_hide_restores_only_that_one():
+    store = _soccer_store()
+    h2 = {'what': 'hid', 'title': 'Soccer practice', 'kid': 'Jack', 'date': '2026-11-02', 'when': '2026-10-28'}
+    h9 = {'what': 'hid', 'title': 'Soccer practice', 'kid': 'Jack', 'date': '2026-11-09', 'when': '2026-10-28'}
+    both = _actions(h2, h9)
+    assert vr.mark_parent_decisions(store, both, '2026-10-28') == 2
+    assert vr.reopen_undone_parent_actions(store, both, '2026-10-29') == 0
+    # she undoes Nov 2 only: Nov 9's record is still in the app (same title, other day)
+    only9 = _actions(h9)
+    assert vr.reopen_undone_parent_actions(store, only9, '2026-10-30') == 1
+    assert store['items']['it0001']['status'] == 'open' and store['items']['it0002']['status'] == 'hidden'
+    # and the reopened one is not hidden again by the record that remains
+    assert vr.mark_parent_decisions(store, only9, '2026-10-30') == 0
+    assert store['items']['it0001']['status'] == 'open'
+
+
+def test_a_parent_hide_of_one_occurrence_survives_a_whole_day_end_to_end(db_env):
+    store = _soccer_store()
+    store['user_id'], store['email'] = USER_ID, OWNER
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(27))
+    vr.save_store(store)
+    db = FakeDb()
+    no_mail = dict(gather_new=lambda c, s, n: [], fetch_original=lambda g: None, reader=lambda p: None, execute=True)
+    hide = {'what': 'hid', 'title': 'Soccer practice', 'kid': 'Jack', 'date': '2026-11-02', 'when': '2026-10-28'}
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, parent_actions_fn=lambda *a, **k: _actions(hide), **no_mail)
+    assert rep.get('ok'), rep.get('error')
+    text = vr._visible_text(rep['_html'])
+    st = vr.load_store(USER_ID, OWNER)
+    assert st['items']['it0001']['status'] == 'hidden' and st['items']['it0002']['status'] == 'open'
+    assert 'Nov 9' in text and 'Nov 2' not in text
+
+
+# --- 4. the calendar link carries the whole interval -------------------------
+
+def _cal_store(kind):
+    store = vr.new_store(USER_ID, OWNER)
+    store['msgs'] = {'old1': {'subject': 'x', 'from': 'camp@x.org', 'when': '2026-10-20T13:00:00+00:00'}}
+    if kind == 'range':
+        it = _event('it0001', 'Camp week', start='2026-11-02', kid='Jack')
+        it['facts']['end'] = _fact('2026-11-06', 'old1', 'Nov 2-6', '2026-10-20T13:00:00+00:00')
+    elif kind == 'day':
+        it = _event('it0001', 'Picture day', start='2026-11-03', kid='Jack')
+    else:
+        it = _event('it0001', 'Concert', start='2026-11-04', kid='Jack')
+        it['facts']['time'] = _fact('6:00 PM', 'old1', '6:00 PM', '2026-10-20T13:00:00+00:00')
+    store['items']['it0001'] = it
+    return store
+
+
+def _link_of(html):
+    return re.search(r'dates=([0-9T]+)(?:/|%2F)([0-9T]+)', html.replace('&amp;', '&'))
+
+
+def _cons_with(store, html, meta, rows, text):
+    return vr.conservation(meta, rows, html, text, TODAY.date(), store=store)
+
+
+def test_a_shortened_all_day_range_fails_conservation():
+    store = _cal_store('range')
+    parsed, meta, rows, html, text = _render_rows(store)
+    link = _link_of(html)
+    assert link and link.group(1) == '20261102'
+    assert _cons_with(store, html, meta, rows, text)['ok']
+    # her Nov 2-6 camp, changed to end Nov 3 (the correct link's start/end swapped for a shorter one), or Nov 2
+    for end in ('20261103', '20261102', '20261105', '20261109'):
+        bad = html.replace(link.group(2), end, 1)
+        cons = _cons_with(store, bad, meta, rows, text)
+        assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']], end
+    # neighbour: the link the renderer writes (last day) and its exclusive form (day after) both carry all five days
+    assert _cons_with(store, html.replace(link.group(2), '20261107', 1), meta, rows, text)['ok']
+
+
+def test_a_single_day_link_must_end_on_the_next_day_and_a_timed_one_one_hour_later():
+    store = _cal_store('day')
+    parsed, meta, rows, html, text = _render_rows(store)
+    link = _link_of(html)
+    assert link.group(1) == '20261103' and link.group(2) == '20261104'
+    assert _cons_with(store, html, meta, rows, text)['ok']
+    for end in ('20261103', '20261105'):
+        cons = _cons_with(store, html.replace(link.group(2), end, 1), meta, rows, text)
+        assert not cons['ok'] and 'Picture day' in [w[0] for w in cons['wrong_date']], end
+    # the timed concert: starts at 6 PM, runs the renderer's hour
+    store = _cal_store('timed')
+    parsed, meta, rows, html, text = _render_rows(store)
+    link = _link_of(html)
+    assert link.group(1) == '20261104T180000' and link.group(2) == '20261104T190000'
+    assert _cons_with(store, html, meta, rows, text)['ok']
+    for start, end in (('20261104T180000', '20261104T180000'),      # zero length
+                       ('20261104T180000', '20261105T190000'),      # a day too long
+                       ('20261104T180000', '20261104T170000'),      # ends before it starts
+                       ('20261104T170000', '20261104T190000'),      # starts at a time the row does not have
+                       ('20261104T180000', '20261104')):            # the end loses its clock
+        bad = html.replace(f'{link.group(1)}%2F{link.group(2)}', f'{start}%2F{end}', 1).replace(
+            f'{link.group(1)}/{link.group(2)}', f'{start}/{end}', 1)
+        assert bad != html, (start, end)
+        cons = _cons_with(store, bad, meta, rows, text)
+        assert not cons['ok'] and 'Concert' in [w[0] for w in cons['wrong_date']], (start, end)

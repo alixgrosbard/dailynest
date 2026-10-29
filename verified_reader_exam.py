@@ -380,13 +380,14 @@ def read_letter(html):
         label = _plain(d.group(1)) if d else ''
         mm = _MD.search(label)
         shown = (_MON[mm.group(1).lower()[:3]], int(mm.group(2))) if mm else None
-        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})(?:T\d{4,6})?(?:(?:/|%2F)(\d{8}))?',
-                       seg.replace('&amp;', '&'))
+        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})(?:T(\d{4,6}))?'
+                       r'(?:(?:/|%2F)(\d{8})(?:T(\d{4,6}))?)?', seg.replace('&amp;', '&'))
         cal = (int(cm.group(1)[4:6]), int(cm.group(1)[6:8])) if cm else None
         cal_full = _ymd(cm.group(1)) if cm else None
-        cal_end = _ymd(cm.group(2)) if cm and cm.group(2) else None
+        cal_end = _ymd(cm.group(3)) if cm and cm.group(3) else None
         rows.append({'title': title, 'label': label, 'shown': shown, 'cal': cal, 'cal_full': cal_full,
-                     'cal_end': cal_end, 'text': _plain(seg)})
+                     'cal_end': cal_end, 'cal_start_t': (cm.group(2) or None) if cm else None,
+                     'cal_end_t': (cm.group(4) or None) if cm else None, 'text': _plain(seg)})
     return rows
 
 
@@ -424,10 +425,64 @@ def _date_state(row):
     return 'to_confirm' if _DATE_UNSURE_RE.search(row['text']) else 'none'
 
 
+def _calendar_interval_problem(exp, row, days_ok):
+    """The "+ Calendar" link must carry the whole interval the email gives
+    and nothing else. A multi-day item ends on its quoted last day (or the
+    day after, the exclusive form); a single all-day day ends on the day
+    after it; a timed link runs one hour from the row's own start. An end
+    equal to the start, or short of the last day, drops days from her
+    calendar and fails."""
+    cs, ce = row.get('cal_full'), row.get('cal_end')
+    if cs is None or ce is None or not days_ok:
+        return ''
+    if row.get('cal_start_t') is not None:
+        sm, em = _hhmm(row.get('cal_start_t')), _hhmm(row.get('cal_end_t'))
+        if sm is None or em is None:
+            return f'the calendar link ends {ce.isoformat()} with no clock'
+        gap = (datetime.combine(ce, datetime.min.time()) + timedelta(minutes=em)) \
+            - (datetime.combine(cs, datetime.min.time()) + timedelta(minutes=sm))
+        if gap != timedelta(hours=1):
+            return f"the calendar link ends {ce.isoformat()} at {row['cal_end_t'][:4]}, not one hour after it starts"
+        if exp.get('time_has'):
+            want = _clock_of(exp['time_has'])
+            if want is not None and sm != want:
+                return f"the calendar link starts at {row['cal_start_t'][:4]}, not at {exp['time_has']}"
+        return ''
+    end = date.fromisoformat(exp['end']) if exp.get('end') else None
+    if end and end > cs:
+        ok = {end, end + timedelta(days=1)}
+        what = f"the email says the last day is {exp['end']}"
+    else:
+        ok = {cs + timedelta(days=1)}
+        what = 'a one-day item ends on the next day'
+    if ce not in ok:
+        return f'the calendar link ends {ce.isoformat()}; {what}'
+    return ''
+
+
+def _clock_of(text):
+    """'6:30 PM' -> 1110; None when the text is not a plain clock time."""
+    mm = re.search(r'(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m', str(text or ''), re.I)
+    if not mm:
+        return None
+    h = int(mm.group(1)) % 12 + (12 if mm.group(3).lower() == 'p' else 0)
+    return h * 60 + int(mm.group(2) or 0)
+
+
+def _hhmm(t):
+    t = str(t or '')
+    if len(t) < 4 or not t[:4].isdigit() or int(t[:2]) > 23 or int(t[2:4]) > 59:
+        return None
+    return int(t[:2]) * 60 + int(t[2:4])
+
+
 def _grade_expect(exp, rows, mode, kids=()):
     """One expectation against the rows of the final HTML. Returns
     (status, failure class, detail); status is pass / fail / downgraded."""
     hits = _find_rows(rows, exp['title_has'])
+    if exp.get('pick_by_date') and exp.get('date') and hits:
+        # the same title on several days (a weekly practice printed once a week): grade THIS day's row
+        hits = [h for h in hits if h['shown'] == _md_of(exp['date'])] or hits
     name = exp.get('item') or exp['title_has']
     if not hits:
         if exp.get('optional'):
@@ -465,11 +520,9 @@ def _grade_expect(exp, rows, mode, kids=()):
         if full is not None and days_ok and full.isoformat() not in days_ok:
             return 'fail', 'wrong_date', (f'{name}: the calendar link carries {full.isoformat()}; '
                                           f"the email says {', '.join(allowed)}")
-    if exp.get('end') and row.get('cal_end') is not None:
-        end = date.fromisoformat(exp['end'])
-        if row['cal_end'] not in (end, end + timedelta(days=1)) and row['cal_end'] != row.get('cal_full'):
-            return 'fail', 'wrong_date', (f"{name}: the calendar link ends {row['cal_end'].isoformat()}; "
-                                          f"the email says the last day is {exp['end']}")
+    problem = _calendar_interval_problem(exp, row, days_ok)
+    if problem:
+        return 'fail', 'wrong_date', f'{name}: {problem}'
     low = re.sub(r'\s+', '', row['text'].lower())
     if exp.get('time_has') and re.sub(r'\s+', '', exp['time_has'].lower()) not in low:
         return 'fail', 'wrong_time', f"{name}: time {exp['time_has']} not shown"
@@ -513,6 +566,9 @@ def grade_day(html, day, variant=None, leak_tokens=(), kids=()):
     for exp in absent:
         res['checked'] += 1
         hits = _find_rows(rows, exp['title_has'])
+        if exp.get('date'):
+            # only THIS day's row of a title that repeats on other days
+            hits = [h for h in hits if h['shown'] == _md_of(exp['date'])]
         if hits:
             res['forbidden_shown'] += 1
             res['detail'].append(('FAIL', 'forbidden_shown', f"{exp['title_has']}: shown, must not be"))
