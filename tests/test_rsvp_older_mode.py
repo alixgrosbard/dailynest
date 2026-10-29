@@ -307,3 +307,200 @@ def test_conditional_or_hedged_decline_keeps_the_ask():
                  'If we can, we will come; otherwise we cannot attend.',
                  "We'll let you know if we cannot attend."):
         assert len(_recover([_ask(), _reply(body=body)])) == 1, body
+
+
+# -- Astra's second review: one proof for child, event and occurrence --------
+
+def _receipt(body, subject='Re: RSVP for the Pre-K Welcome Picnic', **over):
+    em = {
+        'id': 'rcpt20', 'threadId': 't9', 'subject': subject,
+        'sender': 'Teacher <teacher@ps87.org>', 'to': 'parent@example.com',
+        'received_at': LATER_MS,
+        'body': body + '\n\nOn Tue, Nov 3, Parent wrote:\n> Please RSVP.',
+    }
+    em.update(over)
+    return em
+
+
+def _morning_ask(**over):
+    base = dict(body='Lucie is invited to the morning Welcome Picnic on '
+                     'November 7. Please RSVP.')
+    base.update(over)
+    return _ask(**base)
+
+
+# 1. The right parent's answer must be about THIS event and occurrence.
+
+def test_reply_about_the_book_fair_does_not_answer_the_picnic_ask():
+    assert len(_recover([_ask(), _reply(
+        body='Lucie will come to the book fair.')])) == 1
+
+
+def test_reply_about_the_picnic_still_answers_it():
+    assert _recover([_ask(), _reply(
+        body='Lucie will come to the Welcome Picnic.')]) == []
+    assert _recover([_ask(), _reply(
+        body='Lucie will come to the picnic!')]) == []
+
+
+def test_reply_naming_the_wrong_part_of_day_keeps_the_ask():
+    ask = _morning_ask()
+    assert len(_recover([ask, _reply(
+        body='Lucie will come to the afternoon Welcome Picnic.')])) == 1
+    assert _recover([ask, _reply(
+        body='Lucie will come to the morning Welcome Picnic.')]) == []
+
+
+def test_reply_naming_a_clock_time_the_ask_does_not_give_keeps_the_ask():
+    ask = _ask(body='Lucie is invited to the Welcome Picnic on November 7 '
+                    'at 10:00 am. Please RSVP.')
+    assert len(_recover([ask, _reply(
+        body="We'll be at the picnic at 2 pm.")])) == 1
+    assert _recover([ask, _reply(
+        body="We'll be at the picnic at 10am.")]) == []
+    # 10 am read as morning agrees with an ask that says "morning".
+    assert _recover([_morning_ask(), _reply(
+        body="We'll be at the picnic at 10am.")]) == []
+
+
+def test_reply_naming_the_wrong_weekday_or_date_keeps_the_ask():
+    ask = _ask()  # November 7, 2026 is a Saturday
+    assert len(_recover([ask, _reply(
+        body="We'll be there Sunday!")])) == 1
+    assert len(_recover([ask, _reply(
+        body="We'll be there on November 8!")])) == 1
+    assert _recover([ask, _reply(body="We'll be there Saturday!")]) == []
+    assert _recover([ask, _reply(body="We'll be there on Nov 7!")]) == []
+
+
+def test_ask_offering_two_sessions_is_not_answered_by_a_bare_reply():
+    ask = _ask(body='Lucie is invited to the Welcome Picnic on November 7: '
+                    'morning session or afternoon session. Please RSVP.')
+    assert len(_recover([ask, _reply(body="We'll be there!")])) == 1
+    assert len(_recover([ask, _reply(body="We will come to the morning "
+                                          'picnic.')])) == 1
+    assert _recover([ask, _reply(
+        body="We will come to the morning and afternoon picnic.")]) == []
+
+
+def test_bare_reply_with_two_events_asked_in_one_thread_is_ambiguous():
+    fair = _ask(id='ask-fair', subject='Book Fair', received_at=ASKED_MS,
+                body='Lucie can shop at the Book Fair on November 9. '
+                     'Please RSVP.')
+    picnic = _ask()
+    bare = _reply(body="We'll be there!")
+    rows = _recover([picnic, fair, bare])
+    assert len(rows) == 2
+    # Naming the picnic answers the picnic and leaves the book fair.
+    named = _recover([picnic, fair, _reply(
+        body='Lucie will come to the picnic!')])
+    assert len(named) == 1
+    assert 'fair' in named[0]['task'].lower()
+
+
+def test_two_showings_of_one_event_need_the_reply_to_name_the_showing():
+    am = _ask(id='ask-am', subject='Welcome Picnic',
+              body='Lucie is invited to the morning Welcome Picnic. '
+                   'Please RSVP.')
+    pm = _ask(id='ask-pm', subject='Welcome Picnic',
+              body='Lucie is invited to the afternoon Welcome Picnic. '
+                   'Please RSVP.')
+    both = [am, pm]
+    # Same title, so the second ask folds into the first by its own words;
+    # what matters is that neither is silenced by a showing-less reply.
+    assert len(_recover(both + [_reply(
+        body='Lucie will come to the picnic!')])) >= 1
+
+
+def test_repeated_reminder_of_the_same_ask_does_not_make_a_bare_reply_vague():
+    reminder = _ask(id='ask-again', subject='Reminder: Pre-K Welcome Picnic',
+                    received_at=ASKED_MS,
+                    body='Reminder: please RSVP to the Welcome Picnic.')
+    assert _recover([_ask(), reminder, _reply(body="We'll be there!")]) == []
+
+
+# 2. A receipt for the sibling does not close this child's RSVP.
+
+def test_receipt_for_the_sibling_does_not_close_this_childs_rsvp():
+    sibling = _receipt('Thanks for your RSVP to the Welcome Picnic. '
+                       'Jack is confirmed.')
+    assert len(_recover([_ask(), sibling])) == 1
+
+
+def test_receipt_for_this_child_still_closes_it():
+    mine = _receipt('Thanks for your RSVP to the Welcome Picnic. '
+                    'Lucie is confirmed.')
+    assert _recover([_ask(), mine]) == []
+
+
+def test_sibling_named_in_the_receipt_subject_does_not_close_it():
+    sibling = _receipt('Thanks for your RSVP to the Welcome Picnic.',
+                       subject="Jack is confirmed for the Welcome Picnic")
+    assert len(_recover([_ask(), sibling])) == 1
+
+
+def test_receipt_naming_both_children_closes_only_an_ask_covering_both():
+    both_receipt = _receipt('Thanks for your RSVP to the Welcome Picnic. '
+                            'Jack and Lucie are confirmed.')
+    assert len(_recover([_ask(), both_receipt])) == 1
+    both_ask = _ask(body='Jack and Lucie are invited to the Welcome Picnic '
+                         'on November 7. Please RSVP.')
+    assert _recover([both_ask, both_receipt]) == []
+    one_receipt = _receipt('Thanks for your RSVP to the Welcome Picnic. '
+                           'Lucie is confirmed.')
+    assert len(_recover([both_ask, one_receipt])) == 1
+
+
+def test_receipt_for_another_event_or_showing_does_not_close_it():
+    fair = _receipt('Thanks for your RSVP to the Welcome Picnic. Lucie is '
+                    'confirmed for the book fair too.')
+    assert len(_recover([_ask(), fair])) == 1
+    pm = _receipt('Thanks for your RSVP. Lucie is confirmed for the '
+                  'afternoon Welcome Picnic.')
+    assert len(_recover([_morning_ask(), pm])) == 1
+    am = _receipt('Thanks for your RSVP. Lucie is confirmed for the '
+                  'morning Welcome Picnic.')
+    assert _recover([_morning_ask(), am]) == []
+
+
+# 3. Speaker: only the right party's own words count for each route.
+
+def test_parents_own_message_quoting_receipt_words_is_not_a_receipt():
+    quoted = _reply(
+        body='Is this right? "Thanks for your RSVP to the Welcome Picnic. '
+             'Lucie is confirmed."')
+    assert len(_recover([_ask(), quoted])) == 1
+    plain = _reply(body='Thanks for your RSVP to the Welcome Picnic. '
+                        'Lucie is confirmed.')
+    assert len(_recover([_ask(), plain])) == 1
+
+
+def test_a_receipt_from_a_recipient_of_the_ask_is_not_a_receipt():
+    ask = _ask(to='parent@example.com, other@example.com')
+    other = _receipt('Thanks for your RSVP to the Welcome Picnic. Lucie is '
+                     'confirmed.', sender='Other <other@example.com>')
+    assert len(_recover([ask, other])) == 1
+
+
+def test_school_text_quoted_under_a_parent_reply_is_not_her_answer():
+    ask = _ask(body='Lucie is invited to the Welcome Picnic on November 7. '
+                    'Please RSVP. We hope to see you there!')
+    marked = _reply(body='Quick question about parking first.')
+    marked['body'] += '\n> We hope to see you there!'
+    assert len(_recover([ask, marked])) == 1
+    # Pasted under the reply with no quote marker at all.
+    pasted = _reply(body='Parking info please.\nWe hope to see you there!')
+    assert len(_recover([ask, pasted])) == 1
+    # Her own words still count next to a pasted line.
+    answered = _reply(body="We'll be there!\nWe hope to see you there!")
+    assert _recover([ask, answered]) == []
+
+
+def test_school_message_quoting_the_parents_yes_is_not_an_answer():
+    school = _reply(sender='Teacher <teacher@ps87.org>',
+                    body='Please RSVP by Friday.')
+    school['body'] += "\n> Yes, we'll be there!"
+    assert len(_recover([_ask(), school])) == 1
+    inline = _reply(sender='Teacher <teacher@ps87.org>',
+                    body="Great, see you there at the picnic!")
+    assert len(_recover([_ask(), inline])) == 1

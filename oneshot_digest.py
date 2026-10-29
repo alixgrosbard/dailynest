@@ -4052,11 +4052,13 @@ def _stamp_family_addresses(db, user, user_id):
 
 
 def _reply_names_other_kid(child, reply, children, ask_text=''):
-    """True when the reply names a registered child who is not the child
-    this ask is for ("Jack will come" never answers Lucie's RSVP), or
-    names only some of the children the ask covers. The ask's kids are the
-    row's label plus every registered child its own text names (a
-    two-child invitation is labelled Family)."""
+    """True when the message does not name exactly the children this ask is
+    for: it names a registered child the ask is not for ("Jack will come"
+    never answers Lucie's RSVP), names only some of the children the ask
+    covers, or names more than the ask covers ("Jack and Lucie" does not
+    settle an ask that is only Lucie's). The ask's kids are the row's label
+    plus every registered child its own text names (a two-child invitation
+    is labelled Family)."""
     try:
         import reminder_memory as rm
         todo = {'task': '', 'child': child}
@@ -4067,9 +4069,271 @@ def _reply_names_other_kid(child, reply, children, ask_text=''):
         named = rm._words(reply) & rm._roster(children)
         if not mine or not named:
             return False
-        return not (named & mine) or not (mine <= named)
+        return named != mine
     except Exception:
         return True
+
+
+_RSVP_EVENT_NOUNS = frozenset({
+    'picnic', 'fair', 'concert', 'party', 'trip', 'game', 'tournament',
+    'assembly', 'conference', 'performance', 'recital', 'potluck', 'dinner',
+    'breakfast', 'brunch', 'luncheon', 'festival', 'carnival', 'gala',
+    'workshop', 'tour', 'orientation', 'tryout', 'meeting', 'ceremony',
+    'graduation', 'auction', 'playdate', 'sleepover', 'barbecue', 'bbq',
+    'celebration', 'parade', 'fundraiser', 'rehearsal', 'banquet', 'mixer',
+    'reception',
+})
+_RSVP_MONTHS = {
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6, 'jul': 7,
+    'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
+_RSVP_MONTH_ALT = (r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|'
+                   r'june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|'
+                   r'nov(?:ember)?|dec(?:ember)?)')
+_RSVP_DATE_MD_RE = re.compile(
+    r'\b(' + _RSVP_MONTH_ALT + r')\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b', re.I)
+_RSVP_DATE_DM_RE = re.compile(
+    r'\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(' + _RSVP_MONTH_ALT + r')\b',
+    re.I)
+_RSVP_DATE_NUM_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})\b')
+_RSVP_CLOCK_RE = re.compile(
+    r'\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b', re.I)
+_RSVP_SESSION_ORD = {'first': '1', '1st': '1', 'second': '2', '2nd': '2',
+                     'third': '3', '3rd': '3', 'early': 'early',
+                     'late': 'late'}
+_RSVP_SESSION_A_RE = re.compile(
+    r'\b(first|second|third|1st|2nd|3rd|early|late)\s+(?:\w+\s+)?sessions?\b',
+    re.I)
+_RSVP_SESSION_B_RE = re.compile(r'\bsessions?\s+(\d+)\b', re.I)
+_RSVP_SESSION_C_RE = re.compile(r'\bSession\s+([AB])\b')
+
+
+def _rsvp_event_nouns(text):
+    """The kinds of event a text names (picnic, book fair -> fair)."""
+    import reminder_memory as rm
+    out = set()
+    for word in rm._words(text):
+        if word in _RSVP_EVENT_NOUNS:
+            out.add(word)
+        elif word.endswith('s') and word[:-1] in _RSVP_EVENT_NOUNS:
+            out.add(word[:-1])
+    return out
+
+
+def _rsvp_occurrence(text):
+    """Which occurrence a text points at: part of day, clock time, session,
+    weekday, calendar date. Each is a set; empty means the text says
+    nothing about that."""
+    raw = str(text or '')
+    low = raw.lower()
+    q = {'daypart': set(), 'clock': set(), 'session': set(),
+         'weekday': set(), 'date': set()}
+    for part in ('morning', 'afternoon', 'evening'):
+        if re.search(r'\b%s\b' % part, low):
+            q['daypart'].add(part)
+    for m in _RSVP_CLOCK_RE.finditer(low):
+        hour = int(m.group(1)) % 12 + (12 if m.group(3) == 'p' else 0)
+        q['clock'].add(hour * 60 + int(m.group(2) or 0))
+    if re.search(r'\bnoon\b', low):
+        q['clock'].add(720)
+    for m in _RSVP_SESSION_A_RE.finditer(low):
+        q['session'].add(_RSVP_SESSION_ORD[m.group(1).lower()])
+    for m in _RSVP_SESSION_B_RE.finditer(low):
+        q['session'].add(m.group(1))
+    for m in _RSVP_SESSION_C_RE.finditer(raw):
+        q['session'].add(m.group(1).lower())
+    for day in _WEEKDAYS:
+        if re.search(r'\b%ss?\b' % day, low):
+            q['weekday'].add(day)
+    for m in _RSVP_DATE_MD_RE.finditer(low):
+        q['date'].add((_RSVP_MONTHS[m.group(1)[:3].lower()], int(m.group(2))))
+    for m in _RSVP_DATE_DM_RE.finditer(low):
+        q['date'].add((_RSVP_MONTHS[m.group(2)[:3].lower()],
+                       int(m.group(1))))
+    for m in _RSVP_DATE_NUM_RE.finditer(low):
+        month, day = int(m.group(1)), int(m.group(2))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            q['date'].add((month, day))
+    return q
+
+
+def _rsvp_clock_dayparts(minutes):
+    out = set()
+    for m in minutes:
+        out.add('morning' if m < 720 else 'afternoon' if m < 1020
+                else 'evening')
+    return out
+
+
+def _rsvp_weekdays_of(dates, anchor):
+    """Weekday names of (month, day) pairs in the year they next fall
+    after `anchor` (a datetime); empty on any trouble."""
+    out = set()
+    for month, day in dates:
+        try:
+            when = datetime(anchor.year, month, day)
+            if when < anchor - timedelta(days=30):
+                when = datetime(anchor.year + 1, month, day)
+            out.add(_WEEKDAYS[when.weekday()])
+        except Exception:
+            continue
+    return out
+
+
+def _rsvp_core_title(subject):
+    title = re.sub(
+        r'^\s*(?:(?:re|fwd?|fw|reminder|update|final reminder)\s*:\s*)+',
+        '', subject or '', flags=re.I)
+    title = re.sub(r'\b(?:please\s+)?r\.?s\.?v\.?p\.?\b[\s:,-]*'
+                   r'(?:to|for|by)?', ' ', title, flags=re.I)
+    return ' '.join(title.split())
+
+
+def _rsvp_title_tokens(subject, children):
+    import reminder_memory as rm
+    from source_link_repair import distinctive_tokens
+    kids = rm._roster(children)
+    return {t for t in distinctive_tokens(_rsvp_core_title(subject))
+            if t not in kids}
+
+
+def _rsvp_ask_signature(email, children):
+    import reminder_memory as rm
+    subject = email.get('subject') or ''
+    text = '%s %s' % (subject, rm._reply_text(
+        email.get('body') or email.get('snippet')))
+    occ = _rsvp_occurrence(text)
+    return {'nouns': _rsvp_event_nouns(_rsvp_core_title(subject))
+            or _rsvp_event_nouns(text),
+            'tokens': _rsvp_title_tokens(subject, children),
+            'daypart': occ['daypart'], 'session': occ['session']}
+
+
+def _rsvp_asks_differ(a, b):
+    """Two asks in one thread that are about different events or sessions
+    (a repeated reminder of the same ask is not different)."""
+    if a['nouns'] and b['nouns'] and a['nouns'] != b['nouns']:
+        return True
+    if a['tokens'] and b['tokens'] and not (a['tokens'] & b['tokens']):
+        return True
+    for cls in ('daypart', 'session'):
+        if a[cls] and b[cls] and a[cls] != b[cls]:
+            return True
+    return False
+
+
+def _rsvp_same_ask(ask_email, ask_subject, child, other_subject, text,
+                   children, thread_asks=()):
+    """ONE proof for every route that may stop an RSVP from being
+    recovered (a school receipt and a household reply both go through it):
+    `text`, the message's own words above any quoted text, must be about
+    THIS child, THIS event and THIS occurrence. Anything unsure is False,
+    so the ask stays.
+
+    Child: the registered children named in the message (subject
+    included) must be exactly the ask's own. Event: an event noun in the
+    message ("book fair", "picnic") must be one the ask names. Occurrence:
+    a part of day, session, clock time, weekday or date in the message must
+    be one the ask gives, and an ask that offers several parts of day or
+    sessions is answered only by a message that names them all. A message
+    that names no event or occurrence at all is ambiguous when another
+    ask about another event or session shares the thread, or when the ask
+    itself offers several."""
+    import reminder_memory as rm
+    ask_body = rm._reply_text(ask_email.get('body') or ask_email.get('snippet'))
+    ask_text = '%s %s' % (ask_subject, ask_body)
+    # A "Re:" subject that only carries the ask's own title says nothing
+    # new about who or what the message is for.
+    carried = (_rsvp_title_tokens(other_subject, children)
+               == _rsvp_title_tokens(ask_subject, children)
+               and bool(_rsvp_title_tokens(ask_subject, children)))
+    msg = '%s %s' % ('' if carried else (other_subject or ''), text or '')
+    if _reply_names_other_kid(child, msg, children, ask_text):
+        return False
+    ask_sig = _rsvp_ask_signature(ask_email, children)
+    msg_nouns = _rsvp_event_nouns(msg)
+    if msg_nouns and not msg_nouns <= ask_sig['nouns']:
+        return False
+    msg_words = rm._words(msg) - rm._roster(children)
+    other_tokens = set()
+    for other in thread_asks:
+        if _rsvp_asks_differ(ask_sig, other):
+            other_tokens |= other['tokens'] - ask_sig['tokens']
+    if msg_words & other_tokens:
+        return False
+    aq = _rsvp_occurrence(ask_text)
+    mq = _rsvp_occurrence(msg)
+    for cls in ('daypart', 'session'):
+        offered, said = aq[cls], mq[cls]
+        if len(offered) > 1 and not offered <= said:
+            return False
+        if said:
+            allowed = offered | (_rsvp_clock_dayparts(aq['clock'])
+                                 if cls == 'daypart' else set())
+            if not allowed or not said <= allowed:
+                return False
+    if mq['clock']:
+        if aq['clock']:
+            if not mq['clock'] <= aq['clock']:
+                return False
+        elif not (aq['daypart'] and
+                  _rsvp_clock_dayparts(mq['clock']) <= aq['daypart']):
+            return False
+    if mq['weekday'] or mq['date']:
+        ms = rm._ms(ask_email)
+        try:
+            anchor = (datetime.fromtimestamp(ms / 1000.0) if ms
+                      else datetime.now())
+        except Exception:
+            anchor = datetime.now()
+        ask_days = aq['weekday'] | _rsvp_weekdays_of(aq['date'], anchor)
+        if mq['weekday'] and not mq['weekday'] <= ask_days:
+            return False
+        if mq['date'] and not (
+                mq['date'] <= aq['date']
+                or (not aq['date'] and aq['weekday']
+                    and _rsvp_weekdays_of(mq['date'], anchor)
+                    <= aq['weekday'])):
+            return False
+    names_event = bool(msg_nouns or (msg_words & ask_sig['tokens'])
+                       or any(mq[c] for c in mq))
+    if not names_event:
+        # Bare "We'll be there!": which of several asks does it answer?
+        if (len(aq['daypart']) > 1 or len(aq['session']) > 1
+                or any(_rsvp_asks_differ(ask_sig, o) for o in thread_asks)):
+            return False
+    elif not any(mq[c] for c in ('daypart', 'session')):
+        # Names the event but not which showing: ambiguous only when
+        # another ask in the thread is for the same event at another time.
+        for other in thread_asks:
+            if (_rsvp_asks_differ(ask_sig, other)
+                    and (not msg_nouns or msg_nouns <= other['nouns'])
+                    and (not (msg_words & ask_sig['tokens'])
+                         or msg_words & other['tokens'])):
+                return False
+    return True
+
+
+def _rsvp_normal_sentence(sentence):
+    return ' '.join(re.findall(r'[a-z0-9]+', str(sentence or '').lower()))
+
+
+def _rsvp_own_words(email, echoed_sources=()):
+    """What a message itself says: its text above any quoted block, minus
+    sentences it merely repeats from the school's own mail (a reply that
+    pastes the invitation under itself without a quote marker)."""
+    import reminder_memory as rm
+    reply = rm._reply_text(email.get('body') or email.get('snippet'))
+    sources = [_rsvp_normal_sentence(s) for s in echoed_sources if s]
+    kept = []
+    for sentence in rm._SENTENCE_RE.split(reply):
+        norm = _rsvp_normal_sentence(sentence)
+        if not norm:
+            continue
+        if len(norm.split()) >= 3 and any(norm in src for src in sources):
+            continue
+        kept.append(sentence.strip())
+    return ' '.join(kept)
 
 
 def _rsvp_already_answered(ask_email, subject, child, emails, children,
@@ -4080,12 +4344,16 @@ def _rsvp_already_answered(ask_email, subject, child, emails, children,
 
     Two proofs, both reusing reminder_memory's vocabulary: a receipt that
     names the same event ("thanks for your RSVP", "you're registered for
-    the Welcome Picnic"), or a later message in the same thread from a
-    verified household address (`family_addresses`) that plainly answers
-    it and does not name a different child. With no household address
-    known, the reply proof never fires. Anything unsure returns False, so
-    a real ask is kept. A fee or form ask is a separate to-do and is never
-    touched here.
+    the Welcome Picnic") from a sender who is not the family, or a later
+    message in the same thread from a verified household address
+    (`family_addresses`) that plainly answers it. Both go through
+    `_rsvp_same_ask`, so neither can stop an ask for another child, event
+    or occurrence. Each is read from the message's own words above any
+    quoted block, so a parent quoting the school's receipt words, or the
+    school's invitation quoted under a parent's reply, proves nothing. With
+    no household address known, the reply proof never fires. Anything
+    unsure returns False, so a real ask is kept. A fee or form ask is a
+    separate to-do and is never touched here.
     """
     try:
         import reminder_memory as rm
@@ -4093,12 +4361,7 @@ def _rsvp_already_answered(ask_email, subject, child, emails, children,
         asked_ms = rm._ms(ask_email)
         if not asked_day and not asked_ms:
             return False  # cannot prove "newer"
-        title = re.sub(
-            r'^\s*(?:(?:re|fwd?|fw|reminder|update|final reminder)\s*:\s*)+',
-            '', subject or '', flags=re.I)
-        title = re.sub(r'\b(?:please\s+)?r\.?s\.?v\.?p\.?\b[\s:,-]*'
-                       r'(?:to|for|by)?', ' ', title, flags=re.I)
-        title = ' '.join(title.split())
+        title = _rsvp_core_title(subject)
         if not title:
             return False
         todos = [{'task': '%s %s' % (verb, title), 'child': child}
@@ -4106,30 +4369,57 @@ def _rsvp_already_answered(ask_email, subject, child, emails, children,
         asker = rm._addresses(ask_email.get('sender') or ask_email.get('from'))
         family = {str(a).strip().lower() for a in family_addresses or []
                   if '@' in str(a)}
+        # Anyone who can speak for the family: its own addresses and every
+        # recipient of the ask. A receipt never comes from them.
+        parentish = (family | rm._addresses(ask_email.get('to'))
+                     | rm._addresses(ask_email.get('cc'))) - asker
         thread = str(ask_email.get('threadId') or '').strip()
+        thread_asks = []
+        school_words = []
+        if thread:
+            for other in emails or []:
+                if (not isinstance(other, dict)
+                        or str(other.get('threadId') or '').strip()
+                        != thread):
+                    continue
+                sender = rm._addresses(other.get('sender')
+                                       or other.get('from'))
+                if sender & parentish:
+                    continue
+                school_words.append(other.get('body') or other.get('snippet'))
+                if other is ask_email:
+                    continue
+                osubj = other.get('subject') or ''
+                obody = other.get('body') or ''
+                if (_RSVP_WORD_RE.search('%s %s' % (
+                        osubj, rm._reply_text(obody)))
+                        and not _is_rsvp_receipt(osubj, obody)):
+                    thread_asks.append(_rsvp_ask_signature(other, children))
         for other in emails or []:
             if other is ask_email or not isinstance(other, dict):
                 continue
             if not rm._after(other, rm.email_day(other), asked_day,
                              asked_ms, strict_day=True):
                 continue
-            if any(rm._confirming_sentence(t, other, children)
-                   for t in todos):
-                return True
             sender = rm._addresses(other.get('sender') or other.get('from'))
+            osubj = other.get('subject') or ''
+            if not sender & parentish:
+                own = _rsvp_own_words(other)
+                trimmed = dict(other, body=own, snippet=own)
+                if (any(rm._confirming_sentence(t, trimmed, children)
+                        for t in todos)
+                        and _rsvp_same_ask(ask_email, subject, child, osubj,
+                                           own, children, thread_asks)):
+                    return True
             if (thread and family and asker
                     and str(other.get('threadId') or '').strip() == thread
                     and sender & family and not sender & asker):
-                reply = rm._reply_text(other.get('body')
-                                       or other.get('snippet'))
+                reply = _rsvp_own_words(other, school_words)
                 if ('?' not in reply and not rm._HEDGE_RE.search(reply)
                         and not rm._REPLY_NOT_ANSWER_RE.search(reply)
                         and rm._ANSWER_RE.search(reply)
-                        and not _reply_names_other_kid(
-                            child, reply, children,
-                            '%s %s' % (subject, rm._reply_text(
-                                ask_email.get('body')
-                                or ask_email.get('snippet'))))):
+                        and _rsvp_same_ask(ask_email, subject, child, osubj,
+                                           reply, children, thread_asks)):
                     return True
     except Exception as e:
         print('[oneshot] rsvp-answered check skipped (non-fatal): %s' % e)
