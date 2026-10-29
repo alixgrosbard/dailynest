@@ -74,6 +74,9 @@ CLOSED_KEEP_DAYS = 60       # closed items stay linkable this long
 CACHE_KEEP_DAYS = 30        # an original is kept this long after its item closes
 SOURCE_FETCH_MAX = 40       # originals fetched from Gmail in one run
 SOURCE_FETCH_SECONDS = 60
+# Picture-only content (images, scanned PDFs) is not read in phase 1: the gather never calls a vision model.
+PICTURES_NOTE = ('phase 1 does not read picture-only content (images and scanned PDFs); '
+                 'text, text PDFs, Word, Excel and calendar files are read')
 MAX_MSG_FAILS = 3           # a message that fails this often is flagged
 GATHER_CAP = 300
 HORIZON_DAYS = 60           # how far ahead the renderer shows events
@@ -341,21 +344,33 @@ def _is_ours(em):
         return addr.endswith('@dailynest.io')
 
 
-# Gmail wraps a long attribution over two lines ("On Mon, Oct 12 ... <a@b.com>\nwrote:"),
-# so the match runs across line breaks.
-_ON_WROTE_RE = re.compile(r'^[ \t>]*on\s.{0,200}?wrote:', re.I | re.M | re.S)
+# An attribution is "On <date> <name> <email> wrote:", on one line or wrapped
+# over exactly two (Gmail does that). It must carry a date or an email address,
+# so ordinary prose ("On Friday the second graders wrote: thank-you cards")
+# is not mistaken for one.
+_ON_WROTE_RE = re.compile(
+    r'^[ \t>]*on\s(?:[^\n]{0,200}|[^\n]{0,200}\n[^\n]{0,200})wrote:', re.I | re.M)
+_ATTRIBUTION_FACT_RE = re.compile(
+    r'@|\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b|\b\d{4}\b|\b\d{1,2}:\d{2}\b|'
+    r'\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b', re.I)
 
+
+def _attribution_spans(text):
+    """(start, end) of every real "On ... wrote:" attribution in `text`."""
+    return [(h.start(), h.end()) for h in _ON_WROTE_RE.finditer(text)
+            if _ATTRIBUTION_FACT_RE.search(h.group(0))]
 
 def _cap_quoted_tail(prose, cap=QUOTED_TAIL_CAP):
     """Keep the quoted tail of a reply (the reader may need the original
     when it is not in the bundle) but not all of it."""
-    m = _ON_WROTE_RE.search(prose)
-    if not m:
+    spans = _attribution_spans(prose)
+    if not spans:
         return prose
-    tail = prose[m.start():]
+    at = spans[0][0]
+    tail = prose[at:]
     if len(tail) <= cap:
         return prose
-    return prose[:m.start()] + tail[:cap] + '\n[quoted text cut]'
+    return prose[:at] + tail[:cap] + '\n[quoted text cut]'
 
 
 def body_for_reader(em):
@@ -854,37 +869,60 @@ _FWD_DATE_RE = re.compile(r'\b(?:date|sent):\s*(.{6,60}?)\s+(?:subject|to|from|c
 _FWD_FORMATS = ('%a, %b %d, %Y %I:%M %p', '%A, %B %d, %Y %I:%M %p', '%a, %b %d, %Y, %I:%M %p',
                 '%b %d, %Y %I:%M %p', '%B %d, %Y %I:%M %p', '%a, %d %b %Y %H:%M:%S %z',
                 '%a %b %d %Y %I:%M %p', '%m/%d/%Y %I:%M %p')
+_FWD_SUBJECT_RE = re.compile(r'^\s*(?:fw|fwd)\s*:', re.I)
+_FROM_EMAIL_LINE_RE = re.compile(r'^\s*>*\s*from:[^\n]*@', re.I)
 
 
-def _quoted_cut(body):
+def _is_forward_subject(subject):
+    return bool(_FWD_SUBJECT_RE.search(str(subject or '')))
+
+
+def _quoted_cut(body, subject=''):
     """Offset in `body` where quoted reply text starts, or None. A cut is
-    the first of: an "On <date> ... wrote:" attribution (even when Gmail
-    wrapped it over two lines), "-----Original Message-----", a line of
-    four or more underscores, or an Outlook header block (three or more
-    consecutive From:/Sent:/To:/Subject:/Date:/Cc: lines). A header block
-    that follows a "Forwarded message" marker is a forward, which is a valid
-    source, so it is not a cut."""
-    cuts = []
-    for rx in (_ON_WROTE_RE, _ORIGINAL_MSG_RE, _UNDERSCORE_RULE_RE):
-        for hit in rx.finditer(body):
-            if rx is not _ON_WROTE_RE and _FWD_MARK_RE.search(
-                    norm(body[max(0, hit.start() - 300):hit.start()])):
-                continue
-            cuts.append(hit.start())
-            break
-    run, run_start, offset = 0, 0, 0
-    for line in body.splitlines(True):
+    the first of: a real "On <date or email> ... wrote:" attribution,
+    "-----Original Message-----", or a reply header block: three or more
+    consecutive From:/Sent:/To:/Subject:/Date:/Cc: lines whose From: line
+    holds an email address (a bare underscore rule counts only when such a
+    From: line follows it). Nothing in the appended attachment text is ever a
+    cut (a memo's To:/From:/Date: lines are the attachment's own words), and
+    the header block of a forward ("Forwarded message" marker, or an FW:/Fwd:
+    subject) is a valid source, not a cut."""
+    try:
+        import attachment_text
+        att = attachment_text.marker_index(body)
+    except Exception:
+        att = -1
+    head = body if att < 0 else body[:att]
+    cuts = [h for h, _e in _attribution_spans(head)[:1]]
+    m = _ORIGINAL_MSG_RE.search(head)
+    if m:
+        cuts.append(m.start())
+    forward_subject = _is_forward_subject(subject)
+    lines, offset = [], 0
+    for line in head.splitlines(True):
+        lines.append((offset, line))
+        offset += len(line)
+
+    def _forward_before(pos):
+        return forward_subject or bool(_FWD_MARK_RE.search(norm(head[max(0, pos - 300):pos])))
+
+    run, run_start, has_from = 0, 0, False
+    for i, (off, line) in enumerate(lines):
         if _FIELD_LINE.search(line):
             if run == 0:
-                run_start = offset
+                run_start, has_from = off, False
             run += 1
-            if run >= 3:
-                if not _FWD_MARK_RE.search(norm(body[max(0, run_start - 300):run_start])):
-                    cuts.append(run_start)
-                    break
+            has_from = has_from or bool(_FROM_EMAIL_LINE_RE.search(line))
+            if run >= 3 and has_from and not _forward_before(run_start):
+                cuts.append(run_start)
+                break
         elif line.strip():
             run = 0
-        offset += len(line)
+    for hit in _UNDERSCORE_RULE_RE.finditer(head):
+        nxt = next((ln for off, ln in lines if off > hit.start() and ln.strip()), '')
+        if _FROM_EMAIL_LINE_RE.search(nxt) and not _forward_before(hit.start()):
+            cuts.append(hit.start())
+            break
     return min(cuts) if cuts else None
 
 
@@ -898,7 +936,10 @@ def quote_ok(q, m):
         return False, 'no quote or message'
     if nq not in norm(msg_text(m)):
         return False, 'quote not in message'
-    lines = _ON_WROTE_RE.sub(' ', msg_text(m)).splitlines()
+    full = msg_text(m)
+    for a0, b0 in reversed(_attribution_spans(full)):
+        full = full[:a0] + ' ' + full[b0:]
+    lines = full.splitlines()
     keep = []
     for i, line in enumerate(lines):
         if _FIELD_LINE.search(line):
@@ -916,8 +957,18 @@ def in_quoted_block(q, m):
     (a "> ..." line, or anything after an "On <date> ... wrote:" line, an
     Outlook header block or an underscore rule)."""
     body = msg_text(m)
-    cut = _quoted_cut(body)
+    cut = _quoted_cut(body, m.get('subject'))
     head = body[:cut] if cut is not None else body
+    if cut is not None:
+        # The appended attachment text is the attachment's own words, even
+        # when the reply it rides on has a quoted tail above it.
+        try:
+            import attachment_text
+            att = attachment_text.marker_index(body)
+        except Exception:
+            att = -1
+        if att > cut:
+            head = head + '\n' + body[att:]
     fresh = '\n'.join(l for l in head.splitlines() if not l.lstrip().startswith('>'))
     return norm(q) not in norm(fresh)
 
@@ -986,6 +1037,10 @@ def forwarded_origin(q, m, tz):
     if at < 0:
         return None, False
     marks = [mk.end() for mk in _FWD_MARK_RE.finditer(nt[:at])]
+    if not marks and _is_forward_subject(m.get('subject')):
+        # Outlook's "FW:" has no marker line; its header block starts at the
+        # last "from:" before the quote.
+        marks = [mk.start() for mk in re.finditer(r'\bfrom:', nt[:at])][-1:]
     if not marks:
         return None, False
     window = nt[marks[-1]:marks[-1] + 700]
@@ -1315,16 +1370,67 @@ def _in_item_thread(item, m, corpus):
     return False
 
 
-def tied_to_item(item, m, q, ctx, corpus):
+_FREE_MAIL = frozenset({
+    'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com',
+    'me.com', 'aol.com', 'msn.com', 'comcast.net', 'verizon.net', 'att.net', 'protonmail.com'})
+
+
+def _from_item_source_sender(item, m, corpus):
+    """True when the message comes from the address (or, for a school or club
+    domain, the domain) of one of the emails the item already rests on."""
+    addr = sender_address(m)
+    if not addr or '@' not in addr:
+        return False
+    domain = addr.rsplit('@', 1)[1]
+    ids = list(item.get('sources') or []) + [
+        (f or {}).get('msg_id') for f in (item.get('facts') or {}).values() if f]
+    for sid in ids:
+        other = corpus.get(sid)
+        if not other or other.get('id') == m.get('id'):
+            continue
+        theirs = sender_address(other)
+        if not theirs or '@' not in theirs:
+            continue
+        if theirs == addr:
+            return True
+        their_domain = theirs.rsplit('@', 1)[1]
+        if their_domain == domain and domain not in _FREE_MAIL:
+            return True
+    return False
+
+
+def _names_item_day(item, sentence, m):
+    """Does the sentence name one of the item's own days, by its date or by
+    its weekday ("Saturday's game is rescheduled to Sunday")?"""
+    anchor = m['when'].date() if m.get('when') else None
+    for fld in ('start', 'end', 'deadline'):
+        val = ((item.get('facts') or {}).get(fld) or {}).get('value')
+        if not isinstance(val, str) or not val:
+            continue
+        if anchor is not None and val in sl.quote_dates(sentence, anchor):
+            return True
+        wd = _weekday_of(val)
+        if wd is not None:
+            key = _DOW[wd].lower()
+            if re.search(_WEEKDAY_TOKEN[key], sentence, re.I):
+                return True
+    return False
+
+
+def tied_to_item(item, m, q, ctx, corpus, allow_day=False):
     """Is this message's quoted sentence (or its subject) about this item?
     It is when the sentence or subject shares a distinctive title word, or
-    the message is already one of the item's emails or in their thread."""
+    the message is already one of the item's emails, in their thread, or from
+    the sender of one of them. `allow_day` (for a stated move) also accepts a
+    sentence that names the item's own date or weekday."""
     if not m:
         return False
     sentence = sentence_around(q, m) or str(q or '')
     if _shares_title_word(item.get('title') or '', f"{sentence} {m.get('subject', '')}", ctx):
         return True
-    return _in_item_thread(item, m, corpus)
+    if _in_item_thread(item, m, corpus) or _from_item_source_sender(item, m, corpus):
+        return True
+    return bool(allow_day and _names_item_day(item, sentence, m))
 
 
 def _weekday_of(iso):
@@ -1443,7 +1549,7 @@ def _clean_answer(answer, log):
     return {'items': items, 'messages': msgs}
 
 
-def apply_answer(store, maps, answer, corpus, as_of, ctx):
+def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     """Check every fact in the reader's answer and write the result into the
     store. Returns a log. Nothing the reader says is trusted: a fact that
     fails its check is blanked (a new item) or the old value is kept (an
@@ -1535,7 +1641,12 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx):
     for lab, iid in imap.items():
         if lab not in seen_refs and items.get(iid, {}).get('status') == 'open':
             log['omitted_open'].append(items[iid]['title'])
-    _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log)
+    # An answer cut off at the token limit may have lost the item changes that
+    # follow its message decisions (and the last item may itself be cut): a
+    # message counts as decided only when every item it names came back whole.
+    returned = [a['ref'] for a in answer['items']]
+    trusted = (set(returned[:-1]) if truncated else None)
+    _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log, trusted)
     inv = {v: k for k, v in mmap.items()}
     decided_now = set(log['decided'])
     log['undecided_new_msgs'] = [inv.get(mid) for mid in maps.get('new', [])
@@ -1562,18 +1673,22 @@ def _same_as_ok(target, a, ctx):
 
 
 _CLOSE_STATUS_RE = re.compile(
-    r"\b(?:done|completed?|received|submitted|paid|registered|confirmed|"
+    r"\b(?:done|completed?|received|submitted|paid|registered|confirmed|confirmation|"
     r"payment (?:received|made|processed|complete)|registration (?:is )?(?:complete|confirmed|received)|"
     r"you(?:'re| are) (?:all set|registered|confirmed|signed up|enrolled)|all set|full|closed|sold out|"
     r"filled|signed up|enrolled|booked|reserved|rsvp'?d|"
+    r"(?:rsvp|reply|response|form|order|payment|registration)\b[^.!?]{0,30}\b(?:has|have|was|were|is)\b[^.!?]{0,15}"
+    r"\b(?:been )?(?:sent|received|recorded|processed|complete|submitted)|"
+    r"(?:you|we)(?:'ve| have)? (?:replied|responded|received your)|replied (?:yes|no)|received your|"
+    r"order (?:is )?complete|got it|"
     r"thank(?:s| you) for (?:your |the )?(?:rsvp|registration|payment|response|reply|form|submitting|"
     r"signing|sending|order)|no longer needed|already (?:did|done|sent|paid|signed|returned)|"
     r"is over|has ended|unsubscribe\w*|remove me|not interested)\b", re.I)
 # Her own sent reply is the action: it needs a reply-shaped word, and the tie
 # to the item below.
 _OWNER_REPLY_RE = re.compile(
-    r"\b(?:yes|yep|yeah|sure|we(?:'ll| will)|i(?:'ll| will)|will|can|count (?:us|me) in|attend\w*|"
-    r"coming|going|there|sorry|unable|decline\w*|regret|can't|cannot|sent|attached|signed|submitted|"
+    r"\b(?:yes|yep|yeah|sure|we(?:'ll| will|'d)|i(?:'ll| will|'d)|will|would|can|count (?:us|me) in|attend\w*|"
+    r"coming|come|going|there|sorry|unable|decline\w*|regret|can't|cannot|sent|attached|signed|submitted|"
     r"paid|done|confirm\w*|register\w*|booked|thank(?:s| you)|unsubscribe\w*|remove me|"
     r"not interested)\b", re.I)
 _CANCEL_STATUS_RE = re.compile(
@@ -1725,7 +1840,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
             # reader's own "moved" claim is not evidence), and a changed fact
             # must come from words about THIS item.
             src_msg = corpus.get(rec['msg_id']) or {}
-            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus)
+            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True)
             stated = bool(MOVE_WORDS.search(rec['quote']))
             if fld == 'repeat' and not tied:
                 log['rejected'].append((title, 'repeat change is not tied to this item; kept old'))
@@ -1794,7 +1909,8 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
     return rec
 
 
-def _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log):
+def _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log,
+                      trusted_refs=None):
     decisions = store.setdefault('decisions', {})
     for d in answer.get('messages') or []:
         mid = mmap.get(d.get('m'))
@@ -1804,6 +1920,8 @@ def _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx,
         kind = d.get('decision')
         if kind == 'items':
             labels = list(d.get('items') or [])
+            if trusted_refs is not None and any(x not in trusted_refs for x in labels):
+                continue                      # its items may have been cut off with the answer
             ids = [nlabel.get(x) or imap.get(x) for x in labels]
             ids = [i for i in ids if i]
             if not ids and not any(x in seen_refs for x in labels):
@@ -2249,7 +2367,7 @@ def parse_answer(text):
 # The inbox copy: gather, fetch originals, plan the cold read
 # ---------------------------------------------------------------------------
 
-GATHER_ATTEMPTS = 10            # fetches one gather may make while it narrows a capped window
+GATHER_ATTEMPTS = 16            # id-only listings one gather may make while it narrows a window
 
 
 def _gmail_without_vision(user_id):
@@ -2273,13 +2391,39 @@ def _naive_local(dt):
     return datetime.fromtimestamp(dt.timestamp())
 
 
+def _count_window_ids(gmail, lo, hi, now_utc, skip, limit):
+    """How many messages (not in `skip`) Gmail lists in [lo, hi], counted from
+    message ids alone: no detail, attachment or vision call. Stops paging once
+    the count passes `limit`."""
+    from gmail_client import _execute_read
+    after_ts = int(lo.timestamp())
+    try:
+        from oneshot_shared_utils import _build_scan_query
+        query = _build_scan_query(after_ts)
+    except Exception:
+        query = f'after:{after_ts} -category:social'
+    if hi < now_utc:
+        query += f' before:{int(hi.timestamp())}'
+    n, token = 0, None
+    while True:
+        resp = _execute_read(gmail.service.users().messages().list(
+            userId='me', q=query, maxResults=200, pageToken=token))
+        n += sum(1 for m in (resp.get('messages') or []) if str(m.get('id') or '') not in skip)
+        token = resp.get('nextPageToken')
+        if n > limit or not token:
+            return n
+
+
 def _default_gather_new(ctx, store, now_utc, children=None):
-    """New mail since the cursor. Gmail lists newest first and the window
-    keeps only GATHER_CAP messages, so a window with more than that has lost
-    its OLDEST mail. When that happens the window is narrowed from the cursor
-    forward (the older half first; an empty older slice is skipped over) until
-    a slice fits. `ctx.gather_end` then says how far this read reaches: the
-    caller treats nothing after it as new and moves the cursor no further."""
+    """New mail since the cursor. Gmail lists newest first and a read keeps
+    only GATHER_CAP messages, so a window with more than that would lose its
+    OLDEST mail. The window is therefore sized from message ids alone (cheap
+    listings, no detail fetch) and narrowed from the cursor forward: the older
+    half first, an empty older slice skipped over, until a slice fits. Only
+    that slice is then fetched in full, and messages the reader already has a
+    decision for are not fetched at all. `ctx.gather_end` says how far this
+    read reaches: the caller treats nothing after it as new and moves the
+    cursor no further."""
     import oneshot_digest as od
     ctx.gather_end, ctx.gather_unresolved = None, False
     cursor = store.get('cursor')
@@ -2290,25 +2434,29 @@ def _default_gather_new(ctx, store, now_utc, children=None):
             c = c.replace(tzinfo=timezone.utc)
         days = min(COLD_DAYS, max(2, math.ceil((now_utc - c).total_seconds() / 86400.0) + 1))
     gmail = _gmail_without_vision(ctx.user_id)
+    skip = {str(k) for k in (store.get('decisions') or {})}
     lo, hi = now_utc - timedelta(days=days), now_utc
-    emails = []
+    fits = False
     for _attempt in range(GATHER_ATTEMPTS):
-        kwargs = dict(cap=GATHER_CAP, gmail_client=gmail,
-                      exclude_email=lambda email: od._is_roundup_email(email, ctx.email))
-        if hi < now_utc:
-            kwargs.update(before_days=0, now=_naive_local(hi))
-        emails = od._fetch_window_emails(
-            ctx.user_id, (hi - lo).total_seconds() / 86400.0, **kwargs)
-        ctx.gather_unresolved = False
-        if len(emails) >= GATHER_CAP:
-            ctx.gather_unresolved = True
+        n = _count_window_ids(gmail, lo, hi, now_utc, skip, GATHER_CAP)
+        if n > GATHER_CAP:
             hi = lo + (hi - lo) / 2                    # too much: the older half first
-        elif not emails and hi < now_utc:
+        elif n == 0 and hi < now_utc:
             lo, hi = hi - timedelta(seconds=1), now_utc   # nothing there: move forward
         else:
+            fits = True
             break
+    ctx.gather_unresolved = not fits
+    if not fits:
+        return []
+    kwargs = dict(cap=GATHER_CAP, gmail_client=gmail,
+                  exclude_email=lambda email: od._is_roundup_email(email, ctx.email))
+    if skip:
+        kwargs['skip_ids'] = skip
     if hi < now_utc:
+        kwargs.update(before_days=0, now=_naive_local(hi))
         ctx.gather_end = hi
+    emails = od._fetch_window_emails(ctx.user_id, (hi - lo).total_seconds() / 86400.0, **kwargs)
     return _augment(emails, ctx)
 
 
@@ -2349,8 +2497,27 @@ def usable_messages(emails, ctx):
 
 
 def _default_fetch_original(user_id):
-    fetch = sl.make_gmail_fetch(user_id)
-    return lambda gid: fetch(user_id, gid)
+    """fetch(gmail_id) -> an email dict read through the same Gmail path the
+    gather uses, but with the no-vision client: fetching an original never
+    triggers a picture read."""
+    import oneshot_digest
+    holder = {}
+
+    def fetch(gmail_id):
+        gmail = holder.get('client')
+        if gmail is None:
+            gmail = holder['client'] = _gmail_without_vision(user_id)
+        details = gmail._get_email_details(gmail_id)
+        if not details:
+            return None
+        row = oneshot_digest._window_email_from_details(gmail_id, details)
+        if not row:
+            return None
+        for key in sl._EVIDENCE_KEYS:
+            if key in details and key not in row:
+                row[key] = details[key]
+        return row
+    return fetch
 
 
 def fetch_sources(store, corpus, ctx, as_of, fetch_original=None,
@@ -2482,9 +2649,10 @@ def _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, user_
         report['error'] = f'the reader answer was unreadable: {type(e).__name__}'
         report['unreadable_answer'] = True
         return None
-    if res.get('stop_reason') == 'max_tokens':
+    truncated = res.get('stop_reason') == 'max_tokens'
+    if truncated:
         report['truncated_answer'] = True
-    log = apply_answer(store, maps, answer, corpus, as_of, ctx)
+    log = apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=truncated)
     _apply_report(report, log)
     return log
 
@@ -2627,6 +2795,53 @@ def _finish_cold_batch(store, cold, idx, as_of):
         prune_cache(store, as_of)
 
 
+UNREADABLE_DAYS = 3             # days of unreadable answers before the batch is split
+
+
+def _hold_before(store, msgs):
+    """Keep the cursor from standing at or past the oldest of `msgs`."""
+    if not msgs:
+        return
+    oldest = min(m['when'] for m in msgs)
+    bound = _utc(oldest - timedelta(seconds=1))
+    if store.get('cursor') and store['cursor'] > bound:
+        store['cursor'] = bound
+
+
+def _note_unreadable(store, new_ids, corpus, day, report):
+    """An unreadable answer is retried tomorrow. After UNREADABLE_DAYS days of
+    it for the same first message the batch is halved (newest half waits);
+    a single message that is unreadable that long alone is flagged and passed,
+    so one poison message cannot stall the mailbox."""
+    ordered = [i for i in new_ids if i in corpus]
+    if not ordered:
+        return
+    first = ordered[0]
+    u = store.get('unreadable') or {}
+    if u.get('first') == first:
+        if u.get('last_day') != day:
+            u['days'] = int(u.get('days', 0)) + 1
+            u['last_day'] = day
+    else:
+        u = {'first': first, 'days': 1, 'last_day': day}
+    store['unreadable'] = u
+    if u['days'] < UNREADABLE_DAYS:
+        return
+    if len(ordered) <= 1:
+        store.setdefault('flagged_msgs', {})[first] = {
+            'subject': corpus[first].get('subject'), 'from': corpus[first].get('from'),
+            'fails': u['days'], 'why': 'unreadable answer'}
+        here = _utc(corpus[first]['when'])
+        if not store.get('cursor') or here > store['cursor']:
+            store['cursor'] = here
+        store.pop('unreadable', None)
+        store.pop('batch_limit', None)
+        report['flagged_unreadable'] = 1
+    else:
+        store['batch_limit'] = max(1, len(ordered) // 2)
+        report['batch_halved_to'] = store['batch_limit']
+
+
 def _reach(store, end):
     """A slice that was read in full (nothing in it left undecided) has seen
     every message up to its end, so the cursor may stand there."""
@@ -2667,6 +2882,14 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
            if (cursor is None or m['when'].astimezone(timezone.utc) > cursor)
            and (end is None or m['when'].astimezone(timezone.utc) <= end)
            and k not in seen}
+    # After days of unreadable answers the batch is halved: the newer mail waits.
+    limit_deferred = []
+    limit = store.get('batch_limit')
+    if limit and len(new) > int(limit):
+        ordered = sorted(new, key=lambda i: (new[i]['when'], i))
+        limit_deferred = ordered[int(limit):]
+        new = {k: new[k] for k in ordered[:int(limit)]}
+        report['batch_limit'] = int(limit)
     corpus = dict(gathered)
     if end is not None:
         report['gather'] = {'read_until': _utc(end), 'more_mail_waiting': True}
@@ -2679,21 +2902,30 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
         text, maps = build_bundle_fit(store, corpus, list(new), as_of, ctx, parent_lines)
         report['prompt_chars'] = len(text)
         report['messages_shown'] = maps['shown']
-        if maps.get('deferred_new'):
-            report['deferred_new'] = len(maps['deferred_new'])
+        deferred = list(limit_deferred) + list(maps.get('deferred_new') or [])
+        if deferred:
+            report['deferred_new'] = len(deferred)
         log = _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, ctx.user_id)
         if log is None:
             # An answer that cannot be read says nothing about any message: no
             # failure is counted against them and the cursor stays where it is
-            # (the day's own attempt count bounds the retries).
+            # (the day's own attempt count bounds the retries). Days of this
+            # for the same first message split the batch, then flag the message.
+            _note_unreadable(store, maps['new'], corpus, local_date, report)
             save_store(store)
             return
+        store.pop('unreadable', None)
+        store.pop('batch_limit', None)
         # An answer cut off at the token limit parsed, but the messages it never
         # reached were not decided by anyone: stop there without blaming them.
         adv = advance_cursor(store, corpus, maps['new'], log['decided'],
                              count_failures=not report.get('truncated_answer'))
         report['cursor'] = adv
-        if end is not None and adv['stopped_at'] is None:
+        if deferred:
+            # Mail set aside this run (too big a bundle, or a halved batch) was
+            # never shown to the reader: the cursor stays one second before it.
+            _hold_before(store, [corpus[i] for i in deferred if i in corpus])
+        elif end is not None and adv['stopped_at'] is None:
             _reach(store, end)
     else:
         report['reader'] = 'skipped: no new mail'
@@ -2742,7 +2974,7 @@ def run_step(db, user_id, user_email, *, now_utc=None, execute=False, force=Fals
         now_utc = now_utc.replace(tzinfo=timezone.utc)
     model = model or reader_model()
     report = {'user': user_email, 'user_id': str(user_id), 'execute': bool(execute), 'model': model,
-              'at': now_utc.isoformat(), 'ok': False}
+              'at': now_utc.isoformat(), 'ok': False, 'pictures_not_read': PICTURES_NOTE}
     try:
         user = db.get_user(user_id) or {}
         tz = zone_for(user.get('timezone'))
@@ -2812,7 +3044,8 @@ _REPORT_KEEP = (
     'user', 'user_id', 'execute', 'model', 'at', 'ok', 'stage', 'local_date', 'seconds', 'reader_seconds',
     'stop_reason', 'usage', 'prompt_chars', 'messages_shown', 'deferred_new', 'rows', 'expired',
     'parent_closed', 'emails', 'sources', 'cold_batch', 'cold_plan', 'cold_messages', 'cache_pruned',
-    'truncated_answer', 'unreadable_answer', 'note', 'dry_run', 'skipped', 'reader', 'gather',
+    'truncated_answer', 'unreadable_answer', 'note', 'pictures_not_read', 'batch_limit', 'batch_halved_to',
+    'flagged_unreadable', 'dry_run', 'skipped', 'reader', 'gather',
     'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',
     'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'store', 'store_after')
 

@@ -1636,7 +1636,8 @@ def test_an_outlook_header_block_or_underscore_rule_starts_the_quoted_part():
     m = msg('o1', at(20), frm='dad@x.org', subject='RE: Practice', body=block)
     ok, why, _ = check('start', '2026-10-24', 'Practice moved to this Saturday', m)
     assert not ok and 'quoted' in why                      # not resolved from the reply's own date
-    rule = 'Thanks!\n\n________________________________\nPractice is Saturday Nov 7 at 9 AM.\n'
+    rule = ('Thanks!\n\n________________________________\nFrom: Coach <c@club.org>\n'
+            'Practice is Saturday Nov 7 at 9 AM.\n')
     m2 = msg('o2', at(20), frm='dad@x.org', body=rule)
     assert not check('start', '2026-11-07', 'Practice is Saturday Nov 7', m2)[0]
     # a forward's header block is NOT a cut: forwards are valid sources
@@ -1783,6 +1784,10 @@ class _FakeMailbox:
         self.clock = clock                      # what "now" is when the caller does not say
         self.calls = []
 
+    def count(self, gmail, lo, hi, now_utc, skip, limit):
+        self.count_calls = getattr(self, 'count_calls', 0) + 1
+        return sum(1 for t in self.times if lo.timestamp() < t <= hi.timestamp())
+
     def fetch(self, user_id, days, cap=300, before_days=None, now=None, exclude_email=None,
               gmail_client=None, **kw):
         ref = now.timestamp() if now is not None else self.clock.timestamp()
@@ -1798,6 +1803,7 @@ def test_a_capped_gather_pages_forward_from_the_cursor_oldest_first(monkeypatch)
     now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
     box = _FakeMailbox([(now - timedelta(days=d)).timestamp() for d in range(1, 13)], now)   # 12 days, 1 a day
     monkeypatch.setattr(od, '_fetch_window_emails', box.fetch)
+    monkeypatch.setattr(vr, '_count_window_ids', box.count)
     monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
     monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
     monkeypatch.setattr(vr, 'GATHER_CAP', 5)
@@ -1808,13 +1814,14 @@ def test_a_capped_gather_pages_forward_from_the_cursor_oldest_first(monkeypatch)
     stamps = sorted(int(e['received_at']) // 1000 for e in got)
     assert [int((now.timestamp() - t) / 86400 + 0.5) for t in stamps] == [12, 11]      # the OLDEST mail, not the newest
     assert not c.gather_unresolved and c.gather_end == now - timedelta(days=10, hours=12)
-    assert len(box.calls) == 3
+    assert box.count_calls == 3 and len(box.calls) == 1         # sized by ids; only the final slice is fetched in full
 
 
 def test_a_gather_skips_over_an_empty_older_slice_instead_of_stalling(monkeypatch):
     now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
     box = _FakeMailbox([(now - timedelta(days=1.9 - 0.1 * i)).timestamp() for i in range(6)], now)
     monkeypatch.setattr(od, '_fetch_window_emails', box.fetch)
+    monkeypatch.setattr(vr, '_count_window_ids', box.count)
     monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
     monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
     monkeypatch.setattr(vr, 'GATHER_CAP', 5)
@@ -1836,15 +1843,21 @@ def test_an_uncapped_gather_reads_to_now_and_a_hopeless_one_says_so(monkeypatch)
     now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
     box = _FakeMailbox([(now - timedelta(hours=h)).timestamp() for h in range(1, 4)], now)
     monkeypatch.setattr(od, '_fetch_window_emails', box.fetch)
+    monkeypatch.setattr(vr, '_count_window_ids', box.count)
     monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
     monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
     c = ctx()
     store = vr.new_store(USER_ID, OWNER)
     store['cursor'] = vr._utc(now - timedelta(days=1))
     assert len(vr._default_gather_new(c, store, now)) == 3 and c.gather_end is None and len(box.calls) == 1
-    monkeypatch.setattr(vr, 'GATHER_CAP', 1)                            # every narrowing is still capped
-    vr._default_gather_new(c, store, now)
-    assert c.gather_unresolved is True
+    box.calls.clear()
+    # three messages in the same instant: no narrowing can ever fit them under the cap
+    box2 = _FakeMailbox([(now - timedelta(hours=1)).timestamp()] * 3, now)
+    monkeypatch.setattr(od, '_fetch_window_emails', box2.fetch)
+    monkeypatch.setattr(vr, '_count_window_ids', box2.count)
+    monkeypatch.setattr(vr, 'GATHER_CAP', 1)
+    assert vr._default_gather_new(c, store, now) == [] and c.gather_unresolved is True
+    assert not box2.calls                                               # and nothing was fetched in full
 
 
 def test_mail_after_the_reach_of_a_partial_gather_is_not_new_and_the_cursor_stays_behind_it(db_env):
@@ -2224,3 +2237,345 @@ def test_the_windows_are_re_read_at_the_time_the_tick_has_reached(tick_env, monk
     # and a family's own clock past 06:00 by then is outside the window
     assert vrd.in_local_window({'timezone': 'America/New_York'}, seen[0])
     assert not vrd.in_local_window({'timezone': 'America/New_York'}, base + timedelta(minutes=11))
+
+
+# ===========================================================================
+# Second review (2026-10-29)
+# ===========================================================================
+
+# --- A1: quoted-reply detection must not over-cut real mail ----------------
+
+def test_a_memo_header_block_in_attachment_text_is_not_quoted():
+    body = ('Please see the attached permission slip.\n\n--- PDF ATTACHMENT TEXT ---\n'
+            'To: Parents of 2nd Grade\nFrom: Ms. Smith <ms.smith@school.org>\nDate: October 19, 2026\n'
+            'Subject: Zoo Field Trip\n\nOur field trip to the Bronx Zoo is on Friday, November 6.\n')
+    import attachment_text
+    marker = attachment_text.MARKERS[0]
+    body = body.replace('--- PDF ATTACHMENT TEXT ---', marker)
+    m = msg('a1', at(20), body=body)
+    assert check('start', '2026-11-06', 'field trip to the Bronx Zoo is on Friday, November 6', m)[0]
+    # the same block in the body proper, from a person with an email, IS a reply header
+    reply = ('Thanks!\n\nFrom: Ms. Smith <ms.smith@school.org>\nTo: Parents\nDate: October 19, 2026\n'
+             'Subject: Zoo Field Trip\n\nOur field trip to the Bronx Zoo is on Friday, November 6.\n')
+    m2 = msg('a2', at(20), subject='RE: Zoo', body=reply)
+    assert not check('start', '2026-11-06', 'field trip to the Bronx Zoo is on Friday, November 6', m2)[0]
+    # a memo header with no email address in From: is not a reply header either
+    memo = ('To: Parents\nFrom: Ms. Smith\nDate: October 19, 2026\nSubject: Zoo\n\n'
+            'Our field trip to the Bronx Zoo is on Friday, November 6.\n')
+    assert check('start', '2026-11-06', 'field trip to the Bronx Zoo is on Friday, November 6',
+                 msg('a3', at(20), body=memo))[0]
+
+
+def test_a_reply_tail_does_not_hide_the_attachment_text_after_it():
+    import attachment_text
+    body = ('Thanks!\n\nOn Mon, Oct 12, 2026 at 9:14 AM Jane <j@x.org> wrote:\n> old stuff\n\n'
+            + attachment_text.MARKERS[0] + '\nBook fair is Friday, November 6.\n')
+    m = msg('a4', at(20), body=body)
+    assert check('start', '2026-11-06', 'Book fair is Friday, November 6', m)[0]
+
+
+def test_a_divider_line_is_not_a_reply_and_an_outlook_forward_is_a_source():
+    news = 'Picture day is Oct 28.\n\n____________________\n\nHalloween parade Oct 31 at 9:00 AM.\n'
+    m = msg('d1', at(20), body=news)
+    assert check('start', '2026-10-31', 'Halloween parade Oct 31', m)[0]
+    fw = ('FYI see below.\n\n________________________________\nFrom: League Office <office@league.org>\n'
+          'Sent: Monday, October 19, 2026 8:00 AM\nTo: Coaches\nSubject: Picture day\n\n'
+          'Team pictures are this Saturday at 10:00 AM.\n')
+    m2 = msg('d2', at(20), frm='coach@club.org', subject='FW: Picture day', body=fw)
+    ok, _why, rec = check('start', '2026-10-24', 'Team pictures are this Saturday', m2)
+    assert ok and rec['msg_time'].startswith('2026-10-19')             # as old as the forwarded original
+    # the same block under an RE: subject is a reply, so it IS quoted
+    m3 = msg('d3', at(20), frm='coach@club.org', subject='RE: Picture day', body=fw)
+    assert not check('start', '2026-10-24', 'Team pictures are this Saturday', m3)[0]
+
+
+def test_on_wrote_must_look_like_an_attribution():
+    prose = 'On Friday the second graders wrote: thank-you cards. The class play is on Nov 12 at 6:00 PM.'
+    assert check('start', '2026-11-12', 'class play is on Nov 12', msg('p1', at(20), body=prose))[0]
+    multi = 'On Monday we met.\nThe teacher said hello.\nShe then wrote: a note. Play is Nov 12.'
+    assert check('start', '2026-11-12', 'Play is Nov 12', msg('p2', at(20), body=multi))[0]
+    real = 'Ok.\n\nOn Mon, Oct 12 at 9 AM Jane <j@x.org> wrote:\nPlay is Nov 12.'
+    assert not check('start', '2026-11-12', 'Play is Nov 12', msg('p3', at(20), body=real))[0]
+
+
+# --- B1: mail set aside is never walked past -------------------------------
+
+def _daily_world(db_env):
+    store = vr.new_store(USER_ID, OWNER)
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(20))
+    vr.save_store(store)
+    return FakeDb(), datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+
+
+def test_mail_the_bundle_set_aside_is_not_walked_past_by_a_partial_gather(db_env, monkeypatch):
+    db, now = _daily_world(db_env)
+    big = 'x ' * 4000
+    mail = [email('m1', 21, 'One', 'Jack school note ' + big), email('m2', 22, 'Two', 'Jack school note ' + big),
+            email('m3', 23, 'Three', 'Jack class party Nov 8 ' + big)]
+
+    def gather(c, s, n):
+        c.gather_end = at(24).astimezone(timezone.utc)
+        return mail
+    shown = []
+
+    def reader(prompt):
+        lab = labels(prompt)
+        shown.append(sorted(lab))
+        ans = {'items': [], 'messages': [{'m': m, 'decision': 'no_kid_content', 'reason': 'nothing for kids here'}
+                                         for m in lab.values()]}
+        return {'text': json.dumps(ans), 'stop_reason': 'end_turn', 'seconds': 1.0, 'usage': {}}
+    c = vr.Ctx(USER_ID, OWNER, ET, [])
+    corpus, _ = vr.usable_messages(mail, c)
+    sample, _ = vr.build_bundle(vr.new_store(USER_ID, OWNER), corpus, ['m1', 'm2'], at(28), c, (), False, 2)
+    orig = vr.build_bundle_fit
+    monkeypatch.setattr(vr, 'build_bundle_fit', lambda *a, **k: orig(*a, **dict(k, budget=len(sample) + 50)))
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=gather,
+                      fetch_original=lambda g: None, reader=reader, parent_actions_fn=lambda *a, **k: [])
+    st = vr.load_store(USER_ID, OWNER)
+    assert rep['ok'] and rep['deferred_new'] >= 1
+    assert 'm3' not in st['decisions']                       # never shown, never decided
+    assert st['cursor'] < vr._utc(at(23))                     # and the cursor stays before it
+    # nearby: with nothing set aside, the slice's end is reached
+    rep2 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, force=True,
+                       gather_new=lambda c2, s2, n2: (setattr(c2, 'gather_end', at(24).astimezone(timezone.utc))
+                                                      or [email('z1', 22, 'Z', 'Jack school note')]),
+                       fetch_original=lambda g: None, reader=reader, parent_actions_fn=lambda *a, **k: [])
+    assert rep2['ok'] and vr.load_store(USER_ID, OWNER)['cursor'] == vr._utc(at(24))
+
+
+# --- B2: a cut-off answer does not mark its messages decided ---------------
+
+def test_a_cut_off_answer_leaves_a_message_undecided_when_its_items_were_lost(db_env):
+    db, now = _daily_world(db_env)
+    mail = [email('a1', 27, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>', hour=1),
+            email('a2', 27, 'Sale', 'half off everything must go', 'deals@shop.com', hour=2)]
+
+    def cut_off(prompt):
+        lab = labels(prompt)
+        # decisions come first in the answer; the party item that should follow was cut off
+        msgs = [{'m': lab['Maya party'], 'decision': 'items', 'items': ['N1']},
+                {'m': lab['Sale'], 'decision': 'no_kid_content', 'reason': 'a store ad, nothing for kids'}]
+        return {'text': json.dumps({'messages': msgs, 'items': []}), 'stop_reason': 'max_tokens', 'usage': {}}
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: mail,
+                      fetch_original=lambda g: None, reader=cut_off, parent_actions_fn=lambda *a, **k: [])
+    st = vr.load_store(USER_ID, OWNER)
+    assert rep['ok'] and 'a1' not in st['decisions']          # its item never arrived
+    assert st['cursor'] == vr._utc(at(20))                    # nothing decided before it, so nothing passed
+    assert st['fails'] == {}
+
+
+def test_a_cut_off_answer_keeps_the_decisions_whose_items_came_back_whole():
+    store = vr.new_store(USER_ID, OWNER)
+    party = msg('p1', at(22), subject='Maya party', body=PARTY_BODY)
+    other = msg('p2', at(22), subject='Cut', body='Lucie is invited to the book fair on Nov 9.')
+    corpus, mmap = world(party, other)
+    first = json.loads(json.dumps(NEW_PARTY))
+    second = {'ref': 'N2', 'action': 'new', 'kind': 'event', 'title': 'Book fair'}      # the LAST item may be cut
+    answer = {'items': [first, second], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']},
+                                                      {'m': 'M2', 'decision': 'items', 'items': ['N2']}]}
+    maps = {'m': mmap, 'i': {}, 'new': ['p1', 'p2'], 'as_of': TODAY.isoformat()}
+    log = vr.apply_answer(store, maps, answer, corpus, TODAY, ctx(), truncated=True)
+    assert log['decided'] == ['p1']
+    # the same answer, not cut off, decides both
+    store2 = vr.new_store(USER_ID, OWNER)
+    log2 = vr.apply_answer(store2, maps, answer, corpus, TODAY, ctx(), truncated=False)
+    assert sorted(log2['decided']) == ['p1', 'p2']
+
+
+# --- B3: an answer that is unreadable every day is split, then flagged -----
+
+def test_days_of_unreadable_answers_halve_the_batch_then_flag_a_single_message(db_env):
+    db, _now = _daily_world(db_env)
+    mail = [email(f'u{i}', 21, f'Mail {i}', 'soccer words', hour=i + 1) for i in range(4)]
+    bad = lambda p: {'text': 'no json at all', 'stop_reason': 'end_turn', 'usage': {}}  # noqa: E731
+    shown = []
+
+    def run(day, reader):
+        now = datetime(2026, 10, day, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+        return vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: mail,
+                           fetch_original=lambda g: None, reader=reader, parent_actions_fn=lambda *a, **k: [])
+
+    def counting(prompt):
+        shown.append(len(labels(prompt)))
+        return bad(prompt)
+    for day in (24, 25):
+        run(day, counting)
+    assert vr.load_store(USER_ID, OWNER).get('batch_limit') is None       # two days is not enough
+    rep = run(26, counting)                                               # the third day
+    assert rep['batch_halved_to'] == 2 and vr.load_store(USER_ID, OWNER)['batch_limit'] == 2
+    run(27, counting)
+    assert shown[-1] == 2                                                 # the next read is half the size
+    assert vr.load_store(USER_ID, OWNER)['batch_limit'] == 1              # still unreadable: halve again
+    rep = run(28, counting)                                               # one message alone, days running
+    assert shown[-1] == 1
+    st = vr.load_store(USER_ID, OWNER)
+    assert rep.get('flagged_unreadable') and 'u0' in st['flagged_msgs']
+    assert st['cursor'] == vr._utc(at(21, 1)) and 'batch_limit' not in st
+
+
+def test_a_readable_answer_clears_the_unreadable_count(db_env):
+    db, now = _daily_world(db_env)
+    store = vr.load_store(USER_ID, OWNER)
+    store['unreadable'] = {'first': 'u0', 'days': 2, 'last_day': '2026-10-27'}
+    store['batch_limit'] = 1
+    vr.save_store(store)
+    mail = [email('u0', 27, 'Mail', 'soccer words', hour=1)]
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: mail,
+                      fetch_original=lambda g: None, reader=_ok_reader([]), parent_actions_fn=lambda *a, **k: [])
+    st = vr.load_store(USER_ID, OWNER)
+    assert rep['ok'] and 'unreadable' not in st and 'batch_limit' not in st
+
+
+# --- A2 / A4: real confirmations close, real reschedules move ---------------
+
+def _closing_trial(title, body, sender, subject, thread='tb', act='close', src_sender='host@x.com'):
+    t0, t1 = at(10), at(20)
+    src = msg('a', t0, frm=src_sender, subject="Maya's 6th birthday party", thread='ta',
+              body="Please RSVP by Oct 30 for Maya's party on Nov 8.")
+    item = _todo('it0001', title, deadline='2026-10-30')
+    item['sources'] = ['a']
+    item['facts']['deadline']['msg_id'] = 'a'
+    b = msg('b', t1, frm=sender, subject=subject, thread=thread, body=body)
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = item
+    corpus, mmap = world(src, b)
+    maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
+    q = body.split('\n')[0].rstrip('.')
+    vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': act, 'evidence': {'status': {'m': 'M2', 'q': q}}}]},
+                    corpus, TODAY, ctx())
+    return store['items']['it0001']['status']
+
+
+def test_real_confirmations_and_replies_close_the_todo():
+    assert _closing_trial("RSVP to Maya's party", 'Your RSVP has been sent to Jen.', 'info@evite.com',
+                          "You replied to Maya's 6th Birthday") == 'done'
+    assert _closing_trial("RSVP to Maya's party", "We'd love to come", OWNER, "Re: Maya's 6th birthday party",
+                          thread='ta') == 'done'
+    assert _closing_trial('Sign up for Fall soccer', 'Registration confirmation for Jack', 'noreply@league.org',
+                          'Fall soccer registration confirmation') == 'done'
+    assert _closing_trial('Return permission slip', 'Got it, thanks!', 'teacher@school.org', 'Re: Zoo slip') == 'done'
+    assert _closing_trial('Return permission slip', 'Got it, thanks!', 'teacher@school.org', 'Re: Hello',
+                          thread='ta') == 'done'                           # tied by the thread alone
+    assert _closing_trial('Return permission slip', 'Got it, thanks!', 'host@x.com', 'Re: Hello') == 'done'
+
+
+def test_an_unrelated_thanks_from_someone_else_still_closes_nothing():
+    assert _closing_trial("RSVP to Maya's party", 'Thanks!', 'teacher@school.org', 'Hello') == 'open'
+    assert _closing_trial("RSVP to Maya's party", 'Got it, thanks!', 'teacher@school.org', 'Lunch menu') == 'open'
+    assert _closing_trial("Pay for soccer registration", 'Your order is complete', 'store@league.org',
+                          'Order #1234 receipt') == 'open'
+    # a free-mail address is not "the same sender" just because the domain matches
+    assert _closing_trial('Return permission slip', 'Got it, thanks!', 'someone@gmail.com', 'Hello',
+                          src_sender='host@gmail.com') == 'open'
+
+
+def test_a_real_reschedule_is_a_move_even_with_no_shared_title_word():
+    def move(sender, subject, body, q):
+        store = vr.new_store(USER_ID, OWNER)
+        ev = _event('it0001', 'Eagles vs. Hawks', start='2026-10-24', msg_time=at(10).astimezone(timezone.utc).isoformat())
+        ev['sources'] = ['old1']
+        store['items']['it0001'] = ev
+        old = msg('old1', at(10), frm='host@x.com', subject='Game schedule', thread='ta', body='Eagles vs. Hawks Saturday Oct 24')
+        new = msg('b', at(20), frm=sender, subject=subject, thread='tb', body=body)
+        corpus, mmap = world(old, new)
+        run_answer(store, corpus, mmap, {'items': [{'ref': 'I1', 'action': 'update', 'title': 'Eagles vs. Hawks',
+                   'start': '2026-10-25', 'evidence': {'start': {'m': 'M2', 'q': q}}}]},
+                   imap={'I1': 'it0001'}, new=['b'])
+        return store['items']['it0001']['facts']['start']['value']
+    rained = "Due to rain, Saturday's game is rescheduled to Sunday, Oct 25."
+    quote = "game is rescheduled to Sunday, Oct 25"
+    assert move('coach@club.org', 'Weather update', rained, quote) == '2026-10-25'      # names the old weekday
+    assert move('host@x.com', 'Weather update', 'Rescheduled to Sunday, Oct 25.',
+                'Rescheduled to Sunday, Oct 25') == '2026-10-25'                        # the source's sender
+    # nearby: a move about some other day and some other sender stays unsure
+    assert move('coach@club.org', 'Weather update', "Due to rain, Tuesday's practice is rescheduled to Sunday, Oct 25.",
+                'practice is rescheduled to Sunday, Oct 25') == '2026-10-24'
+
+
+# --- A3: sizing from ids, skipping what is already decided ------------------
+
+def test_the_window_is_sized_from_ids_and_decided_mail_is_not_fetched(monkeypatch):
+    seen = {}
+
+    class Svc:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def list(self, **kw):
+            seen.setdefault('queries', []).append(kw)
+            ids = [{'id': f'm{i}'} for i in range(250)]
+            return type('Req', (), {'execute': lambda self_, **k: {'messages': ids, 'nextPageToken': None}})()
+    gmail = type('G', (), {'service': Svc()})()
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=timezone.utc)
+    n = vr._count_window_ids(gmail, now - timedelta(days=2), now - timedelta(days=1), now,
+                             {f'm{i}' for i in range(50)}, 300)
+    assert n == 200 and 'before:' in seen['queries'][0]['q'] and 'after:' in seen['queries'][0]['q']
+    n2 = vr._count_window_ids(gmail, now - timedelta(days=2), now, now, set(), 300)
+    assert n2 == 250 and 'before:' not in seen['queries'][1]['q']
+
+
+def test_the_final_fetch_skips_ids_with_a_decision_and_asks_for_no_more_than_the_slice(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    got = {}
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
+    monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
+    monkeypatch.setattr(vr, '_count_window_ids', lambda *a, **k: 3)
+    monkeypatch.setattr(od, '_fetch_window_emails', lambda uid, days, **kw: got.update(kw) or [])
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=1))
+    store['decisions'] = {'old1': {'d': 'no_kid_content', 'reason': 'ad', 'on': '2026-10-27'}}
+    vr._default_gather_new(ctx(), store, now)
+    assert got['skip_ids'] == {'old1'} and got['cap'] == vr.GATHER_CAP
+
+
+def test_fetch_window_emails_skips_listed_ids_without_fetching_them():
+    class Gm:
+        def __init__(self):
+            self.fetched = []
+
+            class Svc:
+                def users(s):
+                    return s
+
+                def messages(s):
+                    return s
+
+                def list(s, **kw):
+                    return type('R', (), {'execute': lambda r, **k: {'messages': [{'id': 'a'}, {'id': 'b'}, {'id': 'c'}]}})()
+            self.service = Svc()
+
+        def _get_email_details(self, mid):
+            self.fetched.append(mid)
+            return {'subject': mid, 'body': 'hi', 'sender': 'x@y.org', 'threadId': mid, 'received_at': '1'}
+    gm = Gm()
+    out = od._fetch_window_emails(USER_ID, 2, cap=10, gmail_client=gm, skip_ids={'b'})
+    assert gm.fetched == ['a', 'c'] and [e['gmail_id'] for e in out] == ['a', 'c']
+    gm2 = Gm()
+    od._fetch_window_emails(USER_ID, 2, cap=10, gmail_client=gm2)
+    assert gm2.fetched == ['a', 'b', 'c']                                  # unchanged for every other caller
+
+
+# --- C: originals are fetched without a vision model; pictures are noted ----
+
+def test_fetching_an_original_uses_the_no_vision_client(monkeypatch):
+    made = []
+
+    class G:
+        def _get_email_details(self, mid):
+            return {'subject': 'S', 'body': 'hello', 'sender': 'a@b.org', 'threadId': 't', 'received_at': '1'}
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: made.append(uid) or G())
+    fetch = vr._default_fetch_original(USER_ID)
+    row = fetch('g1')
+    assert made == [USER_ID] and row['gmail_id'] == 'g1' and row['subject'] == 'S'
+    fetch('g2')
+    assert made == [USER_ID]                                               # one client for the run
+
+
+def test_the_run_report_says_pictures_are_not_read_and_keeps_that_in_the_saved_copy(db_env):
+    rep = vr.run_step(FakeDb(), USER_ID, OWNER, now_utc=datetime(2026, 10, 28, 5, 0, tzinfo=ET), execute=False)
+    assert 'picture-only' in rep['pictures_not_read']
+    assert vr.scrub_report(rep)['pictures_not_read'] == vr.PICTURES_NOTE
