@@ -2457,7 +2457,8 @@ def test_real_confirmations_and_replies_close_the_todo():
     assert _closing_trial('Return permission slip', 'Got it, thanks!', 'teacher@school.org', 'Re: Zoo slip') == 'done'
     assert _closing_trial('Return permission slip', 'Got it, thanks!', 'teacher@school.org', 'Re: Hello',
                           thread='ta') == 'done'                           # tied by the thread alone
-    assert _closing_trial('Return permission slip', 'Got it, thanks!', 'host@x.com', 'Re: Hello') == 'done'
+    # the exact source address alone is not a tie
+    assert _closing_trial('Return permission slip', 'Got it, thanks!', 'host@x.com', 'Re: Hello') == 'open'
 
 
 def test_an_unrelated_thanks_from_someone_else_still_closes_nothing():
@@ -2581,7 +2582,7 @@ def test_the_run_report_says_pictures_are_not_read_and_keeps_that_in_the_saved_c
     assert vr.scrub_report(rep)['pictures_not_read'] == vr.PICTURES_NOTE
 
 
-def test_a_same_domain_sender_alone_never_ties_a_close_but_the_exact_address_does():
+def test_a_sender_address_or_domain_alone_never_ties_a_close():
     def trial(sender, thread, subject='Chess club news'):
         slip_src = msg('a', at(10), frm='office@school.org', subject='Field trip slip', thread='ta',
                        body='Please return the field trip slip by Oct 30.')
@@ -2598,8 +2599,8 @@ def test_a_same_domain_sender_alone_never_ties_a_close_but_the_exact_address_doe
         return store['items']['it0001']['status']
     assert trial('chess@school.org', 'tb') == 'open'              # same school domain, other address and thread
     assert trial('office@school.org', 'ta', subject='Re: Field trip slip') == 'done'   # exact address and thread, with a status word
-    assert trial('office@school.org', 'tb') == 'done'              # the exact source address alone
-    # a stated move still accepts the same-domain sender
+    assert trial('office@school.org', 'tb') == 'open'              # the exact source address alone is not a tie either
+    # and a same-domain sender alone does not tie a move
     store = vr.new_store(USER_ID, OWNER)
     ev = _event('it0001', 'Eagles vs. Hawks', start='2026-10-24', msg_time=at(10).astimezone(timezone.utc).isoformat())
     ev['sources'] = ['old1']
@@ -2610,4 +2611,265 @@ def test_a_same_domain_sender_alone_never_ties_a_close_but_the_exact_address_doe
     run_answer(store, corpus, mmap, {'items': [{'ref': 'I1', 'action': 'update', 'title': 'Eagles vs. Hawks',
                'start': '2026-10-25', 'evidence': {'start': {'m': 'M2', 'q': 'rescheduled to Oct 25'}}}]},
                imap={'I1': 'it0001'}, new=['b'])
-    assert store['items']['it0001']['facts']['start']['value'] == '2026-10-25'
+    # a same-domain sender alone is no tie for a move either
+    assert store['items']['it0001']['facts']['start']['value'] == '2026-10-24'
+
+
+# --- review 3, item 1: negations, requests and promises are not a close ----
+
+def test_a_negated_or_requested_status_word_closes_nothing():
+    def close(title, q, subject='Zoo trip', thread='ta', sender='teacher@school.org'):
+        t0 = at(10)
+        src = msg('a', t0, frm='teacher@school.org', subject='Zoo trip', thread='ta',
+                  body='Return the permission slip by Oct 30. Pay the $20 trip fee by Oct 30.')
+        item = _todo('it0001', title, deadline='2026-10-30')
+        item['sources'] = ['a']
+        b = msg('b', at(20), frm=sender, subject=subject, thread=thread, body=q + '.')
+        store = vr.new_store(USER_ID, OWNER)
+        store['items']['it0001'] = item
+        corpus, mmap = world(src, b)
+        maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
+        vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': 'close',
+                        'evidence': {'status': {'m': 'M2', 'q': q}}}]}, corpus, TODAY, ctx())
+        return store['items']['it0001']['status']
+    slip = 'Return permission slip'
+    for q in ("We have not yet received Jack's permission slip", 'your permission form has not been received',
+              "We haven't received the permission slip", 'The permission slip is still outstanding',
+              'We are still waiting for your permission slip',
+              'A confirmation email will follow once we get your permission slip',
+              'Your permission slip will be confirmed after we review it',
+              'Please make sure the permission slip is submitted'):
+        assert close(slip, q) == 'open', q
+    assert close('Pay zoo trip fee', 'Please pay the trip fee in full by Oct 30') == 'open'
+    assert close('Pay zoo trip fee', 'The trip fee is paid in full only if you hurry; please pay') == 'open'
+    # the real thing still closes, with and without a negation somewhere else
+    assert close(slip, 'We received the permission slip, thank you') == 'done'
+    assert close(slip, "Jack's permission slip has been received") == 'done'
+    assert close('Pay zoo trip fee', 'The zoo trip fee is paid. We have not forgotten the other form') == 'done'
+    assert close(slip, 'Not interested in the permission slip, please remove me') == 'done'      # an opt-out is a status
+
+
+def test_full_and_confirmation_need_a_real_phrase_and_a_tie_to_the_item_not_just_the_address():
+    def close(title, q, sender='teacher@school.org', thread='tb', subject='Reminder'):
+        src = msg('a', at(10), frm='teacher@school.org', subject='Zoo trip', thread='ta',
+                  body='Return the permission slip by Oct 30.')
+        item = _todo('it0001', title, deadline='2026-10-30')
+        item['sources'] = ['a']
+        b = msg('b', at(20), frm=sender, subject=subject, thread=thread, body=q + '.')
+        store = vr.new_store(USER_ID, OWNER)
+        store['items']['it0001'] = item
+        corpus, mmap = world(src, b)
+        maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
+        vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': 'close',
+                        'evidence': {'status': {'m': 'M2', 'q': q}}}]}, corpus, TODAY, ctx())
+        return store['items']['it0001']['status']
+    # the exact teacher address with an unrelated sentence closes nothing
+    assert close('Return permission slip', 'We received the book fair orders') == 'open'
+    assert close('Return permission slip', 'We received the book fair orders', thread='ta') == 'done'   # same thread
+    assert close('Return permission slip', 'The permission slip was received') == 'done'               # shares a title word
+    assert close('Sign up for chess club', 'Chess club needs the form back in full by Friday') == 'open'   # bare "full"
+    assert close('Sign up for chess club', 'Chess club is full, sorry') == 'done'
+    assert close('Sign up for chess club', 'Chess club registration confirmation for Jack') == 'done'
+    assert close('Sign up for chess club', 'Chess club confirmation emails go out Friday') == 'open'
+
+
+# --- review 3, item 2: Exchange display-name reply headers ------------------
+
+def test_an_exchange_reply_header_without_an_email_address_is_quoted():
+    block = ('Thanks, got it.\n\nFrom: Smith, Jane\nSent: Monday, October 5, 2026 8:00 AM\nTo: Parents\n'
+             'Subject: Practice\n\nPractice moved to this Saturday at the north field.\n')
+    m = msg('x1', at(20), frm='dad@x.org', subject='RE: Practice', body=block)
+    ok, why, _ = check('start', '2026-10-24', 'Practice moved to this Saturday', m)
+    assert not ok and 'quoted' in why
+    # an Exchange block after the message's own words is a reply even without RE:
+    m2 = msg('x2', at(20), frm='dad@x.org', subject='Practice', body=block)
+    assert not check('start', '2026-10-24', 'Practice moved to this Saturday', m2)[0]
+    # nearby: a memo's block at the very start of a body is the memo's own words,
+    memo = ('From: Ms. Smith\nDate: October 19, 2026\nTo: Parents\nSubject: Zoo trip\n\n'
+            'Our field trip to the Bronx Zoo is on Friday, November 6.\n')
+    assert check('start', '2026-11-06', 'field trip to the Bronx Zoo is on Friday, November 6',
+                 msg('x3', at(20), subject='Zoo trip', body=memo))[0]
+    # and a forward is still a source
+    assert check('start', '2026-11-06', 'field trip to the Bronx Zoo is on Friday, November 6',
+                 msg('x4', at(20), subject='FW: Zoo trip', body='FYI\n\n' + memo))[0]
+    # two header-like lines, or a block with no Subject:, are not a block
+    short = 'Hi.\n\nFrom: Smith, Jane\nSent: Monday\nTo: Parents\n\nPicture Day is Friday Nov 6.\n'
+    assert check('start', '2026-11-06', 'Picture Day is Friday Nov 6', msg('x5', at(20), subject='RE: x', body=short))[0]
+
+
+# --- review 3, item 3: a domain never moves an unrelated item ----------------
+
+def test_a_same_domain_notice_about_something_else_does_not_move_an_item():
+    def move(body, q, title='Book fair', sender='pe@school.org'):
+        store = vr.new_store(USER_ID, OWNER)
+        ev = _event('it0001', title, start='2026-11-05', msg_time=at(10).astimezone(timezone.utc).isoformat())
+        ev['sources'] = ['old1']
+        store['items']['it0001'] = ev
+        old = msg('old1', at(10), frm='office@school.org', subject='Book fair', thread='ta', body='The book fair is Nov 5.')
+        new = msg('b', at(20), frm=sender, subject='Picture day', thread='tb', body=body)
+        corpus, mmap = world(old, new)
+        run_answer(store, corpus, mmap, {'items': [{'ref': 'I1', 'action': 'update', 'title': title,
+                   'start': '2026-11-09', 'evidence': {'start': {'m': 'M2', 'q': q}}}]}, imap={'I1': 'it0001'}, new=['b'])
+        return store['items']['it0001']['facts']['start']['value']
+    assert move('Picture day has been rescheduled to Nov 9.', 'rescheduled to Nov 9') == '2026-11-05'
+    # it moves when the sentence is about the item: its title word, or its old day
+    assert move('The book fair has been rescheduled to Nov 9.', 'rescheduled to Nov 9') == '2026-11-09'
+    assert move('The Nov 5 event has been rescheduled to Nov 9.', 'rescheduled to Nov 9') == '2026-11-09'
+
+
+# --- review 3, item 4: the gather's windows, headroom and failed fetches ----
+
+def _gather_rig(monkeypatch, counts, emails=(), rows=None, fetch_hook=None):
+    """Fake the Gmail layer: `counts` is a list of ids-per-window answers."""
+    seen = {'windows': [], 'fetch': []}
+
+    def count(gmail, lo, hi, now_utc, skip, limit):
+        seen['windows'].append((lo, hi))
+        return counts.pop(0)
+
+    def fetch(uid, days, **kw):
+        seen['fetch'].append((days, kw))
+        if fetch_hook:
+            fetch_hook(kw)
+        return list(emails)
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
+    monkeypatch.setattr(vr, '_count_window_ids', count)
+    monkeypatch.setattr(vr, '_list_window', lambda *a, **k: list(rows or []))
+    monkeypatch.setattr(vr, '_message_time', lambda g, mid: None)
+    monkeypatch.setattr(vr, '_augment', lambda e, c: e)
+    monkeypatch.setattr(od, '_fetch_window_emails', fetch)
+    return seen
+
+
+def test_the_fetch_always_gets_the_frozen_end_of_the_window(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    seen = _gather_rig(monkeypatch, [3])
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=1))
+    vr._default_gather_new(ctx(), store, now)
+    days, kw = seen['fetch'][0]
+    assert kw['now'] == vr._naive_local(now) and 'before_days' not in kw          # open-ended, but the clock is frozen
+    seen = _gather_rig(monkeypatch, [999, 3])
+    vr._default_gather_new(ctx(), store, now)
+    days, kw = seen['fetch'][0]
+    lo, hi = seen['windows'][-1]
+    assert kw['before_days'] == 0 and kw['now'] == vr._naive_local(hi)
+    assert abs(days - (hi - lo).total_seconds() / 86400.0) < 1e-9
+
+
+def test_a_slice_is_sized_under_the_cap_and_an_empty_slice_leaves_no_gap(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    assert vr._gather_limit() == vr.GATHER_CAP - 20 and vr.GATHER_CAP == 300
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=4))
+    limit = vr._gather_limit()
+    seen = _gather_rig(monkeypatch, [limit + 1, 0, limit, ])          # too big -> older half; empty -> next; fits
+    c = ctx()
+    vr._default_gather_new(c, store, now)
+    (lo1, hi1), (lo2, hi2), (lo3, hi3) = seen['windows']
+    assert hi2 == lo1 + (hi1 - lo1) / 2 and lo2 == lo1                # the older half of the first window
+    assert lo3 == hi2 and hi3 == now                                  # starts exactly where the empty slice ended
+    assert not c.gather_unresolved and c.gather_end is None
+    monkeypatch.setattr(vr, 'GATHER_CAP', 5)
+    assert vr._gather_limit() == 4
+
+
+def test_a_listed_message_whose_detail_fetch_failed_is_found_and_the_deliberately_excluded_are_not(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    monkeypatch.setattr(od, '_is_roundup_email', lambda e, owner: e.get('gmail_id') == 'r1')
+
+    def hook(kw):
+        kw['exclude_email']({'gmail_id': 'r1'})           # the fetch drops a round-up on purpose
+    rows = [{'id': 'a1', 'threadId': 't1'}, {'id': 'r1', 'threadId': 'tr'}, {'id': 'f1', 'threadId': 'tf'},
+            {'id': 'd1', 'threadId': 't1'}]
+    seen = _gather_rig(monkeypatch, [4], emails=[email('a1', 27, 'Hello', 'hi', thread='t1')], rows=rows,
+                       fetch_hook=hook)
+    monkeypatch.setattr(vr, '_message_time', lambda g, mid: now - timedelta(hours=2))
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=1))
+    store['decisions'] = {'d1': {'d': 'no_kid_content', 'reason': 'ad', 'on': '2026-10-27'}}
+    c = ctx()
+    vr._default_gather_new(c, store, now)
+    assert set(c.fetch_failed) == {'f1'} and c.fetch_failed['f1'] == now - timedelta(hours=2)
+    assert c.decided_context == {'t1': ['d1']} and seen['fetch'][0][1]['skip_ids'] == {'d1'}
+
+
+def test_a_failed_fetch_holds_the_cursor_and_is_flagged_after_three_days(db_env):
+    db, _now = _daily_world(db_env)
+    mail = [email('a1', 27, 'Mail', 'soccer words', hour=5)]       # later than the failed message
+
+    def gather(c, s, n):
+        c.fetch_failed = {'f1': at(27, 3).astimezone(timezone.utc)}
+        c.gather_end = at(28).astimezone(timezone.utc)
+        return mail
+
+    def decide_all(prompt):
+        ans = {'items': [], 'messages': [{'m': m, 'decision': 'no_kid_content', 'reason': 'nothing for kids here'}
+                                         for m in labels(prompt).values()]}
+        return {'text': json.dumps(ans), 'stop_reason': 'end_turn', 'usage': {}}
+
+    def run(day):
+        now = datetime(2026, 10, day, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+        return vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, force=True, gather_new=gather,
+                           fetch_original=lambda g: None, reader=decide_all, parent_actions_fn=lambda *a, **k: [])
+    rep = run(28)
+    st = vr.load_store(USER_ID, OWNER)
+    assert rep['ok'] and rep['fetch_failed'] == 1
+    assert st['cursor'] == vr._utc(at(27, 3) - timedelta(seconds=1))        # held in front of the failed message
+    run(28)                                                                  # the same day again counts once
+    assert vr.load_store(USER_ID, OWNER)['fetch_fails']['f1']['days'] == 1
+    run(29)
+    rep3 = run(30)
+    st = vr.load_store(USER_ID, OWNER)
+    assert rep3['flagged_fetch_failed'] == 1 and 'f1' in st['flagged_msgs'] and 'f1' not in st['fetch_fails']
+    # nearby: once it is flagged, nothing holds the cursor and the slice's end is reached
+    assert st['cursor'] == vr._utc(at(28))
+    # and a message that comes through next time clears its count
+    store = vr.load_store(USER_ID, OWNER)
+    store['fetch_fails'] = {'f2': {'days': 2, 'last_day': '2026-10-29'}}
+    vr.note_fetch_failures(store, ctx(), '2026-10-30', {})
+    assert store['fetch_fails'] == {}
+
+
+# --- review 3, item 5: decided thread-mates stay as context ------------------
+
+def test_a_decided_thread_mate_of_new_mail_is_shown_as_context_but_not_decided_again(db_env):
+    db, now = _daily_world(db_env)
+    invite = email('inv1', 21, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>', thread='tparty')
+    store = vr.load_store(USER_ID, OWNER)
+    store['decisions'] = {'inv1': {'d': 'items', 'items': ['it0001'], 'on': '2026-10-21'}}
+    vr.save_store(store)
+    reply = email('rep1', 27, 'Re: Maya party', 'Yes!', 'dad@x.org', thread='tparty', hour=2)
+    prompts, fetched = [], []
+
+    def gather(c, s, n):
+        c.decided_context = {'tparty': ['inv1'], 'tother': ['zzz']}
+        return [reply]
+
+    def fetch(gid):
+        fetched.append(gid)
+        return invite if gid == 'inv1' else None
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=gather, fetch_original=fetch,
+                      reader=_ok_reader(prompts), parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] and rep['thread_context'] == {'wanted': 1, 'loaded': 1} and fetched == ['inv1']
+    assert 'Little Gym' in prompts[0]                                          # the invitation the "Yes!" answers
+    assert 'NEW messages needing a decision: M2' in prompts[0]                 # only the reply is new
+    assert rep['emails']['new'] == 1
+
+
+def test_thread_context_comes_from_the_encrypted_copy_first_and_a_failure_costs_nothing(db_env):
+    db, now = _daily_world(db_env)
+    invite = vr.make_msg(email('inv1', 21, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>', thread='tparty'), ET)
+    assert vr.cache_put(USER_ID, invite)
+    reply = email('rep1', 27, 'Re: Maya party', 'Yes!', 'dad@x.org', thread='tparty', hour=2)
+    prompts = []
+
+    def gather(c, s, n):
+        c.decided_context = {'tparty': ['inv1', 'gone1']}
+        return [reply]
+
+    def fetch(gid):
+        raise AssertionError('cached copy should have been used') if gid == 'inv1' else RuntimeError('gmail down')
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=gather, fetch_original=fetch,
+                      reader=_ok_reader(prompts), parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] and rep['thread_context'] == {'wanted': 2, 'loaded': 1} and 'Little Gym' in prompts[0]

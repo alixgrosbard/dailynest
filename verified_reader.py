@@ -308,6 +308,8 @@ class Ctx:
         self.family_words = words
         self.gather_end = None          # set by the default gather when it read only part of the gap
         self.gather_unresolved = False  # the mail was too dense to read in slices
+        self.fetch_failed = {}          # listed messages whose detail fetch failed: id -> time (or None)
+        self.decided_context = {}       # thread id -> ids of already-decided mail in the window
 
     def kid_aliases(self, name):
         """The kid's name and nicknames, normalized."""
@@ -873,6 +875,10 @@ _FWD_SUBJECT_RE = re.compile(r'^\s*(?:fw|fwd)\s*:', re.I)
 _FROM_EMAIL_LINE_RE = re.compile(r'^\s*>*\s*from:[^\n]*@', re.I)
 
 
+def _is_reply_subject(subject):
+    return bool(re.match(r'^\s*re\s*:', str(subject or ''), re.I))
+
+
 def _is_forward_subject(subject):
     return bool(_FWD_SUBJECT_RE.search(str(subject or '')))
 
@@ -906,16 +912,28 @@ def _quoted_cut(body, subject=''):
     def _forward_before(pos):
         return forward_subject or bool(_FWD_MARK_RE.search(norm(head[max(0, pos - 300):pos])))
 
-    run, run_start, has_from = 0, 0, False
+    subj = str(subject or '')
+    body_start = len(subj) + 1 if head.startswith(subj) and subj else 0
+    run, run_start, has_from, names = 0, 0, False, set()
     for i, (off, line) in enumerate(lines):
-        if _FIELD_LINE.search(line):
+        fm = _FIELD_LINE.search(line)
+        if fm:
             if run == 0:
-                run_start, has_from = off, False
+                run_start, has_from, names = off, False, set()
             run += 1
+            names.add(fm.group(1).lower())
             has_from = has_from or bool(_FROM_EMAIL_LINE_RE.search(line))
-            if run >= 3 and has_from and not _forward_before(run_start):
-                cuts.append(run_start)
-                break
+            if run >= 3 and not _forward_before(run_start):
+                # A reply header names its sender by email address; an Exchange
+                # one may show only a display name ("From: Smith, Jane"), so a
+                # full From/Sent-or-Date/Subject block counts too, but only in
+                # an RE: reply or after the message's own fresh words (a memo's
+                # block at the very start of a body is the memo's own).
+                full = 'from' in names and 'subject' in names and bool(names & {'sent', 'date'})
+                fresh_before = bool(head[body_start:run_start].strip())
+                if has_from or (full and (_is_reply_subject(subj) or fresh_before)):
+                    cuts.append(run_start)
+                    break
         elif line.strip():
             run = 0
     for hit in _UNDERSCORE_RULE_RE.finditer(head):
@@ -1370,33 +1388,18 @@ def _in_item_thread(item, m, corpus):
     return False
 
 
-_FREE_MAIL = frozenset({
-    'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com',
-    'me.com', 'aol.com', 'msn.com', 'comcast.net', 'verizon.net', 'att.net', 'protonmail.com'})
-
-
-def _from_item_source_sender(item, m, corpus, allow_domain=False):
+def _from_item_source_sender(item, m, corpus):
     """True when the message comes from the exact address of one of the emails
-    the item already rests on, or, with `allow_domain`, from the same
-    non-free-mail domain (a school sends many unrelated notices, so a domain
-    alone never ties a close or cancel)."""
+    the item already rests on. (A domain never ties anything: a school sends
+    many unrelated notices.)"""
     addr = sender_address(m)
     if not addr or '@' not in addr:
         return False
-    domain = addr.rsplit('@', 1)[1]
     ids = list(item.get('sources') or []) + [
         (f or {}).get('msg_id') for f in (item.get('facts') or {}).values() if f]
     for sid in ids:
         other = corpus.get(sid)
-        if not other or other.get('id') == m.get('id'):
-            continue
-        theirs = sender_address(other)
-        if not theirs or '@' not in theirs:
-            continue
-        if theirs == addr:
-            return True
-        their_domain = theirs.rsplit('@', 1)[1]
-        if allow_domain and their_domain == domain and domain not in _FREE_MAIL:
+        if other and other.get('id') != m.get('id') and sender_address(other) == addr:
             return True
     return False
 
@@ -1419,19 +1422,22 @@ def _names_item_day(item, sentence, m):
     return False
 
 
-def tied_to_item(item, m, q, ctx, corpus, allow_day=False, allow_domain=False):
+def tied_to_item(item, m, q, ctx, corpus, allow_day=False, allow_address=False):
     """Is this message's quoted sentence (or its subject) about this item?
-    It is when the sentence or subject shares a distinctive title word, or
-    the message is already one of the item's emails, in their thread, or from
-    the exact address of one of them. For a stated move, `allow_day` also
-    accepts a sentence that names the item's own date or weekday and
-    `allow_domain` a sender on the same (non-free-mail) domain."""
+    It is when the sentence or subject shares a distinctive title word, or the
+    message is already one of the item's emails or in their thread. For a
+    stated move only, `allow_day` also accepts a sentence that names the
+    item's own date or weekday, and `allow_address` a message from the exact
+    address of one of the item's source emails. A sender's address or domain
+    alone never ties a close or cancel."""
     if not m:
         return False
     sentence = sentence_around(q, m) or str(q or '')
     if _shares_title_word(item.get('title') or '', f"{sentence} {m.get('subject', '')}", ctx):
         return True
-    if _in_item_thread(item, m, corpus) or _from_item_source_sender(item, m, corpus, allow_domain):
+    if _in_item_thread(item, m, corpus):
+        return True
+    if allow_address and _from_item_source_sender(item, m, corpus):
         return True
     return bool(allow_day and _names_item_day(item, sentence, m))
 
@@ -1676,9 +1682,11 @@ def _same_as_ok(target, a, ctx):
 
 
 _CLOSE_STATUS_RE = re.compile(
-    r"\b(?:done|completed?|received|submitted|paid|registered|confirmed|confirmation|"
+    r"\b(?:done|completed?|received|submitted|paid|registered|confirmed|"
+    r"confirmation of your|registration confirmation|confirmation for|"
     r"payment (?:received|made|processed|complete)|registration (?:is )?(?:complete|confirmed|received)|"
-    r"you(?:'re| are) (?:all set|registered|confirmed|signed up|enrolled)|all set|full|closed|sold out|"
+    r"you(?:'re| are) (?:all set|registered|confirmed|signed up|enrolled)|all set|closed|sold out|"
+    r"(?:is|are|now|already) full|at capacity|"
     r"filled|signed up|enrolled|booked|reserved|rsvp'?d|"
     r"(?:rsvp|reply|response|form|order|payment|registration)\b[^.!?]{0,30}\b(?:has|have|was|were|is)\b[^.!?]{0,15}"
     r"\b(?:been )?(?:sent|received|recorded|processed|complete|submitted)|"
@@ -1686,7 +1694,16 @@ _CLOSE_STATUS_RE = re.compile(
     r"order (?:is )?complete|got it|"
     r"thank(?:s| you) for (?:your |the )?(?:rsvp|registration|payment|response|reply|form|submitting|"
     r"signing|sending|order)|no longer needed|already (?:did|done|sent|paid|signed|returned)|"
-    r"is over|has ended|unsubscribe\w*|remove me|not interested)\b", re.I)
+    r"is over|has ended)\b", re.I)
+# Opting out is a status too ("not interested" is the status itself, so a
+# negation does not cancel it).
+_OPTOUT_RE = re.compile(r"\b(?:unsubscribe\w*|remove me|not interested)\b", re.I)
+# A negation, a request or a promise of something later governs a status word
+# in the same clause: "not yet received", "please pay", "will follow once we get".
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|yet to|still (?:need|waiting|owe)\w*|missing|outstanding|pending|waiting (?:for|on)|"
+    r"will follow|will be|to be|should be|must be|needs? to be|once|if|until|unless|please|kindly|"
+    r"reminder to|remember to|don't forget|make sure)\b|n't\b", re.I)
 # Her own sent reply is the action: it needs a reply-shaped word, and the tie
 # to the item below.
 _OWNER_REPLY_RE = re.compile(
@@ -1694,9 +1711,22 @@ _OWNER_REPLY_RE = re.compile(
     r"coming|come|going|there|sorry|unable|decline\w*|regret|can't|cannot|sent|attached|signed|submitted|"
     r"paid|done|confirm\w*|register\w*|booked|thank(?:s| you)|unsubscribe\w*|remove me|"
     r"not interested)\b", re.I)
+_CLAUSE_SPLIT_RE = re.compile(r"[.!?;\n]|\b(?:but|however|although)\b", re.I)
 _CANCEL_STATUS_RE = re.compile(
     r"\b(?:cancel\w*|postpon\w*|called off|no longer (?:happening|being held|taking place)|"
     r"(?:will )?not (?:be )?(?:held|happening|taking place))\b", re.I)
+
+
+def _says_done(q, owner):
+    """Does the quote SAY the thing is done? A status word counts only in a
+    clause with no negation, request or promise of something later. Her own
+    reply is the action, so it needs only a reply-shaped word."""
+    if _OPTOUT_RE.search(q):
+        return True
+    for clause in _CLAUSE_SPLIT_RE.split(q):
+        if _CLOSE_STATUS_RE.search(clause) and not _NEGATION_RE.search(clause):
+            return True
+    return bool(owner and _OWNER_REPLY_RE.search(q))
 
 
 def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
@@ -1726,7 +1756,7 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
         if act == 'cancel':
             said = _CANCEL_STATUS_RE.search(q)
         else:
-            said = _CLOSE_STATUS_RE.search(q) or (owner and _OWNER_REPLY_RE.search(q))
+            said = _says_done(q, owner)
         if not said:
             ok, why = False, 'the quote does not say it is ' + ('canceled' if act == 'cancel' else 'done')
         elif not tied_to_item(item, m, q, ctx, corpus):
@@ -1843,7 +1873,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
             # reader's own "moved" claim is not evidence), and a changed fact
             # must come from words about THIS item.
             src_msg = corpus.get(rec['msg_id']) or {}
-            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True, allow_domain=True)
+            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True, allow_address=True)
             stated = bool(MOVE_WORDS.search(rec['quote']))
             if fld == 'repeat' and not tied:
                 log['rejected'].append((title, 'repeat change is not tied to this item; kept old'))
@@ -2394,10 +2424,19 @@ def _naive_local(dt):
     return datetime.fromtimestamp(dt.timestamp())
 
 
-def _count_window_ids(gmail, lo, hi, now_utc, skip, limit):
-    """How many messages (not in `skip`) Gmail lists in [lo, hi], counted from
-    message ids alone: no detail, attachment or vision call. Stops paging once
-    the count passes `limit`."""
+GATHER_HEADROOM = 20            # slices are sized this far under the cap (mail arrives meanwhile)
+FETCH_FAIL_DAYS = 3             # days a message may fail its detail fetch before it is flagged and passed
+
+
+def _gather_limit():
+    """The most mail a slice may list: the cap less some headroom."""
+    return max(1, GATHER_CAP - min(GATHER_HEADROOM, GATHER_CAP // 5))
+
+
+def _list_window(gmail, lo, hi, now_utc, skip, limit):
+    """Message ids and thread ids Gmail lists in [lo, hi], from `messages.list`
+    alone: no detail, attachment or vision call. Stops paging once more than
+    `limit` messages outside `skip` have been seen."""
     from gmail_client import _execute_read
     after_ts = int(lo.timestamp())
     try:
@@ -2407,14 +2446,35 @@ def _count_window_ids(gmail, lo, hi, now_utc, skip, limit):
         query = f'after:{after_ts} -category:social'
     if hi < now_utc:
         query += f' before:{int(hi.timestamp())}'
-    n, token = 0, None
+    rows, fresh, token = [], 0, None
     while True:
         resp = _execute_read(gmail.service.users().messages().list(
             userId='me', q=query, maxResults=200, pageToken=token))
-        n += sum(1 for m in (resp.get('messages') or []) if str(m.get('id') or '') not in skip)
+        for m in (resp.get('messages') or []):
+            mid = str(m.get('id') or '')
+            if not mid:
+                continue
+            rows.append({'id': mid, 'threadId': str(m.get('threadId') or mid)})
+            if mid not in skip:
+                fresh += 1
         token = resp.get('nextPageToken')
-        if n > limit or not token:
-            return n
+        if fresh > limit or not token:
+            return rows
+
+
+def _count_window_ids(gmail, lo, hi, now_utc, skip, limit):
+    """How many listed messages (not in `skip`) fall in [lo, hi]."""
+    return sum(1 for r in _list_window(gmail, lo, hi, now_utc, skip, limit) if r['id'] not in skip)
+
+
+def _message_time(gmail, mid):
+    """The time Gmail gives a message (no body), or None."""
+    try:
+        from gmail_client import _execute_read
+        got = _execute_read(gmail.service.users().messages().get(userId='me', id=mid, format='minimal'))
+        return datetime.fromtimestamp(int(got['internalDate']) / 1000.0, tz=timezone.utc)
+    except Exception:
+        return None
 
 
 def _default_gather_new(ctx, store, now_utc, children=None):
@@ -2422,13 +2482,18 @@ def _default_gather_new(ctx, store, now_utc, children=None):
     only GATHER_CAP messages, so a window with more than that would lose its
     OLDEST mail. The window is therefore sized from message ids alone (cheap
     listings, no detail fetch) and narrowed from the cursor forward: the older
-    half first, an empty older slice skipped over, until a slice fits. Only
-    that slice is then fetched in full, and messages the reader already has a
-    decision for are not fetched at all. `ctx.gather_end` says how far this
-    read reaches: the caller treats nothing after it as new and moves the
-    cursor no further."""
+    half first, an empty older slice stepped over exactly (the next slice
+    starts where it ended), until a slice fits with some headroom. Only that
+    slice is then fetched in full, and messages the reader already has a
+    decision for are not fetched at all (their ids are kept so a decided
+    thread-mate can still be shown as context). A listed message whose detail
+    could not be fetched is reported in `ctx.fetch_failed` so the caller holds
+    the cursor in front of it. `ctx.gather_end` says how far this read
+    reaches: the caller treats nothing after it as new and moves the cursor no
+    further."""
     import oneshot_digest as od
     ctx.gather_end, ctx.gather_unresolved = None, False
+    ctx.fetch_failed, ctx.decided_context = {}, {}
     cursor = store.get('cursor')
     days = 2
     if cursor:
@@ -2439,27 +2504,47 @@ def _default_gather_new(ctx, store, now_utc, children=None):
     gmail = _gmail_without_vision(ctx.user_id)
     skip = {str(k) for k in (store.get('decisions') or {})}
     lo, hi = now_utc - timedelta(days=days), now_utc
+    limit = _gather_limit()
     fits = False
     for _attempt in range(GATHER_ATTEMPTS):
-        n = _count_window_ids(gmail, lo, hi, now_utc, skip, GATHER_CAP)
-        if n > GATHER_CAP:
+        n = _count_window_ids(gmail, lo, hi, now_utc, skip, limit)
+        if n > limit:
             hi = lo + (hi - lo) / 2                    # too much: the older half first
         elif n == 0 and hi < now_utc:
-            lo, hi = hi - timedelta(seconds=1), now_utc   # nothing there: move forward
+            lo, hi = hi, now_utc                       # nothing there: start where it ended
         else:
             fits = True
             break
     ctx.gather_unresolved = not fits
     if not fits:
         return []
-    kwargs = dict(cap=GATHER_CAP, gmail_client=gmail,
-                  exclude_email=lambda email: od._is_roundup_email(email, ctx.email))
+    # hi is frozen now: the fetch is told the same instant the listing used.
+    excluded = set()
+
+    def exclude(email):
+        gone = od._is_roundup_email(email, ctx.email)
+        if gone:
+            excluded.add(str(email.get('gmail_id') or ''))
+        return gone
+    kwargs = dict(cap=GATHER_CAP, gmail_client=gmail, exclude_email=exclude, now=_naive_local(hi))
     if skip:
         kwargs['skip_ids'] = skip
     if hi < now_utc:
-        kwargs.update(before_days=0, now=_naive_local(hi))
+        kwargs['before_days'] = 0
         ctx.gather_end = hi
     emails = od._fetch_window_emails(ctx.user_id, (hi - lo).total_seconds() / 86400.0, **kwargs)
+    # Who was listed but neither returned nor deliberately left out? A detail
+    # fetch that quietly failed must hold the cursor, not drop the message.
+    try:
+        rows = _list_window(gmail, lo, hi, now_utc, skip, limit + GATHER_HEADROOM)
+        got = {str(e.get('gmail_id') or '') for e in emails}
+        for r in rows:
+            if r['id'] in skip:
+                ctx.decided_context.setdefault(r['threadId'], []).append(r['id'])
+            elif r['id'] not in got and r['id'] not in excluded:
+                ctx.fetch_failed[r['id']] = _message_time(gmail, r['id'])
+    except Exception as e:
+        _log(f'could not re-list the window to check the fetch (non-fatal): {type(e).__name__}')
     return _augment(emails, ctx)
 
 
@@ -2799,6 +2884,71 @@ def _finish_cold_batch(store, cold, idx, as_of):
 
 
 UNREADABLE_DAYS = 3             # days of unreadable answers before the batch is split
+CONTEXT_FETCH_MAX = 30          # decided thread-mates fetched as context in one run
+
+
+def _hold_before_times(store, times):
+    """Keep the cursor one second before the oldest of `times`."""
+    if not times:
+        return
+    bound = _utc(min(times) - timedelta(seconds=1))
+    if store.get('cursor') and store['cursor'] > bound:
+        store['cursor'] = bound
+
+
+def note_fetch_failures(store, ctx, day, report):
+    """Messages Gmail listed but whose detail could not be fetched. Each holds
+    the cursor in front of it (it is neither read nor passed); one that fails
+    on FETCH_FAIL_DAYS different days is flagged and passed. Returns the
+    times the cursor must stay in front of."""
+    fails = store.setdefault('fetch_fails', {})
+    failed = dict(getattr(ctx, 'fetch_failed', None) or {})
+    for mid in [k for k in fails if k not in failed]:
+        fails.pop(mid, None)                 # it came through this time
+    held = []
+    for mid, when in failed.items():
+        rec = fails.setdefault(mid, {'days': 0, 'last_day': None})
+        if rec['last_day'] != day:
+            rec['days'] += 1
+            rec['last_day'] = day
+        if rec['days'] >= FETCH_FAIL_DAYS:
+            store.setdefault('flagged_msgs', {})[mid] = {
+                'subject': None, 'from': None, 'fails': rec['days'], 'why': 'detail fetch failed'}
+            fails.pop(mid, None)
+            report['flagged_fetch_failed'] = report.get('flagged_fetch_failed', 0) + 1
+            continue
+        held.append(when or (datetime.now(timezone.utc) - timedelta(days=COLD_DAYS)))
+    if failed:
+        report['fetch_failed'] = len(failed)
+    return held
+
+
+def load_decided_context(ctx, new, corpus, fetch_original):
+    """Thread-mates of NEW mail that the reader already decided were not
+    fetched with the window. They are put back in the corpus as context only
+    (from the encrypted originals when there is a copy, else one fetch each,
+    bounded), so a bare "Yes!" reply keeps the invitation it answers. They are
+    never new: the reader is not asked to decide them again."""
+    threads = {m['thread_id'] for m in new.values()}
+    wanted = []
+    for t in threads:
+        wanted.extend(i for i in (ctx.decided_context or {}).get(t, []) if i not in corpus)
+    got = fetched = 0
+    for mid in wanted[:CONTEXT_FETCH_MAX * 2]:
+        m = cache_get(ctx.user_id, mid, ctx.tz)
+        if m is None and fetched < CONTEXT_FETCH_MAX and fetch_original is not None \
+                and not mid.startswith(sl._NO_FETCH_PREFIXES):
+            fetched += 1
+            try:
+                em = fetch_original(mid)
+                m = make_msg(em, ctx.tz) if em else None
+            except Exception as e:
+                _log(f'could not fetch thread context {mid}: {type(e).__name__}')
+                m = None
+        if m is not None and not m.get('ours'):
+            corpus[mid] = m
+            got += 1
+    return {'wanted': len(wanted), 'loaded': got}
 
 
 def _hold_before(store, msgs):
@@ -2869,6 +3019,7 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
         _log(f'parent actions unreadable (non-fatal): {type(e).__name__}')
     report['parent_closed'] = mark_parent_decisions(store, actions, local_date)
     ctx.gather_end, ctx.gather_unresolved = None, False
+    ctx.fetch_failed, ctx.decided_context = {}, {}
     emails = (gather_new or _default_gather_new)(ctx, store, now_utc)
     if ctx.gather_unresolved:
         # Even a thin slice held more mail than one read can take: reading the
@@ -2899,6 +3050,8 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
     report['emails'] = {'gathered': len(gathered), 'new': len(new), 'skipped': skipped}
     src = fetch_sources(store, corpus, ctx, as_of, fetch_original)
     report['sources'] = {k: (v if not isinstance(v, list) else len(v)) for k, v in src.items()}
+    report['thread_context'] = load_decided_context(ctx, new, corpus, fetch_original)
+    held_times = note_fetch_failures(store, ctx, local_date, report)
     log = None
     if new:
         parent_lines = sl._parent_action_lines(actions)[:60]
@@ -2928,12 +3081,13 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
             # Mail set aside this run (too big a bundle, or a halved batch) was
             # never shown to the reader: the cursor stays one second before it.
             _hold_before(store, [corpus[i] for i in deferred if i in corpus])
-        elif end is not None and adv['stopped_at'] is None:
+        elif end is not None and adv['stopped_at'] is None and not held_times:
             _reach(store, end)
     else:
         report['reader'] = 'skipped: no new mail'
-        if end is not None:
+        if end is not None and not held_times:
             _reach(store, end)
+    _hold_before_times(store, held_times)
     record_message_meta(store, corpus)
     remember_cached(store, corpus, as_of)
     report['cache_pruned'] = prune_cache(store, as_of)
@@ -3048,7 +3202,7 @@ _REPORT_KEEP = (
     'stop_reason', 'usage', 'prompt_chars', 'messages_shown', 'deferred_new', 'rows', 'expired',
     'parent_closed', 'emails', 'sources', 'cold_batch', 'cold_plan', 'cold_messages', 'cache_pruned',
     'truncated_answer', 'unreadable_answer', 'note', 'pictures_not_read', 'batch_limit', 'batch_halved_to',
-    'flagged_unreadable', 'dry_run', 'skipped', 'reader', 'gather',
+    'flagged_unreadable', 'thread_context', 'fetch_failed', 'flagged_fetch_failed', 'dry_run', 'skipped', 'reader', 'gather',
     'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',
     'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'store', 'store_after')
 
