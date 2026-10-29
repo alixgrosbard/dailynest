@@ -235,6 +235,22 @@ class FakeDB:
     def get_user_children(self, user_id):
         return [{'name': 'Charlie Smith'}]
 
+    def get_week_ahead_events(self, user_id, as_of=None, horizon_days=None):
+        """The real query's window and hidden / dismissed filters (the
+        roster filter and dedupe are covered against the real Database)."""
+        end = (dt.date.fromisoformat(as_of) +
+               dt.timedelta(days=(horizon_days or 60) + 1)).isoformat()
+        c = sqlite3.connect(self.path)
+        c.row_factory = sqlite3.Row
+        try:
+            rows = c.execute(
+                "SELECT * FROM pending_events WHERE user_id = ? AND start_time >= ? "
+                "AND start_time < ? AND dismissed_at IS NULL AND hidden_at IS NULL "
+                "ORDER BY start_time", (user_id, as_of, end)).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            c.close()
+
 
 GOOD = '18f3a9c2b1d4e5f6'
 
@@ -552,7 +568,7 @@ def test_apply_writes_the_reviewed_report_and_undo_restores(world):
     dry = t.undo_run(db, store, 'r1', execute=False)
     assert dry['rows'][0]['result'] == 'would_restore'
     assert _deadline(world, 'a1') == '2026-10-17'
-    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 1 and _deadline(world, 'a1') == '2026-10-31 23:59'
     assert t.undo_run(db, store, 'nope', execute=True)['error']
@@ -598,7 +614,7 @@ def test_the_edit_cannot_slip_between_the_check_and_the_write(world):
     assert _apply(db, store, run_id='r2')['applied'] == 1
     db._connection = lambda: (_sql(world, "UPDATE action_items SET deadline='2026-10-25' "
                                           "WHERE item_id='a1'") or real())
-    out = t.undo_run(db, store, 'r2', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r2', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 0 and out['rows'][0]['result'] == 'skipped_changed_since'
     db._connection = real
@@ -627,7 +643,7 @@ def test_apply_and_undo_respect_the_quiet_window_and_letters_in_flight(world):
                       'in_flight': lambda d: (0, '')}, 'outside_quiet_window'),
                     ({'now_fn': lambda: NOW, 'in_flight': lambda d: (2, '')},
                      'paused_for_letters')):
-        out = t.undo_run(db, store, 'r1', execute=True, log=lambda *_: None, **kw)
+        out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, log=lambda *_: None, **kw)
         assert out['stopped'] == why and out['restored'] == 0
     assert t.undo_run(db, store, 'r1', execute=True)['error'] == 'gate_missing'
     assert _deadline(world, 'a1') == '2026-10-17'
@@ -1034,7 +1050,7 @@ def _scan_into(world, store):
 
 
 def _undo_and_check(world, db, store):
-    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 1 and _deadline(world, 'a1') == ORIGINAL, out
     # nothing else about the row changed
@@ -1096,7 +1112,7 @@ def test_interrupted_after_the_report_is_saved_then_undo(world):
     assert _apply(db, store)['applied'] == 0
     _undo_and_check(world, db, store)
     # a second undo is a no-op, never a second write
-    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 0 and out['rows'][0]['result'] == 'already_restored'
 
@@ -1164,7 +1180,7 @@ def test_a_parent_typing_the_same_date_between_check_and_write_is_not_ours(world
         {'user_id': 'u1', 'item_id': 'a1', 'old': ORIGINAL, 'new': '2026-10-17',
          'identity': _identity(), 'state': 'applied', 'token': 'forged'}])
     for execute in (False, True):
-        out = t.undo_run(db, store, 'r1', execute=execute, in_flight=lambda d: (0, ''),
+        out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=execute, in_flight=lambda d: (0, ''),
                          now_fn=lambda: NOW, log=lambda *_: None)
         assert out['restored'] == 0
         assert out['rows'][0]['result'] == 'skipped_not_written_by_this_run'
@@ -1224,7 +1240,7 @@ def test_a_committed_write_is_recovered_only_by_its_own_record(world):
     again = _apply(db, store)
     assert again['recovered'] == 0
     assert again['rows'][0]['result'] == 'changed_since_scan'
-    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 0
     assert out['rows'][0]['result'] == 'skipped_not_written_by_this_run'
@@ -1239,7 +1255,7 @@ def test_undo_consumes_the_ownership_record_in_the_same_transaction(world):
     assert _owner_records(world) == []
     # the parent then types the same day again: a second undo cannot touch it
     _sql(world, "UPDATE action_items SET deadline='2026-10-17' WHERE item_id='a1'")
-    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 0 and _deadline(world, 'a1') == '2026-10-17'
 
@@ -1267,7 +1283,7 @@ def test_a_changed_row_also_blocks_undo(world):
     db = _scan_into(world, store)
     assert _apply(db, store)['applied'] == 1
     _sql(world, "UPDATE action_items SET task='Something else entirely' WHERE item_id='a1'")
-    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+    out = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, in_flight=lambda d: (0, ''),
                      now_fn=lambda: NOW, log=lambda *_: None)
     assert out['restored'] == 0 and out['rows'][0]['result'] == 'skipped_changed_since'
     assert _deadline(world, 'a1') == '2026-10-17'
@@ -1395,12 +1411,172 @@ def test_ownership_record_lives_in_the_same_database_as_the_deadline(tmp_path):
     assert out['applied'] == 1
     key = 'todo_deadline_cleanup:own:r1:u1:a1'
     assert db.get_app_state(key) is not None
-    undo = t.undo_run(db, store, 'r1', execute=True, **{k: v for k, v in kw.items() if k != 'log'})
+    undo = t.undo_run(db, store, 'r1', force_undo_unverified=True, execute=True, **{k: v for k, v in kw.items() if k != 'log'})
     assert undo['restored'] == 1
     assert db.get_app_state(key) is None
     with db._connection() as c:
         assert c.execute("SELECT deadline FROM action_items WHERE item_id='a1'").fetchone()[0] \
             == '2026-10-31 23:59'
+
+
+# ---- Astra, 7:19am Oct 29: four more holes ---------------------------------
+
+AST_MUSEUM = dict(task='RSVP to the museum trip', cur='2026-11-07', ev='2026-11-07')
+
+
+def _ast_museum(body, **kw):
+    return t.decide(AST_MUSEUM['task'], AST_MUSEUM['cur'], AST_MUSEUM['ev'], body, SENT,
+                    event_title='Museum trip', kid_names=('Charlie Smith',), **kw)
+
+
+def test_a_withdrawal_in_the_next_sentence_holds_the_email():
+    for tail in ('Disregard that instruction.', 'That deadline was wrong.',
+                 'Never mind.', 'You do not need to do that.',
+                 'Ignore the above.', 'Please ignore.',
+                 'Bring a lunch. Wear sneakers. Disregard that instruction.'):
+        d = _ast_museum('Please RSVP to the museum trip by Nov 3. ' + tail)
+        assert d['action'] == 'ambiguous', tail
+        assert d['reason'] == 'withdrawn_or_superseded', tail
+
+
+def test_next_sentences_that_do_not_take_it_back_still_correct():
+    for tail in ('', 'Bring a lunch. Wear sneakers.',
+                 'The bake sale was cancelled.',          # another event
+                 'The picnic was postponed, ignore the picnic reminder.'):
+        d = _ast_museum('Please RSVP to the museum trip by Nov 3. ' + tail)
+        assert d['action'] == 'correct' and d['new'] == '2026-11-03', tail
+
+
+def test_a_withdrawal_beyond_the_window_is_not_read():
+    body = ('Please RSVP to the museum trip by Nov 3. One. Two. Three. '
+            'Disregard that instruction.')
+    assert _ast_museum(body)['action'] == 'correct'
+
+
+def test_the_year_of_the_occurrence_must_match():
+    d = _ast_museum('Please RSVP to the museum trip on November 7, 2027 by '
+                'November 3, 2026.')
+    assert d['action'] == 'ambiguous' and d['reason'] == 'other_occurrence'
+    for body in ('Please RSVP to the museum trip on November 7, 2026 by '
+                 'November 3, 2026.',
+                 'Please RSVP to the museum trip on November 7 by November 3.'):
+        d = _ast_museum(body)
+        assert d['action'] == 'correct' and d['new'] == '2026-11-03', body
+
+
+def _ast_real_party_world(tmp_path, party_child):
+    from database import Database
+    db = Database(str(tmp_path / 'real.db'))
+    uid = db.create_user('f@example.com', 'g-party', 'Pat')
+    db.add_child(uid, 'Charlie Smith')
+    db.add_pending_event('e1', "Charlie's Halloween Party", '2026-10-31 15:00',
+                         child_name=party_child, user_id=uid)
+    db.add_action_item('a1', "RSVP to Charlie's Halloween party", uid,
+                       deadline='2026-10-31 23:59', source_email_id=GOOD)
+    return db, uid
+
+
+def _ast_real_scan(db, uid):
+    store = FakeStore()
+    t.run_cleanup(db, [{'id': uid, 'email': 'f@example.com',
+                        'timezone': 'America/New_York'}],
+                  run_id='r1', store=store, fetch_email=_fetcher(),
+                  in_flight=lambda d: (0, ''), now_fn=lambda: NOW,
+                  today_fn=lambda tz=None: TODAY, log=lambda *_: None)
+    return store, store.get_json(t.REPORT_KEY.format(run_id='r1'))['rows'][0]
+
+
+def _ast_letter_block(db, uid, as_of):
+    import oneshot_digest as od
+    return od.build_remember_block(db, uid, 'f@example.com', as_of, as_of=as_of)
+
+
+def test_a_party_labelled_for_a_child_outside_the_roster_is_held(tmp_path):
+    db, uid = _ast_real_party_world(tmp_path, 'Zoe Other')
+    store, row = _ast_real_scan(db, uid)
+    assert row['decision'] == 'needs_review'
+    assert row['reason'] == 'event_not_selected_next_letter'
+    assert row['proposed_deadline'] == '2026-10-17'
+    assert row['event_survives']['survives'] is False
+    # the real letter really would drop the party after the deadline
+    assert 'Halloween Party' not in _ast_letter_block(db, uid, '2026-10-18')
+    out = t.apply_report(db, store, 'r1', in_flight=lambda d: (0, ''),
+                         now_fn=lambda: NOW, today_fn=lambda tz=None: TODAY,
+                         log=lambda *_: None)
+    assert out['applied'] == 0
+    with db._connection() as c:
+        assert c.execute("SELECT deadline FROM action_items WHERE item_id='a1'"
+                         ).fetchone()[0] == '2026-10-31 23:59'
+        # and nothing was relabelled or unhidden to make it pass
+        assert c.execute("SELECT child_name FROM pending_events WHERE event_id='e1'"
+                         ).fetchone()[0] == 'Zoe Other'
+
+
+def test_the_matching_child_control_is_corrected_and_the_party_stays(tmp_path):
+    db, uid = _ast_real_party_world(tmp_path, 'Charlie Smith')
+    store, row = _ast_real_scan(db, uid)
+    assert row['decision'] == 'correct' and row['new_deadline'] == '2026-10-17'
+    assert row['event_survives']['survives'] is True
+    assert 'Halloween Party' in _ast_letter_block(db, uid, '2026-10-18')
+
+
+def test_a_party_hidden_after_the_scan_blocks_apply_through_the_real_query(tmp_path):
+    db, uid = _ast_real_party_world(tmp_path, 'Charlie Smith')
+    store, row = _ast_real_scan(db, uid)
+    assert row['decision'] == 'correct'
+    with db._connection() as c:
+        c.execute("UPDATE pending_events SET hidden_at='2026-10-13' WHERE event_id='e1'")
+    out = t.apply_report(db, store, 'r1', in_flight=lambda d: (0, ''),
+                         now_fn=lambda: NOW, today_fn=lambda tz=None: TODAY,
+                         log=lambda *_: None)
+    assert out['applied'] == 0
+    assert out['rows'][0]['result'] == 'no_event_row_survives'
+
+
+def test_event_survival_selection_failures_fail_closed(world):
+    class NoSelect(FakeDB):
+        def get_week_ahead_events(self, *a, **k):
+            raise RuntimeError('boom')
+    es = t.event_survival(NoSelect(world), 'u1', 'e1', dt.date(2026, 10, 17))
+    assert es['survives'] is False and es['exists'] is True
+    assert es['why'].startswith('selection_unreadable')
+    assert t.survival_reason(es).startswith('selection_unreadable')
+    assert t.survival_reason({'why': 'event_row_missing'}) == 'no_event_row_survives'
+    # the event on the deadline day itself has nothing left to carry
+    assert t.event_survival(NoSelect(world), 'u1', 'e1',
+                            dt.date(2026, 10, 31))['survives'] is True
+
+
+def test_undo_refuses_without_the_override_and_a_dry_run_says_so(world):
+    db, store, _ = _scan(world)
+    _apply(db, store)
+    assert _deadline(world, 'a1') == '2026-10-17'
+    dry = t.undo_run(db, store, 'r1', execute=False)
+    assert dry['rows'][0]['result'] == 'would_restore'
+    assert dry['rows'][0]['requires_force_undo_unverified'] is True
+    assert 'CANNOT TELL WHO WROTE' in dry['limit']
+    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+                     now_fn=lambda: NOW, log=lambda *_: None)
+    assert out['restored'] == 0 and out['skipped'] == 1
+    assert out['rows'][0]['result'] == 'refused_undo_unverified'
+    assert _deadline(world, 'a1') == '2026-10-17'
+
+
+def test_documented_limit_a_later_edit_back_to_the_repair_value_is_not_seen(world):
+    """Astra's sequence. Without the override the undo does nothing; with it,
+    a person has accepted that undo cannot see the parent's two later edits."""
+    db, store, _ = _scan(world)
+    _apply(db, store)
+    _sql(world, "UPDATE action_items SET deadline='2026-10-22' WHERE item_id='a1'")
+    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+                     now_fn=lambda: NOW, log=lambda *_: None)
+    assert out['restored'] == 0 and _deadline(world, 'a1') == '2026-10-22'
+    _sql(world, "UPDATE action_items SET deadline='2026-10-17' WHERE item_id='a1'")
+    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+                     now_fn=lambda: NOW, log=lambda *_: None)
+    assert out['restored'] == 0 and _deadline(world, 'a1') == '2026-10-17'
+    assert out['rows'][0]['result'] == 'refused_undo_unverified'
+    assert any('force_undo_unverified' in s for s in t.LIMITS)
 
 
 # ---- the route ---------------------------------------------------------------

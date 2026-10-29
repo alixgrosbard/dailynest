@@ -32557,7 +32557,12 @@ def admin_todo_deadline_cleanup():
       ?key=ADMIN_KEY&status=RUN_ID                  -> the run's report JSON
       ?key=ADMIN_KEY&execute=1&run=RUN_ID           -> apply THAT reviewed report's
                                                        'correct' rows (no new scan)
-      ?key=ADMIN_KEY&undo=RUN_ID[&execute=1]        -> restore the old deadlines
+      ?key=ADMIN_KEY&undo=RUN_ID[&execute=1&force_undo_unverified=1]
+                                                    -> restore the old deadlines
+                                                       (executing needs the
+                                                       override: undo cannot
+                                                       detect a later edit
+                                                       back to the same value)
 
     The scan reads Gmail, so it goes on a background thread: one family and
     one email at a time, 02:00-07:00 UTC only, and it stops the moment any
@@ -32604,8 +32609,11 @@ def admin_todo_deadline_cleanup():
             return {'error': 'bad run id'}, 400
 
         def _undo():
-            out = tdc.undo_run(Database(), app_state, undo_id, execute,
-                               in_flight=send_window.digests_in_flight)
+            out = tdc.undo_run(
+                Database(), app_state, undo_id, execute,
+                in_flight=send_window.digests_in_flight,
+                force_undo_unverified=(request.args.get('force_undo_unverified')
+                                       or '').strip() in ('1', 'true', 'yes'))
             print(f'[admin] todo-deadline-cleanup undo run={undo_id} '
                   f'execute={execute} restored={out.get("restored")} '
                   f'skipped={out.get("skipped")} stopped={out.get("stopped")}')

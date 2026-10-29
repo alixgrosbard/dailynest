@@ -606,9 +606,13 @@ def occurrence_check(clause, task, event_title, event_day, event_start,
     core = strip_deadline_phrases(clause, sent_date)
     # An explicit day written in the clause outside its deadline phrase is the
     # occurrence's own day.
+    # The FULL resolved date is compared, year included: "the museum trip on
+    # November 7, 2027" is not the November 7, 2026 trip. A year-less date is
+    # resolved from the email's own day (date_reader), and a resolution that
+    # does not land on the saved event's day is held, never trusted.
     if event_day is not None:
         for h in date_reader.find_dates(core, anchor=_to_date(sent_date)):
-            if h['date'][5:10] != event_day.isoformat()[5:10]:
+            if h['date'][:10] != event_day.isoformat()[:10]:
                 return 'other_occurrence'
     cm = occurrence_marks(core)
     own = _merge_marks(occurrence_marks(task), occurrence_marks(event_title),
@@ -630,6 +634,42 @@ def occurrence_check(clause, task, event_title, event_day, event_start,
                                   for s in _event_sentences(sentences, want)))
         if len(near[kind] | cm[kind]) > 1:
             return 'unbound_occurrence'
+    return None
+
+
+# A withdrawal can sit in the NEXT sentence: "Please RSVP by Nov 3. Disregard
+# that instruction." / "That deadline was wrong." The sentences right after the
+# one that gave the date are read too; one that takes something back and does
+# not clearly talk about a DIFFERENT event holds the whole email.
+FOLLOW_SENTENCES = 3
+_FOLLOWUP_TAKEBACK_RE = re.compile(
+    r"\b(?:never\s*mind|forget\s+(?:it|that|this|about)|please\s+ignore|"
+    r"(?:is|are|was|were)\s+(?:no\s+longer|not)\s+(?:valid|needed|required|"
+    r"applicable|in\s+effect)|void)\b", re.I)
+_BACKREF_RE = re.compile(
+    r"\b(?:that|this|it|those|these|them|above|previous|earlier|prior|former|"
+    r"original|last)\b", re.I)
+
+
+def later_withdrawal(sentences, index, task, event_title, kid_names=()):
+    """The sentence within FOLLOW_SENTENCES after `sentences[index]` that takes
+    that instruction back, else None. A takeback is a withdrawal / correction
+    sentence (see _WITHDRAWN_RE), a "never mind", or a negation that points
+    back ("you do not need to do that"). It is set aside only when it clearly
+    describes ANOTHER kind of event (the bake sale was cancelled) and points
+    back at nothing; an unclear reference holds."""
+    kids = _kid_set(kid_names)
+    own = _tokens(task, kids) | _tokens(event_title, kids)
+    for s in sentences[index + 1:index + 1 + FOLLOW_SENTENCES]:
+        takes_back = (is_withdrawn(s) or bool(_FOLLOWUP_TAKEBACK_RE.search(s))
+                      or (is_negated(s) and bool(_BACKREF_RE.search(s))))
+        if not takes_back:
+            continue
+        have = _tokens(s, kids)
+        other_event = (have & EVENT_NOUNS) - own
+        if other_event and not (have & own - EVENT_NOUNS):
+            continue
+        return s
     return None
 
 
@@ -666,8 +706,9 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
     days = {}        # date -> first quoting sentence
     withdrawn = {}   # date|None -> first withdrawing sentence about this obligation
     why = {}         # reason -> first quoting sentence (nothing qualified)
+    day_at = {}      # date -> index of the sentence that gave it
     sentences = split_sentences(body)
-    for sentence in sentences:
+    for si, sentence in enumerate(sentences):
         negated = is_negated(sentence)
         retracted = is_withdrawn(sentence)
         for clause in clauses_of(sentence):
@@ -702,7 +743,15 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
                 why.setdefault('not_a_statement', sentence)
                 continue
             for day, _cue in cued:
-                days.setdefault(day, sentence)
+                if day not in days:
+                    days[day] = sentence
+                    day_at[day] = si
+
+    # The instruction may be taken back in the sentences right after it.
+    for day, si in day_at.items():
+        later = later_withdrawal(sentences, si, task, event_title, kid_names)
+        if later:
+            withdrawn.setdefault(day, later)
 
     if withdrawn:
         seen = {d for d in list(days) + list(withdrawn) if d is not None}
@@ -1001,24 +1050,93 @@ LIMITS = (
     'to-do is not listed), so each correction shortens how long it shows.',
     'An unanswered RSVP is NOT kept on the to-do list after its deadline '
     '(founder decision 2026-10-29): the event itself keeps showing as an '
-    'ordinary event. Each correction row states whether its event row exists '
-    'and stays listed; with none, the row is held for a person.',
+    'ordinary event. Each correction row states whether its event is returned '
+    'by the same stored-event query the letter uses, as of the day after the '
+    'corrected deadline; if it is not, the row is held for a person.',
+    'UNDO CANNOT TELL WHO WROTE THE CURRENT VALUE LAST. The to-do list has no '
+    'edit-time column and not every edit path leaves a trace, so if a parent '
+    'changes a corrected deadline and later sets it back to the very value this '
+    'run wrote, undo would still restore the old value over her choice. Undo '
+    'therefore refuses to execute unless force_undo_unverified=1 is passed '
+    'after a person has read the would-restore rows.',
 )
 
+def _same_title(a, b):
+    return ' '.join(str(a or '').lower().split()) == ' '.join(str(b or '').lower().split())
+
+
+def _selected_for_next_letter(db, user_id, event_id, title, day, new_day):
+    """Run the query the letter itself uses for stored events
+    (`get_week_ahead_events`, then `build_remember_block`'s own title / window /
+    cap rules) as of the day AFTER the corrected deadline, and say whether this
+    event is in what comes back. That query drops hidden and dismissed rows,
+    rows labelled for a child the family has not registered, and rows outside
+    the window, so a stored row existing proves nothing. Returns
+    (ok, why). Fails closed."""
+    as_of = new_day + _dt.timedelta(days=1)
+    days_out = (day - as_of).days
+    try:
+        import oneshot_digest as od
+        horizon = int(od.REMEMBER_EVENT_HORIZON_DAYS)
+        cap = int(od.REMEMBER_OPEN_CAP)
+    except Exception:  # noqa: BLE001 - cannot read the letter's own rules
+        return False, 'letter_rules_unreadable'
+    # Wide enough to reach the event itself, so a far-off event is judged by
+    # the filters, not by being far away today.
+    ask = max(horizon, days_out + 1)
+    try:
+        rows = list(db.get_week_ahead_events(
+            user_id, as_of=as_of.isoformat(), horizon_days=ask) or [])
+    except Exception as e:  # noqa: BLE001 - fail closed
+        return False, f'selection_unreadable:{type(e).__name__}'
+    pos = 0
+    for ev in rows:
+        if not str(ev.get('title') or '').strip():
+            continue
+        ev_day = str(ev.get('start_time') or '')[:10]
+        if days_out <= horizon:
+            if not od._date_within_horizon(ev_day, as_of.isoformat(), horizon):
+                continue
+            pos += 1
+        is_it = (str(ev.get('event_id') or '') == str(event_id or '') or
+                 (ev_day == day.isoformat() and _same_title(ev.get('title'), title)))
+        if is_it:
+            if days_out <= horizon and pos > cap:
+                return False, 'event_beyond_remember_cap'
+            return True, ''
+    return False, 'event_not_selected_next_letter'
+
+
+_SELECTION_WHYS = ('event_not_selected_next_letter', 'event_beyond_remember_cap',
+                   'letter_rules_unreadable')
+
+
+def survival_reason(es):
+    """The held reason for a failed event_survival: the selection failures keep
+    their own name, everything else is 'no_event_row_survives'."""
+    why = (es or {}).get('why') or ''
+    if why in _SELECTION_WHYS or why.startswith('selection_unreadable'):
+        return why
+    return 'no_event_row_survives'
+
+
 def event_survival(db, user_id, event_id, new_day):
-    """Does the to-do's OWN event row still exist and stay listed once the
-    to-do's deadline moves to `new_day`? A corrected RSVP leaves the open-task
-    list after its deadline (founder decision 2026-10-29: the party then shows
-    as an ordinary event), so the event row is what keeps the occasion in the
-    letter. survives = the row exists, is not dismissed or hidden, and its day
-    is on or after the new deadline. Read-only; any error is 'not survives'."""
+    """Does the to-do's OWN event reach the next letters once the to-do's
+    deadline moves to `new_day`? A corrected RSVP leaves the open-task list
+    after its deadline (founder decision 2026-10-29: the party then shows as an
+    ordinary event), so the event is what keeps the occasion in the letter.
+    survives = the row exists, is not dismissed or hidden, its day is on or
+    after the new deadline, AND the real stored-event selection the letter
+    uses, run as of the day after the new deadline, returns it (so an event
+    labelled for a child outside the family's roster is held, never relabelled
+    or unhidden to pass). Read-only; any error is 'not survives'."""
     out = {'event_id': event_id, 'exists': False, 'listed_through': None,
            'survives': False, 'why': ''}
     try:
         with db._connection() as conn:
             cols = _columns(conn, 'pending_events')
             extra = [c for c in ('dismissed_at', 'hidden_at') if c in cols]
-            sel = ', '.join(['start_time'] + extra)
+            sel = ', '.join(['start_time', 'title'] + extra)
             r = conn.execute(
                 f"SELECT {sel} FROM pending_events WHERE event_id = ? AND user_id = ?",
                 (event_id, user_id)).fetchone()
@@ -1030,15 +1148,24 @@ def event_survival(db, user_id, event_id, new_day):
         return out
     out['exists'] = True
     day = _to_date(str(r[0] or '')[:10])
-    if any(v for v in list(r)[1:]):
+    if any(v for v in list(r)[2:]):
         out['why'] = 'event_dismissed_or_hidden'
     elif day is None:
         out['why'] = 'event_undated'
     elif day < new_day:
         out['why'] = 'event_before_new_deadline'
-    else:
+    elif day == new_day:
+        # The event IS the deadline day: nothing remains to carry after it.
         out['listed_through'] = day.isoformat()
         out['survives'] = True
+    else:
+        ok, why = _selected_for_next_letter(db, user_id, event_id, r[1], day,
+                                            new_day)
+        if ok:
+            out['listed_through'] = day.isoformat()
+            out['survives'] = True
+        else:
+            out['why'] = why
     return out
 
 
@@ -1235,7 +1362,7 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                                 # there is no event row to carry it, nothing
                                 # would show: a person decides.
                                 row.update(decision='needs_review',
-                                           reason='no_event_row_survives',
+                                           reason=survival_reason(es),
                                            proposed_deadline=d['new'])
                             else:
                                 row['new_deadline'] = d['new']
@@ -1601,10 +1728,11 @@ def apply_report(db, store, run_id, *, in_flight, now_fn=None, today_fn=None,
             out['skipped'] += 1
             out['rows'].append(res)
             continue
-        if not event_survival(db, r['user_id'], r.get('event_id') or
-                              (r.get('event_survives') or {}).get('event_id'),
-                              new_day)['survives']:
-            res['result'] = 'no_event_row_survives'
+        es = event_survival(db, r['user_id'], r.get('event_id') or
+                            (r.get('event_survives') or {}).get('event_id'),
+                            new_day)
+        if not es['survives']:
+            res['result'] = survival_reason(es)
             out['skipped'] += 1
             out['rows'].append(res)
             continue
@@ -1643,12 +1771,19 @@ def apply_report(db, store, run_id, *, in_flight, now_fn=None, today_fn=None,
 
 
 def undo_run(db, store, run_id, execute, *, in_flight=None, now_fn=None,
-             log=print):
+             log=print, force_undo_unverified=False):
     """Restore the old value for every row this run wrote, each by a
     compare-and-set that only fires if the deadline is still the value the run
     wrote AND the row is still the same to-do (task text, source email) the
     scan saw, so a parent's later edit, done tap or dismissal wins. Executing
-    needs the same quiet window and no-letters-in-flight gate as apply."""
+    needs the same quiet window and no-letters-in-flight gate as apply.
+
+    LIMIT (see LIMITS): the compare-and-set proves the value and the run's
+    ownership record, not that this run is still the LATEST writer. A parent's
+    edit that returns to the run's value is invisible (the table has no
+    revision column and not every edit path leaves a trace), so executing
+    needs `force_undo_unverified=True`; without it the rows are refused and a
+    dry run lists them as needing the override."""
     entries = store.get_json(UNDO_KEY.format(run_id=run_id), None)
     if entries is None:
         return {'error': 'no undo log for that run'}
@@ -1656,7 +1791,9 @@ def undo_run(db, store, run_id, execute, *, in_flight=None, now_fn=None,
     if execute and in_flight is None:
         return {'error': 'gate_missing'}
     out = {'run_id': run_id, 'execute': bool(execute), 'entries': len(entries),
-           'restored': 0, 'skipped': 0, 'stopped': '', 'rows': []}
+           'restored': 0, 'skipped': 0, 'stopped': '', 'rows': [],
+           'force_undo_unverified': bool(force_undo_unverified),
+           'limit': LIMITS[-1]}
     for e in entries:
         row = {'item_id': e['item_id'], 'user_id': e['user_id'],
                'restore_to': e['old']}
@@ -1683,6 +1820,10 @@ def undo_run(db, store, run_id, execute, *, in_flight=None, now_fn=None,
                 out['skipped'] += 1
             elif not execute:
                 row['result'] = 'would_restore'
+                row['requires_force_undo_unverified'] = True
+            elif not force_undo_unverified:
+                row['result'] = 'refused_undo_unverified'
+                out['skipped'] += 1
             else:
                 reason = _write_gate(db, now_fn, in_flight)
                 if reason:
