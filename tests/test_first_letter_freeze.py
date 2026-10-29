@@ -35,6 +35,19 @@ def clear_worker_build_registry():
         flf._in_flight.clear()
 
 
+def _old_letters(db, uid, n=1):
+    """Letters sent weeks ago. log_digest stamps the wall clock, so a letter
+    logged at 4am ET would count as today's letter for a 7am family and
+    make these tests fail only at that hour."""
+    for _ in range(n):
+        db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_history SET sent_at = ? WHERE user_id = ?",
+            ((datetime.now(timezone.utc) - timedelta(days=30))
+             .strftime('%Y-%m-%d %H:%M:%S'), uid))
+
+
 def _mk_user(db, email='frozen@example.com', gid='g-frozen',
              digest_time='07:00', tz='America/New_York'):
     uid = db.create_user(email, gid, 'Frozen Parent')
@@ -1345,8 +1358,7 @@ class TestPrebuild:
     def test_established_family_is_eligible(self, db, monkeypatch):
         self._on(monkeypatch)
         uid = _mk_user(db)
-        for _ in range(20):
-            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        _old_letters(db, uid, 20)
         now = self._now_before_slot(db, uid, 90)
         ok, why = flf.eligible(db, db.get_user(uid), now)
         assert ok, why
@@ -1525,7 +1537,7 @@ class TestPrebuild:
         self._on(monkeypatch)
         uid = _mk_user(db, email='stale@example.com', gid='g-stale')
         db.update_user(uid, onboarding_complete=0)
-        db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        _old_letters(db, uid)
         user = db.get_user(uid)
         assert uid in flf._candidates(db)
         now = self._now_before_slot(db, uid, 90)
