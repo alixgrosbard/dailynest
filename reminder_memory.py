@@ -178,11 +178,10 @@ _ANSWER_RE = re.compile(
     r"(?:we|i)(?:'re|\s+are|'ll|\s+will)\s+(?:be\s+)?attending|"
     r"sign\s+(?:us|me|him|her|them)\s+up|(?:we|i)'?d\s+love\s+to|"
     r"see\s+you\s+(?:there|then)|no,?\s+thank(?:s|\s+you)|"
-    r"(?:can'?t|cannot|can\s+not)\s+(?:make\s+it|come|attend|join)|"
+    r"can'?t\s+(?:make\s+it|come|attend|join)|"
     r"(?:won'?t|will\s+not)\s+be\s+(?:able|there|attending)|"
     r"unable\s+to\s+(?:attend|make|come|join)|regrets|(?:will|must)\s+"
-    r"decline|(?:regretfully|respectfully|sadly)\s+decline)\b",
-    re.IGNORECASE)
+    r"decline)\b", re.IGNORECASE)
 # A reply that has not decided yet.
 _HEDGE_RE = re.compile(
     r"\b(?:check|get\s+back|let\s+you\s+know|not\s+sure|unsure|maybe|"
