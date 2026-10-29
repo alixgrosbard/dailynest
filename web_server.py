@@ -32553,17 +32553,21 @@ def admin_todo_deadline_cleanup():
     saved to-dos forward every morning. A to-do is corrected ONLY when the
     family's own source email proves the day (see todo_deadline_cleanup.py).
 
-      ?key=ADMIN_KEY&user=EMAIL|all             -> dry run (202 + run id)
-      ...&execute=1                             -> apply the 'correct' rows
-      ?key=ADMIN_KEY&status=RUN_ID              -> the run's report JSON
-      ?key=ADMIN_KEY&undo=RUN_ID[&execute=1]    -> restore the old deadlines
+      ?key=ADMIN_KEY&user=EMAIL|all                 -> READ-ONLY scan (202 + run id)
+      ?key=ADMIN_KEY&status=RUN_ID                  -> the run's report JSON
+      ?key=ADMIN_KEY&execute=1&run=RUN_ID           -> apply THAT reviewed report's
+                                                       'correct' rows (no new scan)
+      ?key=ADMIN_KEY&undo=RUN_ID[&execute=1]        -> restore the old deadlines
 
-    The run reads Gmail, so it goes on a background thread: one family and
+    The scan reads Gmail, so it goes on a background thread: one family and
     one email at a time, 02:00-07:00 UTC only, and it stops the moment any
-    digest is in flight. Writes go through update_item_attribution_and_date.
+    digest is in flight. Apply and undo hold the same run lease, the same
+    quiet window and the same letters-in-flight check, and each row is one
+    compare-and-set UPDATE so a parent's edit is never overwritten.
     """
     import threading
     import app_state
+    import send_window
     import todo_deadline_cleanup as tdc
 
     admin_key = request.args.get('key', '')
@@ -32576,20 +32580,57 @@ def admin_todo_deadline_cleanup():
     if status_id:
         if not tdc.RUN_ID_RE.match(status_id):
             return {'error': 'bad run id'}, 400
-        report = app_state.get_json(tdc.REPORT_KEY.format(run_id=status_id), None)
+        report = tdc.report_for_view(app_state, status_id, datetime.utcnow())
         if report is None:
             return {'error': 'no such run'}, 404
         return report
+
+    def _locked(owner, work):
+        """Run `work()` while holding the cleanup lease (one writer or scan
+        at a time); 409 when something else holds it."""
+        if not app_state.acquire_lease(tdc.LOCK_KEY, owner, 15 * 60):
+            return {'error': 'another cleanup run is still going'}, 409
+        try:
+            return work()
+        finally:
+            try:
+                app_state.release_lease(tdc.LOCK_KEY, owner)
+            except Exception:
+                pass
 
     undo_id = (request.args.get('undo') or '').strip()
     if undo_id:
         if not tdc.RUN_ID_RE.match(undo_id):
             return {'error': 'bad run id'}, 400
-        out = tdc.undo_run(Database(), app_state, undo_id, execute)
-        print(f'[admin] todo-deadline-cleanup undo run={undo_id} '
-              f'execute={execute} restored={out.get("restored")} '
-              f'skipped={out.get("skipped")}')
-        return (out, 404) if out.get('error') else out
+
+        def _undo():
+            out = tdc.undo_run(Database(), app_state, undo_id, execute,
+                               in_flight=send_window.digests_in_flight)
+            print(f'[admin] todo-deadline-cleanup undo run={undo_id} '
+                  f'execute={execute} restored={out.get("restored")} '
+                  f'skipped={out.get("skipped")} stopped={out.get("stopped")}')
+            return (out, 404) if out.get('error') == 'no undo log for that run' else out
+
+        if not execute:
+            return _undo()
+        return _locked(f'undo-{undo_id}', _undo)
+
+    run_param = (request.args.get('run') or '').strip()
+    if execute or run_param:
+        if not run_param or not execute:
+            return {'error': 'applying needs both execute=1 and run=<a reviewed '
+                             'dry-run id>'}, 400
+        if not tdc.RUN_ID_RE.match(run_param):
+            return {'error': 'bad run id'}, 400
+
+        def _apply_run():
+            out = tdc.apply_report(Database(), app_state, run_param,
+                                   in_flight=send_window.digests_in_flight)
+            print(f'[admin] todo-deadline-cleanup apply run={run_param} '
+                  f'applied={out.get("applied")} stopped={out.get("stopped")}')
+            return (out, 400) if out.get('error') else out
+
+        return _locked(f'apply-{run_param}', _apply_run)
 
     target = (request.args.get('user') or '').strip()
     if not target:
@@ -32611,9 +32652,8 @@ def admin_todo_deadline_cleanup():
 
     def _work():
         try:
-            import send_window
             tdc.run_cleanup(
-                db, users, run_id=run_id, execute=execute, store=app_state,
+                db, users, run_id=run_id, store=app_state,
                 fetch_email=_inspect_email_light,
                 in_flight=send_window.digests_in_flight)
         except Exception as e:  # noqa: BLE001 - the report must say it died
@@ -32630,13 +32670,14 @@ def admin_todo_deadline_cleanup():
             except Exception:
                 pass
 
-    print(f'[admin] todo-deadline-cleanup start run={run_id} '
-          f'families={len(users)} execute={execute}')
+    print(f'[admin] todo-deadline-cleanup scan start run={run_id} '
+          f'families={len(users)}')
     threading.Thread(target=_work, name=f'todo-deadline-cleanup-{run_id}',
                      daemon=True).start()
     return {'run_id': run_id, 'status': 'started', 'families': len(users),
-            'execute': execute,
-            'note': 'dry run; add &execute=1 to apply' if not execute else 'applying',
+            'execute': False,
+            'note': 'read-only scan; review it, then apply with '
+                    '&execute=1&run=RUN_ID',
             'report': f'/admin/todo-deadline-cleanup?key=...&status={run_id}'}, 202
 
 
