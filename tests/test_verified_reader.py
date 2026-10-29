@@ -3366,6 +3366,7 @@ def test_the_day_is_done_only_after_the_letter_and_report_are_saved(tick_env, mo
 
 def test_artifact_save_failures_make_the_step_fail(db_env, monkeypatch):
     import report_store
+    real_save = od.save_shadow_artifact
     report = {'ok': True, 'stage': 'daily', 'rows': 1, '_html': '<html>letter</html>', '_subject': 'S'}
     # the report cannot be stored
     real_put = report_store.put
@@ -3377,8 +3378,10 @@ def test_artifact_save_failures_make_the_step_fail(db_env, monkeypatch):
     monkeypatch.setattr(od, 'save_shadow_artifact', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
     out2 = vr.save_artifacts(OWNER, report, None)
     assert out2['ok'] is False and any('letter was not saved' in e for e in out2['errors'])
-    # nothing printed (no open items) needs only the report
-    monkeypatch.undo()
+    # nothing printed (no open items) needs only the report. Restore only
+    # what this test patched: undo() would also drop db_env's own patches and
+    # send the saves to the real disk folder (fails on CI).
+    monkeypatch.setattr(od, 'save_shadow_artifact', real_save)
     out3 = vr.save_artifacts(OWNER, {'ok': True, 'stage': 'daily', 'rows': 0, 'note': 'no open, due items to print'}, None)
     assert out3['ok'] is True and 'html' not in out3 and out3.get('json')
     # and everything saved is read back
