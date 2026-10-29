@@ -6,12 +6,12 @@ renewal/recovery writers share the account reservation. Nothing schedules help.
 """
 import argparse
 import hashlib
+import inspect
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
-from types import MethodType
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
@@ -39,8 +39,8 @@ class ReadOnlyDatabase:
             from database_pg import PostgresDatabase as Backend
         else:
             from database import Database as Backend
-        method=getattr(Backend,name)
-        return MethodType(method,self)
+        descriptor=inspect.getattr_static(Backend,name)
+        return descriptor.__get__(self,Backend) if hasattr(descriptor,'__get__') else descriptor
 
 
 def main(argv=None):

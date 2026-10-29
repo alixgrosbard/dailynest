@@ -227,3 +227,24 @@ def test_signed_help_link_keeps_exact_account_and_cycle(temp_db,monkeypatch):
     token=re.search(r'/renew-gmail/([^\s]+)',calls[0]['text_body']).group(1)
     payload=URLSafeTimedSerializer('synthetic-secret',salt='gmail-renewal-v1').loads(token)
     assert payload=={'user_id':uid,'expiry_date':'2026-10-01'}
+
+
+def test_read_only_postgres_adapter_preserves_static_cursor_descriptor(monkeypatch):
+    import db_portable
+    from scripts.gmail_renewal_personal_help import ReadOnlyDatabase
+    calls=[]
+    class Cursor:
+        def execute(self,sql,params):calls.append((sql,params))
+        def fetchone(self):return {'id':'synthetic-user','email':'synthetic@example.com'}
+    class Connection:
+        def cursor(self,**kwargs):
+            assert 'cursor_factory' in kwargs
+            return Cursor()
+        def close(self):calls.append('closed')
+    monkeypatch.setattr(db_portable,'is_postgres',lambda *args:True)
+    monkeypatch.setattr(db_portable,'open_readonly_main',lambda *args:Connection())
+    reader=ReadOnlyDatabase()
+    user=reader.get_user_by_email_ci(' SYNTHETIC@example.com ')
+    assert user['id']=='synthetic-user'
+    assert calls[0][1]==('synthetic@example.com',)
+    assert calls[-1]=='closed'

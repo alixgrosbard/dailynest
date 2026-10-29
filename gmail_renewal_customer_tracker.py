@@ -5,6 +5,7 @@ in-memory snapshot for audits and tests. Returned data contains no tokens,
 message bodies, raw provider payloads, signed URLs, or administration keys.
 Authentication belongs to the route rendering this private report.
 """
+import json
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -123,8 +124,10 @@ def load_customer_tracker_source(db):
         outreach = _read(conn, """SELECT user_id, expiry_date, link_opened_at,
             consent_completed_at FROM gmail_renewal_outreach""")
         sends = _read(conn, """SELECT user_id, campaign, step, episode_id,
-            send_status, provider_message_id, template_version, trigger, created_at FROM lifecycle_sends
-            WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect')""")
+            send_status, provider_message_id, template_version, trigger, created_at,
+            CASE WHEN campaign='gmail_access_reservation' THEN eligibility ELSE NULL END AS reservation_evidence
+            FROM lifecycle_sends
+            WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect','gmail_access_reservation')""")
         events = _read(conn, """SELECT e.resend_message_id, e.user_id, e.recipient_email,
             e.event_type, e.occurred_at FROM email_events e
             WHERE EXISTS (SELECT 1 FROM lifecycle_sends s
@@ -470,6 +473,28 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
         persistent_help = _unresolved_final_help(snapshot, uid, now)
         if persistent_help and row['help']['priority'] != 'urgent':
             row['help'] = persistent_help
+        # Reservation-only uncertainty can exist before a message ledger row.
+        # It is an account hold, never an additional accepted/sent email.
+        row['access_reservation'] = None
+        shared = next((record for record in snapshot.sends[uid]
+                       if record.get('campaign') == 'gmail_access_reservation'
+                       and record.get('step') == 'delivery'
+                       and record.get('episode_id') == 'account'), None)
+        if shared and shared.get('send_status') in ('claimed', 'unknown'):
+            try:
+                evidence = json.loads(shared.get('reservation_evidence') or '{}')
+                episode = evidence.get('episode_id') if isinstance(evidence, dict) else None
+            except (ValueError, TypeError):
+                episode = None
+            row['access_reservation'] = {
+                'status': shared['send_status'], 'created_at': _text(shared.get('created_at')),
+                'episode_id': str(episode) if _stamp(episode) else None}
+            hold = 'access_reservation_needs_review'
+            if hold not in holds:
+                holds.append(hold)
+            row['next_plan'].update(status='held', hold_reason=hold)
+            row['help'] = {'priority': 'urgent' if row['help']['priority'] == 'urgent' else 'review',
+                           'due_at': _text(shared.get('created_at')) or now.isoformat(), 'reason': hold}
         rows.append(row)
     rows.sort(key=lambda r: ({'urgent': 0, 'review': 1, 'none': 2}[r['help']['priority']],
                               r['help']['due_at'] or '', r['email'], r['user_id']))

@@ -525,17 +525,19 @@ def _renewal_customer_help(db, now):
             service = row.get("service") or {}
             help_item = row.get("help") or {}
             reason = (row.get("next_plan") or {}).get("hold_reason")
-            if help_item.get("reason") == "personal_help_needed":
-                reason = "personal_help_needed"
+            if help_item.get("reason") in ("personal_help_needed", "access_reservation_needs_review"):
+                reason = help_item["reason"]
             coverage_case = bool(service.get("billing_entitled_in_app") and not service.get("active"))
             continuing = service.get("eligible_for_outreach")
             if not (continuing or coverage_case):
                 continue
             if not (coverage_case or help_item.get("priority") == "urgent" or reason in
-                    ("personal_help_needed", "send_needs_review", "first_send_time_unknown")):
+                    ("personal_help_needed", "send_needs_review", "first_send_time_unknown", "access_reservation_needs_review")):
                 continue
             state = (row.get("connection") or {}).get("state")
-            if coverage_case:
+            if reason == "access_reservation_needs_review":
+                action = "An access-email reservation has an unconfirmed outcome; review before any retry."
+            elif coverage_case:
                 action = "Stored service entitlement exists, but the app account is inactive; verify coverage."
                 if state == "reauth_required":
                     action += " Gmail also requires reconnection."

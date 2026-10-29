@@ -67,3 +67,39 @@ def test_real_automatic_writer_obeys_existing_help_reservation(temp_db,monkeypat
     assert claim_access_send(temp_db,user_id=uid,episode_id='help-episode',attempt_id='help',now=NOW)
     result=automatic.send_due_renewals(temp_db,now=NOW)
     assert result['sent']==0 and result['held']>=1
+
+
+import pytest
+
+
+@pytest.mark.parametrize('status',['claimed','unknown'])
+def test_shared_uncertainty_without_campaign_receipt_is_visible_and_not_email(temp_db,monkeypatch,status):
+    import email_service
+    import business_report
+    import gmail_renewal_outreach as automatic
+    from gmail_access_delivery import claim_access_send,finish_access_send
+    from gmail_renewal_customer_tracker import build_customer_tracker
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    uid=temp_db.create_user('synthetic@example.com','google-synthetic')
+    temp_db.upsert_user_tokens(uid,'access','refresh')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE users SET onboarding_complete=1,stripe_subscription_id='sub_synthetic',created_at='2026-05-25' WHERE id=?",(uid,))
+        conn.execute("INSERT INTO digest_history(user_id,sent_at,resend_message_id) VALUES(?,'2026-10-28T12:00:00Z','brief')",(uid,))
+        conn.execute("INSERT INTO email_events(event_type,resend_message_id,user_id) VALUES('email.delivered','brief',?)",(uid,))
+    claim=claim_access_send(temp_db,user_id=uid,episode_id='2026-11-25',attempt_id='synthetic-help',now=NOW)
+    if status=='unknown':assert finish_access_send(temp_db,claim,'unknown')
+    monkeypatch.setattr(email_service,'send_customer_email',lambda **kw:pytest.fail('uncertain account sent'))
+    assert automatic.send_due_renewals(temp_db,now=NOW)['sent']==0
+    row=build_customer_tracker(temp_db,now=NOW)['rows'][0]
+    assert row['next_plan']['status']=='held'
+    assert row['next_plan']['hold_reason']=='access_reservation_needs_review'
+    assert 'access_reservation_needs_review' in row['eligibility_holds']
+    assert row['help']['reason']=='access_reservation_needs_review'
+    assert row['help']['priority']=='review'
+    assert row['access_reservation']['status']==status
+    assert row['messages']==[]
+    queue=business_report._renewal_customer_help(temp_db,NOW)
+    assert queue['items'][0]['email']=='synthetic@example.com'
+    assert 'reservation' in queue['items'][0]['action'] and 'before any retry' in queue['items'][0]['action']
+    recap=business_report._renewal_history_for_day(temp_db,NOW.date(),NOW)
+    assert recap['accepted']==0 and recap['delivered']==0
