@@ -672,16 +672,21 @@ def test_events_whose_last_day_passed_and_old_todos_are_not_offered():
     store['items'].update({
         'it0001': _event('it0001', 'Over event', start='2026-10-20'),
         'it0002': _event('it0002', 'Today event', start='2026-10-28'),
-        'it0003': _todo('it0003', 'Long overdue form', deadline='2026-10-20'),
+        'it0003': _todo('it0003', 'Long overdue bring snacks', deadline='2026-10-20'),
         'it0004': _todo('it0004', 'Recently due form', deadline='2026-10-26'),
         'it0005': _todo('it0005', 'No date form'),
+        'it0006': _todo('it0006', 'Long overdue permission form', deadline='2026-10-20'),
+        'it0007': _todo('it0007', 'Long overdue trip fee', deadline='2026-10-20'),
     })
     corpus = {}
     text, maps = vr.build_bundle(store, corpus, [], TODAY, ctx())
-    assert 'Over event' not in text and 'Long overdue form' not in text
+    assert 'Over event' not in text and 'Long overdue bring snacks' not in text
     assert 'Today event' in text and 'Recently due form' in text and 'No date form' in text
+    # an unpaid fee and an unreturned form stay offered, however late
+    assert 'Long overdue permission form' in text and 'Long overdue trip fee' in text
     assert vr.expire_over_items(store, TODAY.date()) == 2
     assert store['items']['it0001']['status'] == 'expired'
+    assert store['items']['it0006']['status'] == 'open' and store['items']['it0007']['status'] == 'open'
 
 
 def test_closed_items_are_listed_so_new_mail_can_link_to_them():
@@ -929,7 +934,8 @@ def test_the_adapter_makes_the_parsed_shape_the_renderer_consumes():
     assert party['gmail_id'] == 'g1' and party['source_email_id'] == 'g1'
     assert party['source_subject'] == 'Maya party'
     todo = parsed['action_items'][0]
-    assert todo['task'] == "RSVP to Maya's party" and todo['deadline'] == '2026-11-04'
+    # "before Nov 4" means the last action day is Nov 3: that is the date the heading carries
+    assert todo['task'] == "RSVP to Maya's party" and todo['deadline'] == '2026-11-03'
     assert todo['child'] == 'Lucie' and todo['gmail_id'] == 'g1'
     assert events['Picture Day']['status'] == 'moved'
     assert ('event', 'it0001', "Maya's birthday party") in meta
@@ -1145,9 +1151,14 @@ def test_a_whole_run_cold_batches_then_the_daily_read_and_the_letter(db_env):
     visible = vr._visible_text(r2['_html'])
     assert r2['_subject'] and "Maya's birthday party" in visible and 'Nov 14' in visible
     assert r2['conservation']['ok'] and r2['write_attempts'] == []
-    # the same day again does nothing (no second paid read)
+    # the letter was never saved (the runner marks that): the same day prints it again from the
+    # store, with no second paid read; once the letter and report are saved the day is done
     r3 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **common)
-    assert r3.get('skipped') and len(calls) == 2
+    assert r3['ok'] and r3.get('rerender') and len(calls) == 2 and r3['conservation']['ok']
+    assert 'Nov 14' in vr._visible_text(r3['_html'])
+    vr.mark_rendered(USER_ID, OWNER, '2026-10-28')
+    r4 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **common)
+    assert r4.get('skipped') and len(calls) == 2
 
 
 def _ok_reader(calls):
@@ -1272,10 +1283,14 @@ def test_off_by_default_does_nothing_and_touches_nothing(monkeypatch):
 
 def test_the_allowlist_can_only_be_narrowed(monkeypatch):
     monkeypatch.delenv('VERIFIED_READER_ACCOUNTS', raising=False)
-    assert vrd.allowed_emails() == vrd.ALLOWLIST
+    # unset: the founder alone, not all three
+    assert vrd.allowed_emails() == {'alixgrosbard@gmail.com'}
     assert vrd.ALLOWLIST == {'alixgrosbard@gmail.com', 'jpkafenbaum@gmail.com', 'beckykatzdavis@gmail.com'}
     monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', 'alixgrosbard@gmail.com, stranger@example.com')
     assert vrd.allowed_emails() == {'alixgrosbard@gmail.com'}              # the stranger is never admitted
+    # the env can pick a friendly FROM the allowlist, never add one outside it
+    monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', 'jpkafenbaum@gmail.com, stranger@example.com')
+    assert vrd.allowed_emails() == {'jpkafenbaum@gmail.com'}
 
 
 def test_the_flag_is_on_the_admin_flag_registry():
@@ -1289,6 +1304,7 @@ def tick_env(db_env, monkeypatch):
     monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
     monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', OWNER)
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
     monkeypatch.setattr(od, 'bakeoff_quiet_now', lambda now=None: True)
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
@@ -1302,7 +1318,7 @@ def tick_env(db_env, monkeypatch):
         return {'ok': True, 'stage': 'daily', 'rows': 5, 'new': 1, 'blanked': [], 'usage': {'estimated_usd': 0.5}}
 
     monkeypatch.setattr(vr, 'run_step', fake_step)
-    monkeypatch.setattr(vr, 'save_artifacts', lambda e, r, s=None, now=None: state['saved'].append(e) or {})
+    monkeypatch.setattr(vr, 'save_artifacts', lambda e, r, s=None, now=None: state['saved'].append(e) or {'ok': True})
     vr.save_store(dict(vr.new_store(USER_ID, OWNER), cold={'status': 'done'}))
     yield state
     if od._BAKEOFF_LOCK.locked():
@@ -1392,12 +1408,13 @@ def test_a_failed_step_is_left_to_retry_next_tick(tick_env, monkeypatch):
 def test_cold_steps_run_one_per_tick_without_the_day_state(db_env, monkeypatch):
     monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
     monkeypatch.setattr(od, 'bakeoff_quiet_now', lambda now=None: True)
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     seen = []
     monkeypatch.setattr(vr, 'run_step', lambda *a, **k: seen.append(1) or {'ok': True, 'stage': 'cold', 'cold_batch': '1 of 3'})
-    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {})
+    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'ok': True})
     db = FakeDb()
     assert vrd.run_scheduled(_utc_at(2), db)['results'][OWNER] == 'cold'
     assert vrd.run_scheduled(_utc_at(2) + timedelta(minutes=15), db)['results'][OWNER] == 'cold'
@@ -1481,6 +1498,7 @@ def test_artifacts_are_kept_under_the_shadow_folder_and_found_again(db_env):
 
 def test_run_now_runs_one_step_keeps_the_artifacts_and_releases_the_lock(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     mail = [email('p1', 20, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>')]
     calls = []
@@ -1693,7 +1711,8 @@ def test_a_move_must_come_from_words_about_this_item():
         return store['items']['it0001']['facts']['start']['value']
     assert attempt('The book fair has moved to Nov 6.', 'Book fair') == '2026-11-20'      # another thing moved
     assert attempt('Picture Day has moved to Nov 6.', 'Reminder') == '2026-11-06'         # the sentence names it
-    assert attempt('It has moved to Nov 6.', 'Picture Day update') == '2026-11-06'        # the subject names it
+    # the subject alone is not the quote naming the item: the old date stays, marked planned
+    assert attempt('It has moved to Nov 6.', 'Picture Day update') == '2026-11-20'
 
 
 # --- 4. times --------------------------------------------------------------
@@ -2088,9 +2107,10 @@ def test_an_unreadable_answers_text_is_never_kept(db_env):
 
 def test_the_last_admin_run_is_stored_encrypted(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     monkeypatch.setattr(vr, 'run_step', lambda *a, **k: {'ok': True, 'stage': 'daily', 'note': "Maya's Secret party"})
-    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {})
+    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'ok': True})
     vrd.run_now(FakeDb(), OWNER, force_hours=True)
     raw = app_state.get(f'verified_reader:last_admin_run:{USER_ID}')
     assert raw.startswith('enc:') and 'Secret' not in raw
@@ -2204,6 +2224,7 @@ def test_a_manual_run_needs_the_flag_and_the_quiet_clock_unless_forced(monkeypat
 
 def test_run_now_refuses_outside_the_quiet_hours_before_touching_anything(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(vr, 'run_step', lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran')))
     out = vrd.run_now(FakeDb(), OWNER)
     assert out['ok'] is False and 'flag is off' in out['error']
@@ -2455,8 +2476,9 @@ def test_real_confirmations_and_replies_close_the_todo():
     assert _closing_trial('Sign up for Fall soccer', 'Registration confirmation for Jack', 'noreply@league.org',
                           'Fall soccer registration confirmation') == 'done'
     assert _closing_trial('Return permission slip', 'Got it, thanks!', 'teacher@school.org', 'Re: Zoo slip') == 'done'
+    # the same thread alone is not identity: "Got it" names no obligation at all
     assert _closing_trial('Return permission slip', 'Got it, thanks!', 'teacher@school.org', 'Re: Hello',
-                          thread='ta') == 'done'                           # tied by the thread alone
+                          thread='ta') == 'open'
     # the exact source address alone is not a tie
     assert _closing_trial('Return permission slip', 'Got it, thanks!', 'host@x.com', 'Re: Hello') == 'open'
 
@@ -2487,8 +2509,9 @@ def test_a_real_reschedule_is_a_move_even_with_no_shared_title_word():
     rained = "Due to rain, Saturday's game is rescheduled to Sunday, Oct 25."
     quote = "game is rescheduled to Sunday, Oct 25"
     assert move('coach@club.org', 'Weather update', rained, quote) == '2026-10-25'      # names the old weekday
+    # the source's own address is not a tie: nothing in the quote names this game
     assert move('host@x.com', 'Weather update', 'Rescheduled to Sunday, Oct 25.',
-                'Rescheduled to Sunday, Oct 25') == '2026-10-25'                        # the source's sender
+                'Rescheduled to Sunday, Oct 25') == '2026-10-24'
     # nearby: a move about some other day and some other sender stays unsure
     assert move('coach@club.org', 'Weather update', "Due to rain, Tuesday's practice is rescheduled to Sunday, Oct 25.",
                 'practice is rescheduled to Sunday, Oct 25') == '2026-10-24'
@@ -2583,22 +2606,25 @@ def test_the_run_report_says_pictures_are_not_read_and_keeps_that_in_the_saved_c
 
 
 def test_a_sender_address_or_domain_alone_never_ties_a_close():
-    def trial(sender, thread, subject='Chess club news'):
+    def trial(sender, thread, subject='Chess club news', body='Registration is closed for chess club.'):
         slip_src = msg('a', at(10), frm='office@school.org', subject='Field trip slip', thread='ta',
                        body='Please return the field trip slip by Oct 30.')
         item = _todo('it0001', 'Return the field trip slip', deadline='2026-10-30')
         item['sources'] = ['a']
         item['facts']['deadline']['msg_id'] = 'a'
-        b = msg('b', at(20), frm=sender, subject=subject, thread=thread, body='Registration is closed for chess club.')
+        b = msg('b', at(20), frm=sender, subject=subject, thread=thread, body=body)
         store = vr.new_store(USER_ID, OWNER)
         store['items']['it0001'] = item
         corpus, mmap = world(slip_src, b)
         maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
         vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': 'close', 'evidence': {
-            'status': {'m': 'M2', 'q': 'Registration is closed for chess club'}}}]}, corpus, TODAY, ctx())
+            'status': {'m': 'M2', 'q': body.rstrip('.')}}}]}, corpus, TODAY, ctx())
         return store['items']['it0001']['status']
     assert trial('chess@school.org', 'tb') == 'open'              # same school domain, other address and thread
-    assert trial('office@school.org', 'ta', subject='Re: Field trip slip') == 'done'   # exact address and thread, with a status word
+    # a chess-club registration notice does not settle a field-trip slip, even in its thread
+    assert trial('office@school.org', 'ta', subject='Re: Field trip slip') == 'open'
+    assert trial('office@school.org', 'ta', subject='Re: Field trip slip',
+                 body='Your field trip slip has been received.') == 'done'   # its own thread, its own form
     assert trial('office@school.org', 'tb') == 'open'              # the exact source address alone is not a tie either
     # and a same-domain sender alone does not tie a move
     store = vr.new_store(USER_ID, OWNER)
@@ -2665,7 +2691,8 @@ def test_full_and_confirmation_need_a_real_phrase_and_a_tie_to_the_item_not_just
         return store['items']['it0001']['status']
     # the exact teacher address with an unrelated sentence closes nothing
     assert close('Return permission slip', 'We received the book fair orders') == 'open'
-    assert close('Return permission slip', 'We received the book fair orders', thread='ta') == 'done'   # same thread
+    # the same thread is not enough: the quote must speak of the same kind of obligation
+    assert close('Return permission slip', 'We received the book fair orders', thread='ta') == 'open'
     assert close('Return permission slip', 'The permission slip was received') == 'done'               # shares a title word
     assert close('Sign up for chess club', 'Chess club needs the form back in full by Friday') == 'open'   # bare "full"
     assert close('Sign up for chess club', 'Chess club is full, sorry') == 'done'
@@ -2873,3 +2900,526 @@ def test_thread_context_comes_from_the_encrypted_copy_first_and_a_failure_costs_
     rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=gather, fetch_original=fetch,
                       reader=_ok_reader(prompts), parent_actions_fn=lambda *a, **k: [])
     assert rep['ok'] and rep['thread_context'] == {'wanted': 2, 'loaded': 1} and 'Little Gym' in prompts[0]
+
+
+# ===========================================================================
+# Third review (Astra, 2026-10-29): every blocking case, with a neighbour
+# that must still pass
+# ===========================================================================
+
+def _render_rows(store, today=TODAY):
+    parsed, meta = vr.items_to_parsed(store, today.date(), ctx(), email_count=3)
+    db = MagicMock()
+    db.get_user.return_value = {'id': USER_ID, 'email': OWNER, 'display_name': 'Mom',
+                                'timezone': 'America/New_York'}
+    db.get_user_children.return_value = CHILDREN
+    html, text, subject, attempts = vr.render_letter(db, USER_ID, parsed, today.replace(tzinfo=None))
+    rows = vr.display_rows(store, today.date())
+    return parsed, meta, rows, html, text
+
+
+# --- 1. the deadline is the date a deadline cue governs ---------------------
+
+def _deadline(value, quote, title="RSVP to Maya's party", subject='Maya party'):
+    m = msg('d1', at(20), subject=subject, body=quote + '.')
+    corpus, mmap = world(m)
+    return vr.check_fact('deadline', value, {'m': 'M1', 'q': quote}, corpus, mmap, ctx(), title=title)
+
+
+def test_the_party_day_is_never_the_rsvp_deadline():
+    quote = 'The party is Nov 7; please RSVP by Nov 4'
+    ok, why, _ = _deadline('2026-11-07', quote)
+    assert not ok and 'deadline' in why
+    ok2, _w, rec = _deadline('2026-11-04', quote)
+    assert ok2 and rec['value'] == '2026-11-04'
+    # the event day is still the event's day, and the deadline date never is
+    m = msg('d2', at(20), body=quote + '.')
+    assert check('start', '2026-11-07', quote, m)[0]
+    assert not check('start', '2026-11-04', quote, m)[0]
+    # nearby: other ways to write a deadline still pass
+    assert _deadline('2026-10-14', 'Party Nov 8, RSVP by Oct 14')[0]
+    assert _deadline('2026-11-04', 'Registration closes Nov 4', title='Register for chess club')[0]
+    assert _deadline('2026-11-04', 'Forms due before Wed Nov 4', title='Return permission form')[0]
+    assert _deadline('2026-11-04', 'Nov 4 is the deadline for the RSVP')[0]
+    # a date the quote only mentions with no deadline cue is not a deadline
+    assert not _deadline('2026-11-07', 'The party is Nov 7 at the gym')[0]
+
+
+def test_the_deadline_clause_must_be_about_this_obligation():
+    quote = 'Permission slip due Nov 3; please RSVP by Nov 4 for the party'
+    assert not _deadline('2026-11-03', quote)[0]                       # the slip's date is not the RSVP's
+    assert _deadline('2026-11-04', quote)[0]
+    assert _deadline('2026-11-03', quote, title='Return permission slip', subject='Zoo trip')[0]
+    assert not _deadline('2026-11-04', quote, title='Return permission slip', subject='Zoo trip')[0]
+
+
+def test_printed_wording_carries_no_date_time_amount_or_deadline_that_is_not_a_verified_fact():
+    c = ctx()
+    store = vr.new_store(USER_ID, OWNER)
+    m = msg('p1', at(20), body=PARTY_BODY)
+    corpus, mmap = world(m)
+    new = json.loads(json.dumps(NEW_PARTY))
+    new['title'] = "Maya's birthday party Nov 9 at 4pm"
+    new['note'] = 'Payment of $25 is due Nov 20. Bring a small gift.'
+    run_answer(store, corpus, mmap, {'items': [new], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']}]}, c=c)
+    it = next(iter(store['items'].values()))
+    assert it['facts']['start']['value'] == '2026-11-07'
+    assert it['title'] == "Maya's birthday party"                         # the unverified date and time are gone
+    assert 'Nov 20' not in (it['note'] or '') and '$25' not in (it['note'] or '')
+    assert 'Bring a small gift' in (it['note'] or '')                       # the rest of the note stays
+    rows = vr.display_rows(store, TODAY.date())
+    assert 'Nov 9' not in rows[0]['title'] and 'Nov 20' not in rows[0]['description']
+    # nearby: wording that states the item's own verified facts is kept
+    t, removed = vr.scrub_title("Maya's party on Saturday, Nov 7 at 3:00 PM", it['facts'])
+    assert t == "Maya's party on Saturday, Nov 7 at 3:00 PM" and not removed
+    n, _ = vr.scrub_note('Starts at 3:00 PM at the Little Gym.', it['facts'])
+    assert n == 'Starts at 3:00 PM at the Little Gym.'
+    # a stale date in a title is dropped when the fact moves
+    t2, _ = vr.scrub_title("Maya's party Nov 7", {'start': {'value': '2026-11-14', 'quote': 'x'}})
+    assert t2 == "Maya's party"
+
+
+# --- 2. a move is about this item; a conflicting date is never shown as current
+
+def _fair_world(body, subject='School news', sender='office@school.org', thread='tb'):
+    store = vr.new_store(USER_ID, OWNER)
+    fair = _event('it0001', 'Book fair', start='2026-11-05', msg_time=at(10).astimezone(timezone.utc).isoformat())
+    fair['sources'] = ['old1']
+    pic = _event('it0002', 'Picture Day', start='2026-11-12', msg_time=at(10).astimezone(timezone.utc).isoformat())
+    store['items'].update({'it0001': fair, 'it0002': pic})
+    old = msg('old1', at(10), frm='office@school.org', subject='Book fair', thread='ta', body='The book fair is Nov 5.')
+    new = msg('b', at(20), frm=sender, subject=subject, thread=thread, body=body)
+    return store, old, new
+
+
+def _update_fair(store, old, new, quote):
+    corpus, mmap = world(old, new)
+    log = run_answer(store, corpus, mmap, {'items': [{'ref': 'I1', 'action': 'update', 'title': 'Book fair',
+                     'start': '2026-11-09', 'evidence': {'start': {'m': 'M2', 'q': quote}}}]},
+                     imap={'I1': 'it0001'}, new=['b'])
+    return log
+
+
+def test_another_events_reschedule_from_the_same_office_moves_nothing_and_flags_nothing():
+    store, old, new = _fair_world('Picture Day has been rescheduled to Nov 9.')
+    store['items']['it0002']['facts']['start']['value'] = '2026-11-12'
+    log = _update_fair(store, old, new, 'rescheduled to Nov 9')
+    fair = store['items']['it0001']
+    assert fair['facts']['start']['value'] == '2026-11-05'
+    assert not (fair['flags'] or {}).get('conflicts')                     # it is about Picture Day, not the fair
+    assert not log['moves']
+    assert any('another item' in r[1] for r in log['rejected'])
+    # nearby: the sentence names the fair and says moved -> it moves
+    store2, old2, new2 = _fair_world('The book fair has been rescheduled to Nov 9.')
+    _update_fair(store2, old2, new2, 'rescheduled to Nov 9')
+    assert store2['items']['it0001']['facts']['start']['value'] == '2026-11-09'
+
+
+def test_a_newer_date_for_the_same_item_without_a_move_word_is_date_to_confirm():
+    store, old, new = _fair_world('The book fair is Nov 9 in the gym.')
+    log = _update_fair(store, old, new, 'The book fair is Nov 9')
+    fair = store['items']['it0001']
+    assert fair['facts']['start']['value'] == '2026-11-05'                # the stored fact is not rewritten
+    assert fair['flags']['conflicts']['start']['new'] == '2026-11-09' and log['conflicts']
+    row = next(r for r in vr.display_rows(store, TODAY.date()) if r['title'] == 'Book fair')
+    assert row['date'] == '' and row['uncertain'] == ['start']            # the old date is NOT shown as current
+    assert 'Date to confirm' in row['description'] and 'Nov 5' in row['description'] and 'Nov 9' in row['description']
+    # an item with a date still in doubt is not hidden as over after the old date passes
+    assert not vr.item_over(fair, datetime(2026, 11, 7, tzinfo=ET).date())
+    # a later email that STATES the move settles it
+    later = msg('c', at(26), subject='Book fair', body='The book fair has been moved to Nov 9.')
+    corpus, mmap = world(old, later)
+    run_answer(store, corpus, mmap, {'items': [{'ref': 'I1', 'action': 'update', 'title': 'Book fair',
+               'start': '2026-11-09', 'evidence': {'start': {'m': 'M2', 'q': 'has been moved to Nov 9'}}}]},
+               imap={'I1': 'it0001'}, new=['c'])
+    fair = store['items']['it0001']
+    assert fair['facts']['start']['value'] == '2026-11-09' and not (fair['flags'] or {}).get('conflicts')
+
+
+def test_a_conflicting_date_prints_as_to_confirm_in_the_letter_not_as_a_date():
+    store, old, new = _fair_world('The book fair is Nov 9 in the gym.')
+    _update_fair(store, old, new, 'The book fair is Nov 9')
+    store['msgs'] = {'old1': {'subject': 'Book fair', 'from': 'office@school.org', 'when': '2026-10-10T13:00:00+00:00'}}
+    parsed, meta, rows, html, text = _render_rows(store)
+    printed = {r['title']: r for r in vr.rendered_rows(html)}
+    assert printed['Book fair']['md'] is None and 'Date to confirm' in printed['Book fair']['text']
+    cons = vr.conservation(meta, rows, html, text, TODAY.date(), store=store)
+    assert cons['ok'] and cons['uncertain'] == 1
+
+
+def test_a_subject_alone_or_the_thread_alone_does_not_name_the_item():
+    # the subject names the fair, the sentence does not, and it is a new thread: not a move
+    store, old, new = _fair_world('It has moved to Nov 9.', subject='Book fair update')
+    _update_fair(store, old, new, 'moved to Nov 9')
+    assert store['items']['it0001']['facts']['start']['value'] == '2026-11-05'
+    # the same thread with the title word in the subject: a move
+    store2, old2, new2 = _fair_world('It has moved to Nov 9.', subject='Re: Book fair', thread='ta')
+    _update_fair(store2, old2, new2, 'moved to Nov 9')
+    assert store2['items']['it0001']['facts']['start']['value'] == '2026-11-09'
+
+
+# --- 3. closing needs the exact obligation, in the past tense ----------------
+
+def _close_trial(title, body, sender='teacher@school.org', subject='Zoo trip', thread='ta', act='close',
+                 quote=None, owner=False):
+    src = msg('a', at(10), frm='teacher@school.org', subject='Zoo trip', thread='ta',
+              body='Return the permission form by Oct 30. Pay the $20 trip fee by Oct 30.')
+    item = _todo('it0001', title, deadline='2026-10-30') if act == 'close' else _event('it0001', title, start='2026-11-07')
+    item['sources'] = ['a']
+    b = msg('b', at(20), frm=OWNER if owner else sender, subject=subject, thread=thread, body=body)
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = item
+    corpus, mmap = world(src, b)
+    q = quote or body.rstrip('.')
+    maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['b'], 'as_of': TODAY.isoformat()}
+    vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': act, 'evidence': {'status': {'m': 'M2', 'q': q}}}]},
+                    corpus, TODAY, ctx())
+    return store['items']['it0001']['status']
+
+
+def test_an_owners_promise_to_do_it_later_is_not_completion():
+    assert _close_trial('Return permission form', 'Thanks, I will send the form next week.', owner=True) == 'open'
+    assert _close_trial('Return permission form', "I'll sign it tomorrow.", owner=True) == 'open'
+    assert _close_trial('Pay trip fee', 'Going to pay the fee on Friday.', owner=True) == 'open'
+    # nearby: she says it is done
+    assert _close_trial('Return permission form', 'Attached is the signed permission form.', owner=True) == 'done'
+    assert _close_trial('Pay trip fee', 'I paid the trip fee this morning.', owner=True) == 'done'
+    # an RSVP answer is the action, future tense and all; a promise to answer later is not
+    assert _close_trial("RSVP to Maya's party", "Yes, we'll be there!", owner=True, subject="Maya's party") == 'done'
+    assert _close_trial("RSVP to Maya's party", "I will reply tomorrow once I check.", owner=True,
+                        subject="Maya's party") == 'open'
+
+
+def test_a_receipt_for_one_obligation_does_not_close_another():
+    # a form receipt in the same thread does not close the unpaid fee
+    assert _close_trial('Pay trip fee', 'Your permission form has been received.') == 'open'
+    assert _close_trial('Pay trip fee', 'Your trip fee payment has been received.') == 'done'
+    # an RSVP reply does not complete a form or a fee
+    assert _close_trial('Return permission form', "Yes, we'll be there!", owner=True) == 'open'
+    assert _close_trial('Pay trip fee', 'Yes, count us in!', owner=True) == 'open'
+    # a payment receipt does not close the form
+    assert _close_trial('Return permission form', 'Your trip fee payment has been received.') == 'open'
+    assert _close_trial('Return permission form', 'Your permission form has been received.') == 'done'
+
+
+def test_a_negated_cancellation_cancels_nothing():
+    for body in ('The party is not cancelled.', "Practice isn't canceled.", 'Practice will not be cancelled this week.',
+                 'There is no cancellation, see you there.', 'Practice has not been canceled.',
+                 'If it rains, practice may be cancelled.', 'See our cancellation policy for refunds.'):
+        assert _close_trial('Maya party', body, act='cancel', subject='Maya party') == 'open', body
+    for body in ('The Maya party has been cancelled.', 'Maya party is canceled due to illness.',
+                 'We have postponed the Maya party.'):
+        assert _close_trial('Maya party', body, act='cancel', subject='Maya party') == 'cancelled', body
+
+
+# --- 4. a same-as decision never erases a separate obligation -----------------
+
+def test_a_todo_is_never_folded_into_its_event_and_uncertain_matches_stay_separate():
+    store = vr.new_store(USER_ID, OWNER)
+    museum = _event('it0001', 'Museum trip', start='2026-11-12', kid='Jack')
+    store['items']['it0001'] = museum
+    mail = msg('m1', at(22), subject='Museum trip', body='Please return the permission form for the museum trip by Nov 6.')
+    corpus, mmap = world(mail)
+    ans = {'items': [{'ref': 'N1', 'action': 'same_as', 'same_as': 'I1', 'kind': 'todo',
+                      'title': 'Return museum trip permission form', 'kid': 'Jack',
+                      'deadline': {'date': '2026-11-06', 'type': 'by'},
+                      'evidence': {'deadline': {'m': 'M1', 'q': 'return the permission form for the museum trip by Nov 6'}}}],
+           'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']}]}
+    log = run_answer(store, corpus, mmap, ans, imap={'I1': 'it0001'})
+    todos = [i for i in store['items'].values() if i['kind'] == 'todo']
+    assert len(todos) == 1 and todos[0]['title'] == 'Return museum trip permission form'
+    assert not log['same_as'] and any('same_as refused' in r[1] for r in log['rejected'])
+    # nearby: the same kind, same occurrence, with a quote naming it, IS folded
+    store2 = vr.new_store(USER_ID, OWNER)
+    store2['items']['it0001'] = _event('it0001', 'Museum trip', start='2026-11-12', kid='Jack')
+    rem = msg('m2', at(22), subject='Museum trip reminder', body='Reminder: the museum trip is Nov 12.')
+    corpus2, mmap2 = world(rem)
+    ans2 = {'items': [{'ref': 'N1', 'action': 'same_as', 'same_as': 'I1', 'kind': 'event', 'title': 'Museum trip',
+                       'kid': 'Jack', 'start': '2026-11-12',
+                       'evidence': {'start': {'m': 'M1', 'q': 'the museum trip is Nov 12'}}}]}
+    log2 = run_answer(store2, corpus2, mmap2, ans2, imap={'I1': 'it0001'})
+    assert log2['same_as'] and len(store2['items']) == 1
+    # a different day is a different occurrence: kept separate, whatever the reader says
+    store3 = vr.new_store(USER_ID, OWNER)
+    store3['items']['it0001'] = _event('it0001', 'Museum trip', start='2026-11-12', kid='Jack')
+    rem3 = msg('m3', at(22), subject='Museum trip', body='The museum trip is Dec 3.')
+    corpus3, mmap3 = world(rem3)
+    ans3 = {'items': [{'ref': 'N1', 'action': 'same_as', 'same_as': 'I1', 'kind': 'event', 'title': 'Museum trip',
+                       'kid': 'Jack', 'start': '2026-12-03',
+                       'evidence': {'start': {'m': 'M1', 'q': 'The museum trip is Dec 3'}}}]}
+    run_answer(store3, corpus3, mmap3, ans3, imap={'I1': 'it0001'})
+    assert len(store3['items']) == 2
+    # a same-as with no quote that names the item is not accepted either
+    store4 = vr.new_store(USER_ID, OWNER)
+    store4['items']['it0001'] = _event('it0001', 'Museum trip', start='2026-11-12', kid='Jack')
+    rem4 = msg('m4', at(22), subject='Hello', body='We love Nov 12.')
+    corpus4, mmap4 = world(rem4)
+    ans4 = {'items': [{'ref': 'N1', 'action': 'same_as', 'same_as': 'I1', 'kind': 'event', 'title': 'Museum',
+                       'kid': 'Jack', 'start': '2026-11-12', 'evidence': {'start': {'m': 'M1', 'q': 'We love Nov 12'}}}]}
+    run_answer(store4, corpus4, mmap4, ans4, imap={'I1': 'it0001'})
+    assert len(store4['items']) == 2
+
+
+# --- 5. late, uncertain, over and finished are different states --------------
+
+def test_an_overdue_payment_form_or_registration_stays_late_and_is_never_expired():
+    store = vr.new_store(USER_ID, OWNER)
+    store['msgs'] = {'old1': {'subject': 'Trip', 'from': 'office@school.org', 'when': '2026-10-01T13:00:00+00:00'}}
+    store['items'].update({
+        'it0001': _todo('it0001', 'Pay the zoo trip fee', deadline='2026-10-10', kid='Jack'),
+        'it0002': _todo('it0002', 'Return permission form', deadline='2026-10-05'),
+        'it0003': _todo('it0003', 'Register for chess club', deadline='2026-10-02'),
+        'it0004': _todo('it0004', "RSVP to Ben's party", deadline='2026-10-05'),
+        'it0005': _todo('it0005', 'Bring snacks'),
+    })
+    store['items']['it0005']['first_seen'] = '2026-08-01'
+    assert vr.expire_over_items(store, TODAY.date()) == 1                 # only the RSVP: its answer no longer matters
+    assert store['items']['it0004']['status'] == 'expired'
+    assert all(store['items'][k]['status'] == 'open' for k in ('it0001', 'it0002', 'it0003', 'it0005'))
+    rows = {r['title']: r for r in vr.display_rows(store, TODAY.date())}
+    fee = rows['Pay the zoo trip fee']
+    assert fee['late'] and fee['layer'] == 'must_know' and 'Overdue: was due Sat Oct 10' in fee['description']
+    assert fee['deadline'] is None                                         # no date heading for a late row
+    # an open undated to-do is not hidden because its email is old
+    assert 'Bring snacks' in rows
+    # ... and the letter prints every one of them, with the overdue marker, and the check passes
+    parsed, meta, drows, html, text = _render_rows(store)
+    printed = {r['title']: r for r in vr.rendered_rows(html)}
+    for t in ('Pay the zoo trip fee', 'Return permission form', 'Register for chess club', 'Bring snacks'):
+        assert t in printed, t
+    assert 'Overdue' in printed['Pay the zoo trip fee']['text']
+    cons = vr.conservation(meta, drows, html, text, TODAY.date(), store=store)
+    assert cons['ok'] and cons['late'] == 3
+
+
+def test_an_rsvp_whose_event_is_still_ahead_is_not_expired_for_being_late():
+    store = vr.new_store(USER_ID, OWNER)
+    party = _event('it0001', "Ben's party", start='2026-11-14')
+    rsvp = _todo('it0002', "RSVP to Ben's party", deadline='2026-10-20')
+    rsvp['event_of'] = 'it0001'
+    store['items'].update({'it0001': party, 'it0002': rsvp})
+    assert vr.expire_over_items(store, TODAY.date()) == 0
+    assert vr.display_rows(store, TODAY.date())
+
+
+def test_the_daily_report_counts_what_is_late_uncertain_or_old():
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = _todo('it0001', 'Pay the zoo trip fee', deadline='2026-10-10')
+    rep = {'expired': 2}
+    vr._accounting(vr.display_rows(store, TODAY.date()), rep)
+    assert rep['accounting'] == {'late_todos': 1, 'to_confirm': 0, 'old_undated_todos': 0, 'expired_today': 2}
+
+
+# --- 6. "before Nov 4" is Nov 3 in the heading and the calendar link ---------
+
+def test_before_a_date_carries_the_last_action_day_into_the_heading_and_the_calendar_link():
+    store = vr.new_store(USER_ID, OWNER)
+    store['msgs'] = {'g1': {'subject': 'Party', 'from': 'Maya <maya@x.org>', 'when': '2026-10-20T13:00:00+00:00'}}
+    t = _todo('it0001', 'Return the permission form', deadline='2026-11-04')
+    t['deadline_type'] = 'before'
+    t['facts']['deadline'] = _fact('2026-11-04', 'g1', 'return the form before Nov 4', '2026-10-20T13:00:00+00:00')
+    t['sources'] = ['g1']
+    by = _todo('it0002', 'Pay the club fee', deadline='2026-11-04')
+    by['deadline_type'] = 'by'
+    by['facts']['deadline'] = _fact('2026-11-04', 'g1', 'pay the fee by Nov 4', '2026-10-20T13:00:00+00:00')
+    by['sources'] = ['g1']
+    store['items'].update({'it0001': t, 'it0002': by})
+    parsed, meta, rows, html, text = _render_rows(store)
+    printed = {r['title']: r for r in vr.rendered_rows(html)}
+    before, byrow = printed['Return the permission form'], printed['Pay the club fee']
+    assert before['md'] == (11, 3) and before['cal'] == (11, 3)            # the heading and the link say Nov 3
+    assert 'before Wed Nov 4' in before['text'] and 'Tue Nov 3' in before['text']   # the boundary is explicit
+    assert byrow['md'] == (11, 4) and byrow['cal'] == (11, 4)             # "by Nov 4" stays Nov 4
+    assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+
+
+# --- 7. the conservation check grades facts, in the HTML only ----------------
+
+def test_a_task_printed_on_the_wrong_day_fails_the_check():
+    store = _open_store()
+    parsed, meta, rows, html, text = _render_rows(store)
+    assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+    # the same letter with the RSVP to-do's heading moved from Nov 3 to Nov 7
+    wrong = html.replace('Tue, Nov 3', 'Sat, Nov 7').replace('dates=20261103', 'dates=20261107')
+    cons = vr.conservation(meta, rows, wrong, text, TODAY.date(), store=store)
+    assert not cons['ok'] and cons['status'] == 'fail'
+    assert [w[0] for w in cons['wrong_date']] == ["RSVP to Maya's party"] and cons['missing'] == []
+
+
+def test_an_item_that_only_the_plain_text_has_is_missing():
+    store = _open_store()
+    parsed, meta, rows, html, text = _render_rows(store)
+    row = '<table class="dn-row"'
+    cut = html.index(row, html.index("RSVP to Maya") - 1500)
+    start = html.rfind(row, 0, html.index('RSVP to Maya'))
+    end = html.find('</table></td></tr></table>', html.index('RSVP to Maya')) + len('</table></td></tr></table>')
+    stripped = html[:start] + html[end:]
+    assert "RSVP to Maya" not in stripped
+    cons = vr.conservation(meta, rows, stripped, text + "\nRSVP to Maya's party", TODAY.date(), store=store)
+    assert not cons['ok'] and "RSVP to Maya's party" in cons['missing'] and cut >= 0
+
+
+def test_a_title_in_the_wrong_row_does_not_borrow_another_rows_date():
+    store = _open_store()
+    parsed, meta, rows, html, text = _render_rows(store)
+    # the party row keeps its title but shows Fri Nov 6 (Picture Day's day)
+    wrong = html.replace('<div class="dn-row-date">Sat, Nov 7</div>', '<div class="dn-row-date">Fri, Nov 6</div>')
+    cons = vr.conservation(meta, rows, wrong, text, TODAY.date(), store=store)
+    assert not cons['ok'] and "Maya's birthday party" in [w[0] for w in cons['wrong_date']]
+
+
+def test_no_html_is_ungraded_never_a_pass_and_an_open_item_left_out_before_the_check_is_missing():
+    store = _open_store()
+    parsed, meta, rows, html, text = _render_rows(store)
+    none = vr.conservation(meta, rows, '', text, TODAY.date(), store=store)
+    assert none['status'] == 'ungraded' and not none['ok']
+    # an item with no source evidence behind its date cannot be graded
+    store['items']['it0001']['facts']['start']['quote'] = ''
+    ung = vr.conservation(meta, rows, html, text, TODAY.date(), store=store)
+    assert ung['ungraded'] == 1 and not ung['ok'] and ung['status'] == 'ungraded'
+    # an open, due item the renderer's input never carried is named
+    store2 = _open_store()
+    parsed2, meta2, rows2, html2, text2 = _render_rows(store2)
+    short_meta = [m for m in meta2 if m[1] != 'it0006']
+    short_rows = [r for r in rows2 if r['item']['id'] != 'it0006']
+    cons = vr.conservation(short_meta, short_rows, html2, text2, TODAY.date(), store=store2)
+    assert not cons['ok'] and any('open in the store' in m for m in cons['missing'])
+
+
+def test_a_failed_conservation_check_fails_the_run(db_env):
+    db = FakeDb()
+    store = _open_store()
+    store['user_id'], store['email'] = USER_ID, OWNER
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(27))
+    vr.save_store(store)
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    blank = lambda db_, uid, parsed, now_: ('<html><body>nothing</body></html>', 'nothing', 'Subj', [])  # noqa: E731
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: [],
+                      fetch_original=lambda g: None, reader=lambda p: None, render=blank,
+                      parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] is False and 'does not keep what the store holds' in rep['error']
+    assert rep['conservation']['status'] == 'fail' and rep['conservation']['missing']
+    saved = vr.scrub_report(rep)
+    assert saved['conservation']['missing'] >= 1 and saved['conservation']['status'] == 'fail'
+
+
+# --- 8. a failed render or save never consumes the day -----------------------
+
+def _daily_ready(db_env):
+    store = _open_store()
+    store['user_id'], store['email'] = USER_ID, OWNER
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(27))
+    vr.save_store(store)
+    return FakeDb(), datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+
+
+def test_a_render_that_fails_keeps_the_read_and_the_retry_prints_without_another_model_call(db_env):
+    db, now = _daily_ready(db_env)
+    mail = [email('r1', 28, 'Reminder', "Maya's party has moved to Saturday, Nov 14.", 'Maya <maya@x.org>', hour=4)]
+    calls = []
+
+    def reader(prompt):
+        calls.append(prompt)
+        lab = labels(prompt)
+        m = lab['Reminder']
+        return {'text': json.dumps({'items': [{'ref': 'I1', 'action': 'update', 'kind': 'event',
+                'title': "Maya's birthday party", 'kid': 'Lucie', 'start': '2026-11-14',
+                'evidence': {'start': {'m': m, 'q': 'moved to Saturday, Nov 14'}}}],
+                'messages': [{'m': m, 'decision': 'items', 'items': ['I1']}]}),
+                'stop_reason': 'end_turn', 'usage': {}}
+
+    def boom(*a, **k):
+        raise RuntimeError('render exploded')
+    kw = dict(gather_new=lambda c, s, n: mail, fetch_original=lambda g: None, reader=reader,
+              parent_actions_fn=lambda *a, **k: [])
+    r1 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, render=boom, **kw)
+    assert r1['ok'] is False and 'render exploded' in r1['error'] and len(calls) == 1
+    kept = vr.load_store(USER_ID, OWNER)
+    assert kept['last_daily'] == '2026-10-28' and kept['items']['it0001']['facts']['start']['value'] == '2026-11-14'
+    assert not kept.get('rendered_on')
+    # the retry: no gather, no model call, the letter is printed from the saved read
+    r2 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, render=None,
+                     gather_new=lambda *a: (_ for _ in ()).throw(AssertionError('no gather on a retry')),
+                     fetch_original=lambda g: None, reader=lambda p: (_ for _ in ()).throw(AssertionError('no model call')),
+                     parent_actions_fn=lambda *a, **k: [])
+    assert r2['ok'] and r2['rerender'] and len(calls) == 1
+    assert 'Nov 14' in vr._visible_text(r2['_html'])
+
+
+def test_the_day_is_done_only_after_the_letter_and_report_are_saved(tick_env, monkeypatch):
+    db = FakeDb()
+    key = vrd._key(USER_ID, '2026-10-28')
+    marks = []
+    monkeypatch.setattr(vr, 'mark_rendered', lambda uid, em, day: marks.append((uid, day)))
+    monkeypatch.setattr(vr, 'run_step', lambda *a, **k: {'ok': True, 'stage': 'daily', 'rows': 3,
+                        'local_date': '2026-10-28', '_html': '<html>x</html>'})
+    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'html': 'h', 'errors': ['the run report was not saved'],
+                                                                  'ok': False})
+    assert vrd.run_scheduled(_utc_at(4), db)['results'][OWNER] == 'failed'
+    assert app_state.get(key) == 'started:1' and marks == []              # not done, not marked saved
+    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'html': 'h', 'json': 'j', 'errors': [], 'ok': True})
+    assert vrd.run_scheduled(_utc_at(4) + timedelta(minutes=15), db)['results'][OWNER] == 'done'
+    assert app_state.get(key) == 'done' and marks == [(USER_ID, '2026-10-28')]
+
+
+def test_artifact_save_failures_make_the_step_fail(db_env, monkeypatch):
+    import report_store
+    report = {'ok': True, 'stage': 'daily', 'rows': 1, '_html': '<html>letter</html>', '_subject': 'S'}
+    # the report cannot be stored
+    real_put = report_store.put
+    monkeypatch.setattr(report_store, 'put', lambda key, *a, **k: None if key.endswith('.verified.json') else real_put(key, *a, **k))
+    out = vr.save_artifacts(OWNER, report, None)
+    assert out['ok'] is False and any('run report' in e for e in out['errors'])
+    monkeypatch.setattr(report_store, 'put', real_put)
+    # the letter cannot be stored
+    monkeypatch.setattr(od, 'save_shadow_artifact', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+    out2 = vr.save_artifacts(OWNER, report, None)
+    assert out2['ok'] is False and any('letter was not saved' in e for e in out2['errors'])
+    # nothing printed (no open items) needs only the report
+    monkeypatch.undo()
+    out3 = vr.save_artifacts(OWNER, {'ok': True, 'stage': 'daily', 'rows': 0, 'note': 'no open, due items to print'}, None)
+    assert out3['ok'] is True and 'html' not in out3 and out3.get('json')
+    # and everything saved is read back
+    out4 = vr.save_artifacts(OWNER, report, None)
+    assert out4['ok'] is True and out4.get('html') and out4.get('json')
+
+
+def test_run_now_reports_a_failed_save_as_a_failed_run(db_env, monkeypatch):
+    monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
+    monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
+    monkeypatch.setattr(vr, 'run_step', lambda *a, **k: {'ok': True, 'stage': 'daily', 'local_date': '2026-10-28'})
+    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'errors': ['the run report was not saved'], 'ok': False})
+    out = vrd.run_now(FakeDb(), OWNER, force_hours=True)
+    assert out['ok'] is False and 'could not be saved' in out['error']
+
+
+def test_with_no_account_list_the_tick_runs_for_the_founder_alone(db_env, monkeypatch):
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
+    monkeypatch.delenv('VERIFIED_READER_ACCOUNTS', raising=False)
+    monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
+    seen = []
+    monkeypatch.setattr(vrd, '_tick_one', lambda od_, db, email_, now: seen.append(email_) or 'done')
+    vrd.run_scheduled(_utc_at(4), FakeDb())
+    assert seen == ['alixgrosbard@gmail.com']                    # not the two friendlies
+    seen.clear()
+    monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', 'alixgrosbard@gmail.com,beckykatzdavis@gmail.com,evil@x.com')
+    vrd.run_scheduled(_utc_at(4), FakeDb())
+    assert seen == ['alixgrosbard@gmail.com', 'beckykatzdavis@gmail.com']
+
+
+def test_a_day_of_the_month_after_a_date_word_is_a_date_claim_but_a_birthday_is_not():
+    facts = {'start': {'value': '2026-11-07', 'quote': 'Saturday, Nov 7'}}
+    assert vr.scrub_title('Pay by the 20th', facts)[0] == 'Pay'
+    assert vr.scrub_title('Form due on the 9th', facts)[0] == 'Form'
+    assert vr.scrub_title("Maya's 6th birthday party", facts)[0] == "Maya's 6th birthday party"
+    assert vr.scrub_title('2nd grade picnic on the 7th', facts)[0] == '2nd grade picnic on the 7th'
+    assert vr.scrub_note('Payment due by the 20th. Bring a gift.', facts)[0] == 'Bring a gift.'
+
+
+def test_the_thread_alone_does_not_close_an_item_that_names_no_kind_of_obligation():
+    assert _close_trial('Bring snacks for the class party', 'Got it, thanks!', thread='ta', subject='Re: Hello') == 'open'
+    assert _close_trial('Bring snacks for the class party', 'Thanks, the snacks are all set.', thread='ta',
+                        subject='Re: Hello') == 'done'

@@ -46974,8 +46974,9 @@ _KNOWN_FLAGS = (
     #   (the founder and two friendlies), in the quiet hours, one Claude read
     #   of the inbox into a code-checked item list, printed with today's
     #   renderer and kept as a shadow artifact. Emails nobody; writes nothing
-    #   to any customer table. VERIFIED_READER_ACCOUNTS may only narrow the
-    #   allowlist. SUNSET: retire when the reader replaces the writer or the
+    #   to any customer table. Unset, only the founder runs;
+    #   VERIFIED_READER_ACCOUNTS may pick a subset of the allowlist (never an
+    #   address outside it). SUNSET: retire when the reader replaces the writer or the
     #   experiment is dropped.
     ('VERIFIED_READER_SHADOW', 'bool', None),
     ('VERIFIED_READER_ACCOUNTS', 'csv', 'VERIFIED_READER_SHADOW'),

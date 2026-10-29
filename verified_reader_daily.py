@@ -11,12 +11,15 @@ snapshot) under /admin/oneshot-shadows.
 
 What this module decides, and what it refuses to be:
 
-* Allowlisted families only (`ALLOWLIST`: the founder and two friendlies).
-  ``VERIFIED_READER_ACCOUNTS`` may only NARROW it; an address outside the
-  allowlist is ignored there, never admitted.
+* Allowlisted families only (`ALLOWLIST`: the founder and two friendlies),
+  and with ``VERIFIED_READER_ACCOUNTS`` unset only the FOUNDER
+  (`DEFAULT_ACCOUNTS`). The env list can only pick families FROM the
+  allowlist; an address outside it is ignored there, never admitted.
 * Flag ``VERIFIED_READER_SHADOW`` (default OFF, read at call time). OFF =
   the tick does nothing and nothing imports the reader.
-* One step per family per tick, and one model call at most. The first
+* One step per family per tick, and one model call at most. (The initial
+  read-back is several such steps, one batch per tick, so "one AI read per
+  day" is true of the daily read only.) The first
   nights are the cold read-back (older kid mail, 120 days; the first tick
   only plans it, then one batch per tick); once that is done a tick makes
   the day's read. A tick stops starting families after TICK_BUDGET_SECONDS
@@ -36,7 +39,9 @@ What this module decides, and what it refuses to be:
   (`started:N` / `yielded:N`, terminal `done` / `gave_up`), so a run that
   died is retried (at most MAX_ATTEMPTS) and a finished day is never run
   twice. The values hold no timestamps, so `app_state.claim` stays an
-  atomic guard.
+  atomic guard. The day is `done` only after a readable letter AND the run
+  report are saved; the paid read itself is kept first, so a retry prints
+  the letter again from the saved store with no new model call.
 
 Every failure is logged as `[verified-reader-daily]` and swallowed:
 nothing here may ever raise into the scheduler.
@@ -57,6 +62,9 @@ ALLOWLIST = frozenset({
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
 })
+# Who runs when VERIFIED_READER_ACCOUNTS is unset: the founder alone
+# (founder 2026-10-26: run it for me first, then ask volunteers).
+DEFAULT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
 
 # The family's own clock must read inside this window (start inclusive, end
 # exclusive): after the overnight work, well before the real letter.
@@ -90,12 +98,14 @@ def enabled():
 
 
 def allowed_emails():
-    """The allowlist, narrowed by VERIFIED_READER_ACCOUNTS when that is set.
-    The env list can only subtract."""
+    """Who may run: the founder alone when VERIFIED_READER_ACCOUNTS is
+    unset; when it is set, the addresses on it that are also on the
+    allowlist. The env list can never admit an address the allowlist does
+    not name."""
     allowed = {e.strip().lower() for e in ALLOWLIST}
     raw = (os.environ.get(ACCOUNTS_ENV) or '').strip()
     if not raw:
-        return frozenset(allowed)
+        return frozenset(e.strip().lower() for e in DEFAULT_ACCOUNTS if e.strip().lower() in allowed)
     wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
     return frozenset(e for e in wanted if e in allowed)
 
@@ -194,12 +204,18 @@ def _step(od, db, user_id, user_email, now_utc, force=False):
 
 def _save(vr, user_email, report, user_id):
     """Keep the run: HTML (when a letter was printed), report, store
-    snapshot. Never raises."""
+    snapshot, each read back. Returns the artifact record; its `ok` is True
+    only when the letter (if there was one) and the report are saved and
+    readable. Never raises."""
     try:
         store = vr.load_store(user_id, user_email)
     except Exception:
         store = None
-    return vr.save_artifacts(user_email, report, store)
+    try:
+        return vr.save_artifacts(user_email, report, store)
+    except Exception as e:
+        _log(f'artifacts not saved: {type(e).__name__}')
+        return {'errors': [f'{type(e).__name__}'], 'ok': False}
 
 
 def run_for(db, user_id, user_email, local_date, now_utc=None):
@@ -219,10 +235,10 @@ def run_for(db, user_id, user_email, local_date, now_utc=None):
             if yielded:
                 _log(f'yielding cold step for {user_email}: a real letter started')
                 return 'yielded'
-            _save(vr, user_email, report, user_id)
-            _log(f'cold step for {user_email}: ok={report.get("ok")} '
+            saved = _save(vr, user_email, report, user_id)
+            _log(f'cold step for {user_email}: ok={report.get("ok")} saved={saved.get("ok")} '
                  f'batch={report.get("cold_batch")} err={report.get("error")}')
-            return 'cold' if report.get('ok') else 'failed'
+            return 'cold' if (report.get('ok') and saved.get('ok')) else 'failed'
         key = _key(user_id, local_date)
         kind, n = _parse_state(app_state.get(key))
         if kind in TERMINAL:
@@ -242,14 +258,20 @@ def run_for(db, user_id, user_email, local_date, now_utc=None):
         if yielded:
             _move(key, f'yielded:{attempt}')          # a yield spends no attempt
             return 'yielded'
-        _save(vr, user_email, report, user_id)
-        if report.get('ok'):
+        saved = _save(vr, user_email, report, user_id)
+        if report.get('ok') and saved.get('ok'):
+            try:
+                vr.mark_rendered(user_id, user_email, local_date)
+            except Exception as e:
+                _log(f'could not mark the letter saved for {user_email}: {type(e).__name__}')
+                return 'failed'
             _move(key, 'done')
             _log(f'daily read for {user_email}: rows={report.get("rows")} '
                  f'new={report.get("new")} blanked={len(report.get("blanked") or [])} '
                  f'usd={(report.get("usage") or {}).get("estimated_usd")}')
             return 'done'
-        _log(f'daily read for {user_email} failed (try {attempt}): {report.get("error")}')
+        _log(f'daily read for {user_email} failed (try {attempt}): {report.get("error")} '
+             f'saved={saved.get("errors") or "ok"}')
         return 'failed'
     except Exception as e:
         _log(f'run_for {user_email} failed: {type(e).__name__}: {e}')
@@ -413,6 +435,17 @@ def run_now(db, email, force=False, ignore_letters=False, force_hours=False):
         where = _save(vr, email, report, user_id)
         report = {k: v for k, v in report.items() if not k.startswith('_')}
         report['saved'] = where
+        if not where.get('ok'):
+            report['ok'] = False
+            report['error'] = report.get('error') or 'the letter or the run report could not be saved'
+        elif report.get('stage') == 'daily' and not report.get('skipped'):
+            try:
+                import verified_reader as _vr
+                local = (report.get('local_date') or '')
+                if local and report.get('ok'):
+                    _vr.mark_rendered(user_id, email, local)
+            except Exception as e:
+                _log(f'could not mark the letter saved for {email}: {type(e).__name__}')
         try:
             # The full report holds titles and quotes: stored encrypted only.
             app_state.set(f'verified_reader:last_admin_run:{user_id}',

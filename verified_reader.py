@@ -20,13 +20,17 @@ job:
   {value, message id, exact quote, message time}. An item lives until it is
   over. Kept per family in `app_state` (the database that sits on the
   persistent disk), the same place the letter ledger shadow keeps its JSON.
-* ONE READER. One Claude call per family per day (Anthropic direct,
-  streaming). It returns CHANGES only (new / update / same_as / close /
+* ONE READER. One Claude call per family per day for the daily read (the
+  first run's read-back uses separate batches, one call each; Anthropic
+  direct, streaming). It returns CHANGES only (new / update / same_as / close /
   cancel), every fact with a message id and an exact quote.
 * CODE CHECKS. Code verifies, never rewrites: the quote is in the cited
   message (and not only in a reply header or quoted "On ... wrote" text);
   the date, time or place is in the quote (relative words read from that
-  message's sent date); a deadline follows a deadline word; the weekday
+  message's sent date); a deadline is the date a deadline cue governs in its
+  own clause; titles and notes carry no unverified date, time or amount; a
+  move is about this item, and two emails that disagree make the row "to
+  confirm"; a close settles the same kind of obligation; the weekday
   agrees; an end date sits inside a quoted range; a newer email wins; her
   own sent mail and any question never supply a date, time or place; a
   failed fact is BLANKED and the item stays. Nothing is ever deleted.
@@ -633,24 +637,72 @@ def fact_value(item, fld):
     return ((item.get('facts') or {}).get(fld) or {}).get('value')
 
 
+def todo_due_day(item):
+    """The last day a to-do can still be done: its deadline, or the day
+    BEFORE it when the words say "before" ("before Nov 4" means Nov 3)."""
+    dl = _day(fact_value(item, 'deadline'))
+    if not dl:
+        return None
+    if item.get('deadline_type') == 'before':
+        dl -= timedelta(days=1)
+    return dl
+
+
 def item_last_day(item):
-    """The last day an item matters, or None when it has no day."""
+    """The last day an item matters, or None when it has no day. When two
+    emails disagree about a date (a recorded conflict), the later of the
+    candidates counts, so a disagreement never makes an item look over."""
+    conflicts = (item.get('flags') or {}).get('conflicts') or {}
+    extra = [c.get('new') for f, c in conflicts.items() if f in ('start', 'end', 'deadline') and c]
     if item.get('kind') != 'event':
-        return fact_value(item, 'deadline') or fact_value(item, 'start')
+        due = todo_due_day(item)
+        days = [due.isoformat()] if due else []
+        days += [d for d in extra if d]
+        if not days:
+            return fact_value(item, 'start')
+        return max(days)
     rep = fact_value(item, 'repeat') or {}
     if rep:
         return rep.get('until') or None
-    return fact_value(item, 'end') or fact_value(item, 'start')
+    days = [d for d in [fact_value(item, 'end') or fact_value(item, 'start')] + extra if d]
+    return max(days) if days else None
 
 
-def item_over(item, today):
-    """Code, not the reader's call: an event is over once its last day has
-    passed; a to-do is over once it is more than OVERDUE_TODO_DAYS past due."""
+# To-dos that stay owed however late they are: a fee, a form, a registration.
+# Being overdue makes them LATE, never gone.
+_OWED_KINDS = frozenset({'payment', 'form', 'registration'})
+
+
+def todo_is_owed(item):
+    return bool(title_kinds(item.get('title')) & _OWED_KINDS)
+
+
+def item_late(item, today):
+    """An open to-do whose last day has passed and that nobody has finished."""
+    if item.get('kind') != 'todo':
+        return False
+    due = todo_due_day(item)
+    return bool(due and due < today)
+
+
+def item_over(item, today, items=None):
+    """Code, not the reader's call. An event is over once its last day has
+    passed. A to-do is NEVER over just because it is late when it is a
+    payment, form or registration (it is shown as overdue until it is done);
+    any other to-do (an RSVP, a thing to bring) is over once it is more than
+    OVERDUE_TODO_DAYS past due and the event it belongs to, if any, is over."""
     last = item_last_day(item)
     if not last:
         return False
     if item.get('kind') != 'event':
-        return last < (today - timedelta(days=OVERDUE_TODO_DAYS)).isoformat()
+        if todo_is_owed(item):
+            return False
+        if last >= (today - timedelta(days=OVERDUE_TODO_DAYS)).isoformat():
+            return False
+        eo = (items or {}).get(item.get('event_of') or '')
+        if eo and eo.get('status') == 'open' and not item_over(eo, today):
+            return False                     # its event is still ahead: the answer can still matter
+        return True
     return last < today.isoformat()
 
 
@@ -659,8 +711,9 @@ def expire_over_items(store, today):
     (and stay linkable for CLOSED_KEEP_DAYS); they are never offered to the
     reader as open. Returns how many."""
     n = 0
-    for it in store.get('items', {}).values():
-        if it.get('status') == 'open' and item_over(it, today):
+    items = store.get('items', {})
+    for it in items.values():
+        if it.get('status') == 'open' and item_over(it, today, items):
             it['status'] = 'expired'
             it['closed_on'] = today.isoformat()
             it.setdefault('history', []).append(
@@ -740,7 +793,7 @@ def build_bundle(store, corpus, new_ids, as_of, ctx, parent_lines=(), cold=False
     items = store.get('items', {})
     today = as_of.date()
     open_items = {k: v for k, v in items.items()
-                  if v['status'] == 'open' and not item_over(v, today)}
+                  if v['status'] == 'open' and not item_over(v, today, items)}
     floor = (today - timedelta(days=CLOSED_KEEP_DAYS)).isoformat()
     recent_closed = {k: v for k, v in items.items()
                      if v['status'] != 'open' and (v.get('closed_on') or '9999') >= floor}
@@ -1085,6 +1138,185 @@ def derive_deadline_type(quote):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Printed wording: a title or a note never carries a date, time, amount or
+# deadline phrase that is not a verified fact of the item. The reader writes
+# titles and notes in its own words; only the facts are checked against
+# quotes, so anything factual in the wording must match them or it goes.
+# ---------------------------------------------------------------------------
+
+_MONTHS_RE = (r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|'
+              r'sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)')
+_MONTH_NUM = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6, 'jul': 7, 'aug': 8,
+              'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+_WEEKDAY_NAME_RE = (r'(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?')
+_DATE_TOKEN_RE = re.compile(
+    r'(?:\b' + _WEEKDAY_NAME_RE + r'\.?,?\s+)?'
+    r'(?:\b(?P<mon>' + _MONTHS_RE + r')\.?\s+(?P<d1>\d{1,2})(?:st|nd|rd|th)?'
+    r'(?:\s*[-\u2013]\s*(?P<d2>\d{1,2})(?:st|nd|rd|th)?)?(?:,?\s+(?:19|20)\d{2})?\b'
+    r'|\b(?P<n1>\d{1,2})/(?P<n2>\d{1,2})(?:/\d{2,4})?\b'
+    r'|\b(?P<iso>\d{4}-\d{2}-\d{2})\b)', re.I)
+_TIME_TOKEN_RE = re.compile(
+    r'\b(?:\d{1,2}(?::\d{2})?\s*(?:[-\u2013]|to)\s*)?\d{1,2}(?::\d{2})?\s*[ap]\.?m\b\.?'
+    r'|\b\d{1,2}:\d{2}\b|\bnoon\b|\bmidnight\b', re.I)
+# "by the 20th", "on the 9th": a day of the month, only after a date word, and
+# never "6th birthday", "2nd grade" or "3rd floor".
+_ORDINAL_DAY_RE = re.compile(
+    r'\b(?:by|on|before|until|through|due)\s+(?:the\s+)?(?P<d>\d{1,2})(?:st|nd|rd|th)\b'
+    r'(?!\s+(?:grade|birthday|floor|anniversary|annual|year|time|place|graders?))', re.I)
+_AMOUNT_TOKEN_RE = re.compile(r'\$\s?\d[\d,]*(?:\.\d{1,2})?')
+_RELATIVE_DAY_RE = re.compile(
+    r'\b(?:today|tonight|tomorrow|this (?:weekend|week|morning|afternoon|evening)|'
+    r'next (?:week|weekend|month|' + _WEEKDAY_NAME_RE + r'))\b', re.I)
+_DEADLINE_PHRASE_RE = re.compile(
+    r'\b(?:(?:due(?:\s+(?:on|by))?|deadline|no later than|by|before|until)\s+(?:next\s+|this\s+)?'
+    + _WEEKDAY_NAME_RE + r's?|due(?:\s+(?:on|by))?|deadline|no later than|by (?:end of day|eod|noon))\b', re.I)
+_CONNECTOR_BEFORE_RE = re.compile(
+    r'(?:\b(?:on|by|before|due(?:\s+on|\s+by)?|until|through|from|at|no later than|deadline)\b[\s:,-]*)+$', re.I)
+
+
+def _md_set(token_match):
+    g = token_match.groupdict()
+    if g.get('mon'):
+        mon = _MONTH_NUM.get(g['mon'][:3].lower())
+        d1 = int(g['d1'])
+        d2 = int(g['d2']) if g.get('d2') else d1
+        if d2 < d1:
+            d2 = d1
+        return {(mon, d) for d in range(d1, min(d2, 31) + 1)}
+    if g.get('n1'):
+        return {(int(g['n1']), int(g['n2']))}
+    if g.get('iso'):
+        return {(int(g['iso'][5:7]), int(g['iso'][8:10]))}
+    return set()
+
+
+def verified_wording_facts(facts, deadline_type=None):
+    """What a title or note may state, from the item's verified facts."""
+    facts = facts or {}
+    days, mins, quotes = set(), set(), []
+    last_action = None
+    for fld in ('start', 'end', 'deadline'):
+        rec = facts.get(fld) or {}
+        d = _day(rec.get('value'))
+        if d:
+            days.add((d.month, d.day))
+            quotes.append(rec.get('quote') or '')
+            if fld == 'deadline':
+                last_action = d
+    start, end = _day((facts.get('start') or {}).get('value')), _day((facts.get('end') or {}).get('value'))
+    if start and end and start < end:
+        cur = start
+        while cur <= end and len(days) < 400:
+            days.add((cur.month, cur.day))
+            cur += timedelta(days=1)
+    if last_action and deadline_type == 'before':
+        prev = last_action - timedelta(days=1)
+        days.add((prev.month, prev.day))
+    rep = (facts.get('repeat') or {}).get('value') or {}
+    for k in ('from', 'until'):
+        d = _day(rep.get(k)) if isinstance(rep, dict) else None
+        if d:
+            days.add((d.month, d.day))
+    t = (facts.get('time') or {}).get('value')
+    if t:
+        mins = set(sl._clock_minutes(str(t)))
+    for rec in facts.values():
+        if rec:
+            quotes.append(rec.get('quote') or '')
+    return {'days': days, 'mins': mins, 'quotes': norm(' '.join(quotes)),
+            'has_deadline': bool(last_action),
+            'deadline_weekday': (last_action.weekday() if last_action else None)}
+
+
+def _unverified_tokens(text, vf):
+    """[(start, end, kind)] of every date, time, amount, relative-day or
+    deadline phrase in `text` that the verified facts do not state."""
+    out = []
+    for m in _DATE_TOKEN_RE.finditer(text):
+        got = _md_set(m)
+        if got and not got <= vf['days']:
+            out.append((m.start(), m.end(), 'date'))
+    for m in _ORDINAL_DAY_RE.finditer(text):
+        if int(m.group('d')) not in {d for _m, d in vf['days']}:
+            out.append((m.start(), m.end(), 'date'))
+    for m in _TIME_TOKEN_RE.finditer(text):
+        tok = m.group(0)
+        got = set(sl._clock_minutes(tok))
+        if tok.lower().strip('. ') in ('noon', 'midnight'):
+            got = {720} if 'noon' in tok.lower() else {0}
+        if not got or not got <= vf['mins']:
+            if not got and re.fullmatch(r'\d{1,2}:\d{2}', tok.strip()):
+                h, mm = tok.strip().split(':')
+                got = {(int(h) % 12) * 60 + int(mm), (int(h) % 12) * 60 + int(mm) + 720}
+                if got & vf['mins']:
+                    continue
+            out.append((m.start(), m.end(), 'time'))
+    for m in _AMOUNT_TOKEN_RE.finditer(text):
+        if norm(m.group(0)) not in vf['quotes'] and norm(m.group(0).replace(' ', '')) not in vf['quotes']:
+            out.append((m.start(), m.end(), 'amount'))
+    for m in _RELATIVE_DAY_RE.finditer(text):
+        out.append((m.start(), m.end(), 'relative'))
+    for m in _DEADLINE_PHRASE_RE.finditer(text):
+        if vf['has_deadline']:
+            wd = re.search(_WEEKDAY_NAME_RE, m.group(0), re.I)
+            if not wd:
+                continue                      # "due" / "deadline" with a verified deadline: the date tokens are checked
+            if vf['deadline_weekday'] is not None and \
+                    WD.get(wd.group(0).lower()[:3]) == vf['deadline_weekday']:
+                continue
+        out.append((m.start(), m.end(), 'deadline'))
+    return sorted(out)
+
+
+def _tidy(text):
+    text = re.sub(r'\(\s*\)', '', text)
+    text = re.sub(r'\s+([,.;:!?])', r'\1', text)
+    text = re.sub(r'([,;:])\s*([,.;:!?])', r'\2', text)
+    text = re.sub(r'\s{2,}', ' ', text)
+    return text.strip(' ,;:-\u2013\u2014')
+
+
+def scrub_title(title, facts, deadline_type=None):
+    """The title with every date, time, amount or deadline phrase the
+    verified facts do not state taken out. Returns (title, removed_kinds)."""
+    title = str(title or '')
+    vf = verified_wording_facts(facts, deadline_type)
+    bad = _unverified_tokens(title, vf)
+    if not bad:
+        return title, []
+    merged = []
+    for a, b, kind in bad:                      # overlapping tokens are one cut
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]), merged[-1][2])
+        else:
+            merged.append((a, b, kind))
+    out, pos, kinds = [], 0, [k for _a, _b, k in bad]
+    for a, b, _kind in merged:
+        out.append(_CONNECTOR_BEFORE_RE.sub('', title[pos:a]))
+        pos = b
+    out.append(title[pos:])
+    cleaned = _tidy(''.join(out))
+    return (cleaned if len(re.findall(r'[A-Za-z]', cleaned)) >= 3 else 'Item to check'), kinds
+
+
+def scrub_note(note, facts, deadline_type=None):
+    """The note with every sentence that states a date, time, amount or
+    deadline the verified facts do not state taken out whole."""
+    note = str(note or '')
+    if not note.strip():
+        return '', []
+    vf = verified_wording_facts(facts, deadline_type)
+    kept, kinds = [], []
+    for sent in re.split(r'(?<=[.!?])\s+', note.strip()):
+        bad = _unverified_tokens(sent, vf)
+        if bad:
+            kinds.extend(k for _a, _b, k in bad)
+            continue
+        kept.append(sent)
+    return ' '.join(kept).strip(), kinds
+
+
 def _utc(dt):
     return dt.astimezone(timezone.utc).isoformat()
 
@@ -1121,11 +1353,10 @@ def _repeat_weekdays(raw):
     return out
 
 
-def _only_as_deadline(qr, value, anchor):
-    """True when every place the quote writes `value` is governed by a
-    deadline cue ("RSVP by Oct 14" is a to-do's deadline, never the event's
-    day). A date the quote writes in a range or by a relative word that
-    cannot be placed is left alone."""
+def _date_spans(qr, anchor):
+    """Every place the quote writes a day: [(start, end, iso)], in order.
+    Plain dates come from the date reader; relative words and bare weekdays
+    only where they do not overlap one."""
     spans = []
     for hit in date_reader.find_dates(qr, anchor=anchor):
         if hit.get('date'):
@@ -1138,6 +1369,23 @@ def _only_as_deadline(qr, value, anchor):
             if len(got) == 1:
                 spans.append((hit.start(), hit.end(), next(iter(got))))
     spans.sort()
+    # A weekday written right before its date ("Wed Nov 4") is part of that
+    # date, not a second day.
+    merged = []
+    for i, (a, b, d) in enumerate(spans):
+        nxt = spans[i + 1] if i + 1 < len(spans) else None
+        if nxt and sl._BARE_WEEKDAY_RE.fullmatch(qr[a:b]) and re.fullmatch(r'[\s,.]*', qr[b:nxt[0]]):
+            continue
+        merged.append((a, b, d))
+    return merged
+
+
+def _only_as_deadline(qr, value, anchor):
+    """True when every place the quote writes `value` is governed by a
+    deadline cue ("RSVP by Oct 14" is a to-do's deadline, never the event's
+    day). A date the quote writes in a range or by a relative word that
+    cannot be placed is left alone."""
+    spans = _date_spans(qr, anchor)
     mine = [(a, b) for a, b, d in spans if d == value]
     if not mine:
         return False
@@ -1152,7 +1400,89 @@ def _only_as_deadline(qr, value, anchor):
     return governed == len(mine)
 
 
-def check_fact(fld, value, ev, msgs, mmap, ctx):
+# A cue that makes the date right after it a DEADLINE: "by", "before", "due",
+# "until", "no later than", "RSVP by", "deadline is", "closes". Up to three
+# words may sit between the cue and the date.
+_DEADLINE_ROLE_BEFORE_RE = re.compile(
+    r'\b(?:by|before|prior to|due|until|till|no later than|rsvp|deadline|closes?|closing|'
+    r'on or before|expires?|submit\w*|return\w*)\b(?:\W+\w+){0,3}\W*$', re.I)
+# ... or a word right AFTER the date that calls it one: "Nov 4 is the deadline".
+_DEADLINE_ROLE_AFTER_RE = re.compile(r'^\W*(?:\w+\W+){0,3}?(?:deadline|due)\b', re.I)
+_CLAUSE_BREAK_RE = re.compile(r'[.!?;\n]|,\s*(?:and|but|so|then)\b|\s[-\u2013\u2014]\s')
+# ---------------------------------------------------------------------------
+# What kind of obligation is a to-do, and what kind does a sentence settle?
+# A form receipt cannot close a payment; an RSVP reply cannot close a form.
+# ---------------------------------------------------------------------------
+
+_TITLE_KIND_RES = (
+    ('rsvp', re.compile(r"\b(?:rsvp\w*|repl(?:y|ies)|respond\w*|confirm attendance|let (?:\w+ ){0,2}know)\b", re.I)),
+    ('payment', re.compile(r"\b(?:pay|payments?|fees?|tuition|dues|balance|invoice|venmo|deposit|cost)\b|\$\s?\d", re.I)),
+    ('form', re.compile(r"\b(?:forms?|slips?|waivers?|permission|consent|paperwork|packet|sign(?!\s?-?up)\w*|"
+                        r"medical|physical|submit\w*|fill(?:ing)?)\b", re.I)),
+    ('registration', re.compile(r"\b(?:register\w*|registration|sign\s?-?\s?ups?|signups?|enrol\w*|book\w*|reserv\w*|"
+                                r"appl(?:y|ication)|order\w*)\b", re.I)))
+_EVIDENCE_KIND_RES = (
+    ('rsvp', re.compile(r"\b(?:rsvp\w*|repl(?:y|ied|ies)|respon(?:d|ded|se|ses)|attend\w*|coming|come|be there|"
+                        r"count (?:us|me) in|can'?t make it|unable to|decline\w*|regret|we'?d love|yes)\b", re.I)),
+    ('payment', re.compile(r"\b(?:pay|paid|payments?|fees?|tuition|dues|balance|invoice|venmo|deposit|charged?|cost)\b|\$\s?\d", re.I)),
+    ('form', re.compile(r"\b(?:forms?|slips?|waivers?|permission|consent|paperwork|packet|signed|medical|physical)\b", re.I)),
+    ('registration', re.compile(r"\b(?:register\w*|registration|sign\s?-?\s?(?:ed )?ups?|signed up|signups?|enrol\w*|"
+                                r"booked|reserv\w*|spots?|waitlist\w*|sold out|at capacity|(?:is|are|now|already) full|"
+                                r"filled|orders?|ordered|appl(?:y|ied|ication))\b", re.I)))
+
+
+def title_kinds(title):
+    """The kinds of obligation a to-do's title names (rsvp / payment / form /
+    registration); empty when it names none ("Bring snacks")."""
+    t = str(title or '')
+    return {k for k, rx in _TITLE_KIND_RES if rx.search(t)}
+
+
+def evidence_kinds(text):
+    """The kinds of obligation the words themselves speak of."""
+    t = str(text or '')
+    return {k for k, rx in _EVIDENCE_KIND_RES if rx.search(t)}
+
+
+def deadline_governed(qr, value, anchor, title=None, ctx=None, subject=''):
+    """True when the quote writes `value` AS A DEADLINE: a deadline cue
+    governs it in its own clause ("please RSVP by Nov 4"), and that clause is
+    about this item's obligation when a title is given. "The party is Nov 7;
+    please RSVP by Nov 4" has one deadline, Nov 4; Nov 7 is the event's day.
+    A date the quote writes that cannot be placed in the text is not a
+    deadline."""
+    spans = _date_spans(qr, anchor)
+    mine = [(a, b) for a, b, d in spans if d == value]
+    if not mine:
+        return False
+    prev_end = 0
+    for a, b, d in spans:
+        if d == value:
+            before_all = qr[prev_end:a]
+            parts = _CLAUSE_BREAK_RE.split(before_all)
+            seg = parts[-1]
+            after_all = qr[b:]
+            after = _CLAUSE_BREAK_RE.split(after_all)[0]
+            role = bool(_DEADLINE_ROLE_BEFORE_RE.search(seg[-70:])
+                        or _DEADLINE_ROLE_AFTER_RE.search(after[:40]))
+            if role:
+                clause = seg + qr[a:b] + after
+                if title is None or ctx is None:
+                    return True
+                tk, ck = title_kinds(title), evidence_kinds(clause)
+                if tk and ck:
+                    ok = bool(tk & ck)
+                elif tk:
+                    ok = _shares_title_word(title, f'{clause} {subject}', ctx)
+                else:
+                    ok = (not ck) or _shares_title_word(title, f'{clause} {subject}', ctx)
+                if ok:
+                    return True
+        prev_end = b
+    return False
+
+
+def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
     and the value is not empty. Pure: nothing is changed."""
@@ -1195,8 +1525,12 @@ def check_fact(fld, value, ev, msgs, mmap, ctx):
             d = date_reader.to_iso(wm.group(2), anchor)
             if d and d[:10] == value and date.fromisoformat(value).weekday() != WD[wm.group(1).lower()[:3]]:
                 return False, f'weekday {wm.group(1)} does not match {value}', None
-        if fld == 'deadline' and not CUE.search(q):
-            return False, 'deadline quote has no deadline word', None
+        if fld == 'deadline':
+            if not CUE.search(q):
+                return False, 'deadline quote has no deadline word', None
+            if not deadline_governed(qr, value, anchor, title=title, ctx=ctx,
+                                     subject=m.get('subject', '')):
+                return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
         if fld in ('start', 'end') and _only_as_deadline(qr, value, anchor):
             return False, f'date {value} is a deadline in the quote, not the event day', None
     elif fld == 'time':
@@ -1422,24 +1756,48 @@ def _names_item_day(item, sentence, m):
     return False
 
 
-def tied_to_item(item, m, q, ctx, corpus, allow_day=False, allow_address=False):
+def tied_to_item(item, m, q, ctx, corpus, allow_day=False, allow_address=False, move=False):
     """Is this message's quoted sentence (or its subject) about this item?
-    It is when the sentence or subject shares a distinctive title word, or the
-    message is already one of the item's emails or in their thread. For a
-    stated move only, `allow_day` also accepts a sentence that names the
-    item's own date or weekday, and `allow_address` a message from the exact
-    address of one of the item's source emails. A sender's address or domain
-    alone never ties a close or cancel."""
+    For a close or cancel it is when the sentence or subject shares a
+    distinctive title word, or the message is already one of the item's
+    emails or in their thread. For a MOVE (`move=True`) the quote itself
+    must name the item: its sentence shares a distinctive title word, or
+    (`allow_day`) names the item's own date or weekday; the subject (or the
+    thread) counts only together with a title word, and a sender's address
+    or domain never ties anything (`allow_address` is accepted for old
+    callers and ignored for moves)."""
     if not m:
         return False
     sentence = sentence_around(q, m) or str(q or '')
-    if _shares_title_word(item.get('title') or '', f"{sentence} {m.get('subject', '')}", ctx):
+    title = item.get('title') or ''
+    if move:
+        if _shares_title_word(title, sentence, ctx):
+            return True
+        if allow_day and _names_item_day(item, sentence, m):
+            return True
+        return bool(_in_item_thread(item, m, corpus)
+                    and _shares_title_word(title, f"{sentence} {m.get('subject', '')}", ctx))
+    if _shares_title_word(title, f"{sentence} {m.get('subject', '')}", ctx):
         return True
     if _in_item_thread(item, m, corpus):
         return True
     if allow_address and _from_item_source_sender(item, m, corpus):
         return True
     return bool(allow_day and _names_item_day(item, sentence, m))
+
+
+def _names_other_item(item, store, m, q, ctx):
+    """The quote's sentence is about a DIFFERENT open item (it shares a
+    distinctive title word with that item and none with this one)."""
+    sentence = sentence_around(q, m) or str(q or '')
+    if _shares_title_word(item.get('title') or '', sentence, ctx):
+        return False
+    for other in (store.get('items') or {}).values():
+        if other is item or other.get('status') != 'open' or other.get('id') == item.get('id'):
+            continue
+        if _shares_title_word(other.get('title') or '', sentence, ctx):
+            return True
+    return False
 
 
 def _weekday_of(iso):
@@ -1569,7 +1927,7 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     log = {'blanked': [], 'rejected': [], 'new': [], 'updated': [], 'closed': [], 'moves': [],
            'same_as': [], 'omitted_open': [], 'undecided_new_msgs': [], 'possible_dup': [],
            'weak_skips': [], 'unsure_moves': [], 'kid_blanked': [], 'corrected': [],
-           'resurfaced': [], 'decided': []}
+           'resurfaced': [], 'decided': [], 'conflicts': [], 'wording_stripped': []}
     nlabel = {}
     seen_refs = set()
     touched = set()                    # ids of items created or updated this run
@@ -1587,7 +1945,7 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
             continue
         if act == 'same_as':
             tgt = a.get('same_as')
-            if tgt in imap and _same_as_ok(items.get(imap[tgt]), a, ctx):
+            if tgt in imap and _same_as_ok(items.get(imap[tgt]), a, ctx, corpus, mmap):
                 iid = imap[tgt]
                 log['same_as'].append((a.get('title'), items[iid]['title']))
                 nlabel[ref] = iid
@@ -1597,7 +1955,7 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
                         _add_source(items[iid], mid, 'reminder')
                 continue
             if tgt in imap:
-                log['rejected'].append((a.get('title'), 'same_as refused: different kid or weekday; kept as its own item'))
+                log['rejected'].append((a.get('title'), 'same_as refused: not provably the same kind, obligation and occurrence; kept as its own item'))
             act = 'new'
         if act not in ('new', 'update'):
             log['rejected'].append((ref, f'unknown action {act!r}'))
@@ -1669,16 +2027,46 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     return log
 
 
-def _same_as_ok(target, a, ctx):
-    """No same-as across different named kids or different weekdays."""
+def _same_as_ok(target, a, ctx, corpus=None, mmap=None):
+    """A same-as decision folds a new mention into an existing item and drops
+    the new one. It is accepted only when it is plainly the same thing: the
+    same kind (an event and a to-do about it are two items), the same
+    obligation, the same kid, the same occurrence (the dates do not
+    disagree), and evidence: a quote in a real message that names the item
+    or sits in its thread. Uncertain means separate."""
     if not target:
         return False
     k1, k2 = (target.get('kid') or ''), (a.get('kid') or '')
     if k1 and k2 and k1 != k2 and 'Family' not in (k1, k2):
         return False
+    t_kind, a_kind = target.get('kind'), a.get('kind')
+    if not t_kind or not a_kind or t_kind != a_kind:
+        return False
+    if t_kind == 'todo':
+        tk, ak = title_kinds(target.get('title')), title_kinds(a.get('title'))
+        if tk and ak and not (tk & ak):
+            return False
     w1 = _weekday_of(fact_value(target, 'start'))
     w2 = _weekday_of(a.get('start'))
-    return not (w1 is not None and w2 is not None and w1 != w2)
+    if w1 is not None and w2 is not None and w1 != w2:
+        return False
+    s1, s2 = fact_value(target, 'start'), a.get('start')
+    if s1 and s2 and s1 != s2:
+        return False
+    dl = a.get('deadline') if isinstance(a.get('deadline'), dict) else {}
+    d1, d2 = fact_value(target, 'deadline'), (dl or {}).get('date')
+    if d1 and d2 and d1 != d2:
+        return False
+    if corpus is None or mmap is None:
+        return True
+    for ev in (a.get('evidence') or {}).values():
+        if not isinstance(ev, dict):
+            continue
+        m = corpus.get(mmap.get(ev.get('m')))
+        ok, _why = quote_ok(ev.get('q'), m)
+        if ok and not m.get('ours') and tied_to_item(target, m, ev.get('q'), ctx, corpus):
+            return True
+    return False
 
 
 _CLOSE_STATUS_RE = re.compile(
@@ -1715,18 +2103,93 @@ _CLAUSE_SPLIT_RE = re.compile(r"[.!?;\n]|\b(?:but|however|although)\b", re.I)
 _CANCEL_STATUS_RE = re.compile(
     r"\b(?:cancel\w*|postpon\w*|called off|no longer (?:happening|being held|taking place)|"
     r"(?:will )?not (?:be )?(?:held|happening|taking place))\b", re.I)
+# "not cancelled", "isn't canceled", "has not been cancelled", "no cancellation",
+# "never postponed": a negation within a few words before the word.
+_CANCEL_NEGATED_RE = re.compile(
+    r"\b(?:not|never|no|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t|hasn'?t|haven'?t|hadn'?t|doesn'?t|don'?t|didn'?t|"
+    r"without|nothing)\b(?:\W+\w+){0,3}?\W+(?:cancel\w*|postpon\w*|called off)\b", re.I)
+# Hedged or conditional: not an announcement.
+_CANCEL_HEDGE_RE = re.compile(
+    r"\b(?:if|unless|in case|in the event|may|might|could|possibl\w*|potential\w*|"
+    r"whether|rumou?r\w*|policy|fees?)\b", re.I)
+_FUTURE_RE = re.compile(
+    r"\b(?:i(?:'ll| will)|we(?:'ll| will)|will|going to|gonna|plan(?:ning)? to|about to|tomorrow|tonight|later|soon|"
+    r"shortly|next (?:week|month|day)|this (?:weekend|afternoon|evening)|once|after|when i|by (?:friday|monday|"
+    r"tuesday|wednesday|thursday|saturday|sunday|the end of)|today)\b", re.I)
+_PROMISE_TO_ANSWER_RE = re.compile(
+    r"\b(?:will|'ll|going to|let me|i need to|we need to|i have to|we have to|hold on|stay tuned)\b"
+    r"(?:\W+\w+){0,3}?\W+(?:reply|respond|get back|let you know|rsvp|check|confirm|figure|see|ask|talk)\b", re.I)
+_RSVP_ANSWER_RE = re.compile(
+    r"\b(?:yes|yep|yeah|sure|we(?:'ll| will|'d) (?:be there|attend|come|love)|will (?:be there|attend|come)|"
+    r"count (?:us|me) in|coming|attend\w*|see you|can'?t make it|cannot make it|unable|decline\w*|regret|"
+    r"sorry|we'?d love|love to|happy to|no thanks|not able|won'?t be able)\b", re.I)
+_DECLINE_PHRASES_RE = re.compile(
+    r"\b(?:can'?t|cannot|won'?t|unable to|not able to) (?:make it|come|attend|be there|be able)\b|"
+    r"\bnot (?:coming|attending)\b|\bno thanks\b", re.I)
+_PAST_DONE_RE = re.compile(
+    r"\b(?:sent|attached|attaching|signed|submitted|paid|done|completed?|registered|booked|returned|filled|"
+    r"enrolled|ordered|reserved|turned in|handed in|dropped off|mailed|venmo(?:ed)?)\b", re.I)
 
 
-def _says_done(q, owner):
+def _says_cancelled(q):
+    """The quote announces a cancellation: a cancel word in a clause that does
+    not negate it ("not cancelled"), hedge it ("if it rains it may be
+    cancelled") or only mention a policy."""
+    for clause in _CLAUSE_SPLIT_RE.split(q):
+        if not _CANCEL_STATUS_RE.search(clause):
+            continue
+        if _CANCEL_NEGATED_RE.search(clause) or _CANCEL_HEDGE_RE.search(clause):
+            continue
+        return True
+    return False
+
+
+def _kinds_of_quote(q, m, ctx=None):
+    """The obligation kinds a closing quote speaks of: its own words and its
+    sentence; the message subject only when those name no kind at all (a
+    bare "Received, thanks." in a "Re: Permission slip" thread)."""
+    sentence = sentence_around(q, m) or ''
+    kinds = evidence_kinds(f'{q} {sentence}')
+    if not kinds:
+        kinds = evidence_kinds(m.get('subject', '') if m else '')
+    return kinds
+
+
+def _kind_matches(item, q, m):
+    """A closing quote must speak of the same KIND of obligation as the
+    item (form / payment / registration / rsvp). Items whose title names no
+    kind ("Bring snacks") are judged by the tie alone."""
+    want = title_kinds(item.get('title'))
+    if not want:
+        return True
+    return bool(want & _kinds_of_quote(q, m))
+
+
+def _says_done(q, owner, item=None, m=None):
     """Does the quote SAY the thing is done? A status word counts only in a
     clause with no negation, request or promise of something later. Her own
-    reply is the action, so it needs only a reply-shaped word."""
+    reply is the action for an RSVP or a reply (even "we'll be there"), but
+    for anything else it must say the thing was DONE: "I will send the form
+    next week" is a promise, not a completion."""
     if _OPTOUT_RE.search(q):
         return True
+    if owner:
+        want = title_kinds((item or {}).get('title')) if item else set()
+        if 'rsvp' in want:
+            answer = _DECLINE_PHRASES_RE.sub(' ', q)
+            return not _PROMISE_TO_ANSWER_RE.search(q) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", answer, re.I)
+        for clause in _CLAUSE_SPLIT_RE.split(q):
+            if _PAST_DONE_RE.search(clause) and not _FUTURE_RE.search(clause) \
+                    and not _NEGATION_RE.search(clause):
+                return True
+        if want or item is None:
+            return False
+        # an item whose title names no kind: a reply-shaped word, but no promise of later
+        return bool(_OWNER_REPLY_RE.search(q)) and not _FUTURE_RE.search(q) and not _PROMISE_TO_ANSWER_RE.search(q)
     for clause in _CLAUSE_SPLIT_RE.split(q):
         if _CLOSE_STATUS_RE.search(clause) and not _NEGATION_RE.search(clause):
             return True
-    return bool(owner and _OWNER_REPLY_RE.search(q))
+    return False
 
 
 def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
@@ -1754,13 +2217,22 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     if ok:
         # The quote must SAY the thing happened, and be about THIS item.
         if act == 'cancel':
-            said = _CANCEL_STATUS_RE.search(q)
+            said = _says_cancelled(q)
         else:
-            said = _says_done(q, owner)
+            said = _says_done(q, owner, item, m)
         if not said:
             ok, why = False, 'the quote does not say it is ' + ('canceled' if act == 'cancel' else 'done')
         elif not tied_to_item(item, m, q, ctx, corpus):
             ok, why = False, 'the quote is not about this item'
+        elif act == 'close' and not title_kinds(item.get('title')) and not _shares_title_word(
+                item.get('title') or '', f"{sentence_around(q, m) or q} {m.get('subject', '')}", ctx):
+            # An item that names no kind of obligation ("Bring snacks") needs words
+            # about it; sitting in its thread is not enough.
+            ok, why = False, 'the quote is not about this item (the thread alone is not identity)'
+        elif act == 'close' and not _OPTOUT_RE.search(q) and not (
+                owner and 'rsvp' in title_kinds(item.get('title'))) and not _kind_matches(item, q, m):
+            ok, why = False, ('the quote settles a different kind of obligation '
+                              '(a form receipt does not close a payment, an RSVP does not close a form)')
     if ok:
         times = [f.get('msg_time') for f in (item.get('facts') or {}).values() if f]
         if times and _utc(m['when']) < min(times):
@@ -1843,6 +2315,8 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
     certainty = a.get('certainty') or (old or {}).get('certainty') or 'confirmed'
     note = a.get('note') if a.get('note') is not None else (old or {}).get('note')
     moves = list((old or {}).get('moves') or [])
+    flags = dict((old or {}).get('flags') or {})
+    conflicts = dict(flags.get('conflicts') or {})
     for fld in FACT_FIELDS:
         val = values[fld]
         old_rec = old_facts.get(fld)
@@ -1851,8 +2325,17 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
             continue
         if old_rec and old_rec.get('value') == val:
             facts[fld] = old_rec            # unchanged: already verified when it was stored
+            if fld in conflicts:
+                # A newer email that states the old value again, in words about
+                # this item, settles the disagreement.
+                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title)
+                src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
+                if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
+                        and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
+                    facts[fld] = rec_c
+                    conflicts.pop(fld, None)
             continue
-        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx)
+        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title)
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
@@ -1873,18 +2356,31 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
             # reader's own "moved" claim is not evidence), and a changed fact
             # must come from words about THIS item.
             src_msg = corpus.get(rec['msg_id']) or {}
-            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True, allow_address=True)
+            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus, allow_day=True, move=True)
             stated = bool(MOVE_WORDS.search(rec['quote']))
             if fld == 'repeat' and not tied:
                 log['rejected'].append((title, 'repeat change is not tied to this item; kept old'))
                 facts[fld] = old_rec
                 continue
             if fld in ('start', 'end', 'time', 'place', 'deadline') and not (stated and tied):
-                log['unsure_moves'].append((title, fld, old_rec.get('value'), val))
-                certainty = 'planned'
-                note = (note + ' ' if note else '') + f'A later email may have changed the {fld}; not confirmed.'
                 facts[fld] = old_rec
+                if _names_other_item(old, store, src_msg, rec['quote'], ctx):
+                    # The words are about a different item: nothing to say about this one.
+                    log['rejected'].append((title, f'{fld} change is about another item; kept old'))
+                    continue
+                certainty = 'planned'
+                if tied:
+                    # A newer email about THIS item gives a different value without
+                    # saying it moved: the old value must not keep showing as current.
+                    conflicts[fld] = {'old': old_rec.get('value'), 'new': val, 'msg_id': rec['msg_id'],
+                                      'msg_time': rec.get('msg_time'), 'on': today}
+                    log['conflicts'].append((title, fld, old_rec.get('value'), val))
+                    note = (note + ' ' if note else '') + f'Emails disagree about the {fld}; to confirm.'
+                else:
+                    note = (note + ' ' if note else '') + f'A later email may have changed the {fld}; not confirmed.'
+                log['unsure_moves'].append((title, fld, old_rec.get('value'), val))
                 continue
+            conflicts.pop(fld, None)
             log['moves'].append((title, fld, old_rec.get('value'), val))
             moves.append({'field': fld, 'from': old_rec.get('value'), 'to': val, 'on': today,
                           'q': rec['quote'][:160]})
@@ -1897,6 +2393,15 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
         deadline_type = derived or said
         if derived and said and derived != said:
             log['corrected'].append((title, 'deadline type', said, derived))
+    scrub_note_in = note
+    title, t_kinds = scrub_title(title, facts, deadline_type)
+    if t_kinds:
+        log['wording_stripped'].append((title, 'title', sorted(set(t_kinds))))
+    if scrub_note_in:
+        note, n_kinds = scrub_note(scrub_note_in, facts, deadline_type)
+        if n_kinds:
+            log['wording_stripped'].append((title, 'note', sorted(set(n_kinds))))
+        note = note or None
     hints = [title] + [f['quote'] for f in facts.values() if f]
     kid_said = a.get('kid') if a.get('kid') is not None else (old or {}).get('kid')
     if old is not None and (kid_said or '') == (old.get('kid') or ''):
@@ -1919,7 +2424,8 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
            'deadline_type': deadline_type, 'event_of': a.get('event_of') or (old or {}).get('event_of'),
            'note': note, 'sources': list(srcs_before), 'source_roles': dict((old or {}).get('source_roles') or {}),
            'first_seen': (old or {}).get('first_seen', today), 'updated': today, 'moves': moves,
-           'flags': dict((old or {}).get('flags') or {}),
+           'flags': (dict(flags, conflicts=conflicts) if conflicts
+                     else {k: v for k, v in flags.items() if k != 'conflicts'}),
            'history': list((old or {}).get('history') or []) + [{'on': today, 'action': 'update' if old else 'new'}]}
     if old and old['status'] == 'hidden' and any(m['on'] == today for m in moves):
         rec['resurfaced'] = True
@@ -1929,7 +2435,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
         rec['status'] = 'hidden'              # a parent's Hide wins
         rec['closed_by'] = old.get('closed_by')
         rec['closed_on'] = old.get('closed_on')
-    if old and old['status'] == 'expired' and item_over(rec, date.fromisoformat(today)):
+    if old and old['status'] == 'expired' and item_over(rec, date.fromisoformat(today), store.get('items')):
         rec['status'] = 'expired'
         rec['closed_on'] = old.get('closed_on')
     for fld, f in facts.items():
@@ -2134,19 +2640,44 @@ def clean_note(note, limit=240):
     return (cut[:end + 1] if end >= 40 else cut.rstrip() + '...').strip()
 
 
+def _conflict(item, fld):
+    return ((item.get('flags') or {}).get('conflicts') or {}).get(fld)
+
+
+def _conflict_text(label, fld, c):
+    if fld in ('start', 'end', 'deadline'):
+        return f"{label} to confirm: emails say {fmt_day(c.get('old'))} or {fmt_day(c.get('new'))}."
+    return f"{label} to confirm: emails say {c.get('old')} or {c.get('new')}."
+
+
+def printed_title(item):
+    """The title as the letter prints it: no date, time, amount or deadline
+    phrase the item's verified facts do not state."""
+    return scrub_title(item.get('title') or '', item.get('facts'), item.get('deadline_type'))[0]
+
+
+def printed_note(item):
+    return scrub_note(item.get('note') or '', item.get('facts'), item.get('deadline_type'))[0]
+
+
 def display_rows(store, today):
     """What the letter shows, as plain dicts, from the OPEN items: events
     (with the next occurrence of a repeating one), to-dos, and a canceled
     item for two days. Code decides what is shown; nothing is invented.
     Each row: {item, kind, title, kid, date, end, time, place, deadline,
-    description, status, layer}."""
+    description, status, layer, uncertain, late}. A to-do's `deadline` is the
+    LAST DAY it can still be done ("before Nov 4" is Nov 3), the date the
+    heading and the calendar link carry. A date, time or place two emails
+    disagree about is NOT shown as current: the row says it is to confirm
+    (`uncertain`). An overdue payment, form or registration stays, marked
+    overdue (`late`)."""
     items = store.get('items', {})
     iso_today = today.isoformat()
     rows = []
     for it in items.values():
         st = it.get('status')
         kind = 'todo' if it.get('kind') == 'todo' else 'event'
-        title = it['title']
+        title = printed_title(it)
         start = fact_value(it, 'start')
         if st == 'cancelled':
             if (it.get('closed_on') or '') >= (today - timedelta(days=2)).isoformat() \
@@ -2155,35 +2686,61 @@ def display_rows(store, today):
                              else f'{title} (canceled)', 'kid': it.get('kid') or '',
                              'date': start or iso_today, 'end': None, 'time': fact_value(it, 'time') or '',
                              'place': fact_value(it, 'place') or '', 'deadline': None,
-                             'description': 'Canceled.', 'status': 'cancelled', 'layer': 'must_know'})
+                             'description': 'Canceled.', 'status': 'cancelled', 'layer': 'must_know',
+                             'uncertain': [], 'late': False})
             continue
-        if st != 'open' or item_over(it, today):
+        if st != 'open' or item_over(it, today, items):
             continue
-        parts, status = [], ''
+        parts, status, uncertain = [], '', []
         planned = it.get('certainty') == 'planned'
+        note = clean_note(printed_note(it)) if it.get('note') else ''
         if kind == 'todo':
             dl = fact_value(it, 'deadline')
-            if not dl and _newest_source_day(store, it) < (today - timedelta(days=21)).isoformat():
-                continue
-            if dl and it.get('deadline_type') == 'before':
-                parts.append(f'Due before {fmt_day(dl)}.')
+            cdl = _conflict(it, 'deadline')
+            due = todo_due_day(it)
+            late = False
+            if cdl:
+                due = None
+                uncertain.append('deadline')
+                parts.append(_conflict_text('Deadline', 'deadline', cdl))
+            elif dl and it.get('deadline_type') == 'before' and due:
+                parts.append(f'Due before {fmt_day(dl)} (so by {fmt_day(due.isoformat())}).')
+            if due and due < today:
+                late = True
+                parts.insert(0, f'Overdue: was due {fmt_day(due.isoformat())}.')
             eo = items.get(it.get('event_of') or '')
-            if eo and eo.get('status') == 'open' and fact_value(eo, 'start'):
-                parts.append(f"{eo['title']}, {fmt_day(fact_value(eo, 'start'))}.")
-            if planned:
+            if eo and eo.get('status') == 'open' and fact_value(eo, 'start') and not _conflict(eo, 'start'):
+                parts.append(f"{printed_title(eo)}, {fmt_day(fact_value(eo, 'start'))}.")
+            if planned and not cdl:
                 parts.append('Not confirmed yet.')
-            if it.get('note'):
-                parts.append(clean_note(it['note']))
-            days_left = (_day(dl) - today).days if _day(dl) else None
+            if note:
+                parts.append(note)
+            days_left = (due - today).days if due else None
             rows.append({'item': it, 'kind': 'todo', 'title': title, 'kid': it.get('kid') or '',
-                         'date': None, 'end': None, 'time': '', 'place': '', 'deadline': dl,
+                         'date': None, 'end': None, 'time': '', 'place': '',
+                         # A late to-do carries no date heading (the renderer drops a
+                         # to-do dated days ago): it is undated, and says Overdue.
+                         'deadline': due.isoformat() if due and not late else None,
+                         'late_since': due.isoformat() if late else None,
                          'description': ' '.join(parts), 'status': '',
-                         'layer': 'must_know' if days_left is not None and days_left <= 3 else 'worth_knowing'})
+                         'uncertain': uncertain, 'late': late,
+                         'old_undated': bool(not dl and not cdl and _newest_source_day(store, it)
+                                             < (today - timedelta(days=21)).isoformat()),
+                         'layer': 'must_know' if late or (days_left is not None and days_left <= 3) else 'worth_knowing'})
             continue
         end = fact_value(it, 'end')
         rep = fact_value(it, 'repeat') or {}
         date_s = start
-        if rep.get('weekdays'):
+        time_s = fact_value(it, 'time') or ''
+        place_s = fact_value(it, 'place') or ''
+        c_start, c_end = _conflict(it, 'start'), _conflict(it, 'end')
+        c_time, c_place = _conflict(it, 'time'), _conflict(it, 'place')
+        if c_start:
+            date_s = ''
+            end = None
+            uncertain.append('start')
+            parts.append(_conflict_text('Date', 'start', c_start))
+        elif rep.get('weekdays'):
             date_s = next_occurrence(it, today)
             if not date_s:
                 continue
@@ -2194,22 +2751,35 @@ def display_rows(store, today):
         elif date_s < iso_today and end and end >= iso_today:
             parts.append(f'Started {fmt_day(date_s)}; through {fmt_day(end)}.')
             date_s = iso_today
+        if c_end and not c_start:
+            end = None
+            uncertain.append('end')
+            parts.append(_conflict_text('End date', 'end', c_end))
+        if c_time:
+            time_s = ''
+            uncertain.append('time')
+            parts.append(_conflict_text('Time', 'time', c_time))
+        if c_place:
+            place_s = ''
+            uncertain.append('place')
+            parts.append(_conflict_text('Place', 'place', c_place))
         if date_s and _day(date_s) and (_day(date_s) - today).days > 120:
             continue
         recent = [mv for mv in it.get('moves') or []
                   if mv.get('field') == 'start' and (mv.get('on') or '') >= (today - timedelta(days=7)).isoformat()]
-        if recent and recent[-1].get('from') and recent[-1].get('to'):
+        if recent and recent[-1].get('from') and recent[-1].get('to') and not c_start:
             parts.insert(0, f"Moved: now {fmt_day(recent[-1]['to'])} (was {fmt_day(recent[-1]['from'])}).")
             status = 'moved'
-        if planned:
+        if planned and not uncertain:
             parts.append('Planned, not confirmed yet.')
-        if it.get('note'):
-            parts.append(clean_note(it['note']))
+        if note:
+            parts.append(note)
         near = _day(date_s) and (_day(date_s) - today).days <= 1
         rows.append({'item': it, 'kind': 'event', 'title': title, 'kid': it.get('kid') or '',
                      'date': date_s or '', 'end': end if end and end != date_s else None,
-                     'time': fact_value(it, 'time') or '', 'place': fact_value(it, 'place') or '',
+                     'time': time_s, 'place': place_s,
                      'deadline': None, 'description': ' '.join(parts), 'status': status,
+                     'uncertain': uncertain, 'late': False,
                      'layer': 'must_know' if (near or status) else 'worth_knowing'})
     return rows
 
@@ -2286,31 +2856,148 @@ def _visible_text(html):
     return re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', ' ', html or '')))
 
 
-def conservation(meta, rows, html, text, today, todo_cap=5):
-    """Every due item prints exactly once, or is listed as deferred (to-dos
-    past the five-to-do cap, events past the renderer's horizon); anything
-    else is `unaccounted`. Titles are matched by their distinctive words,
-    because the renderer drops a kid's name or a school prefix."""
-    visible = norm(_visible_text(html) + ' ' + (text or ''))
+_ROW_START = '<table class="dn-row"'
+_ROW_END_MARKS = ('<!--dn-eyebrow-->', '<div class="dn-section-heading"', '<div style="border-top:1px solid')
+_DIV_RE = r'<div class="{cls}">(.*?)</div>'
+
+
+def _strip_tags(fragment):
+    import html as _html
+    return re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', ' ', fragment or ''))).strip()
+
+
+def rendered_rows(html):
+    """The letter's printed rows, read back out of the final HTML only (never
+    the plain-text twin): [{title, date_label, md, cal, text}]. `md` is the
+    (month, day) the date heading shows; `cal` the start day of the
+    "+Calendar" link, when the row has one."""
+    html = html or ''
+    out = []
+    parts = html.split(_ROW_START)[1:]
+    for seg in parts:
+        cut = min([i for i in (seg.find(mk) for mk in _ROW_END_MARKS) if i >= 0] or [len(seg)])
+        seg = seg[:cut]
+        t = re.search(_DIV_RE.format(cls='dn-row-title'), seg, re.S)
+        title_html = re.sub(r'<span class="dn-row-time">.*?</span>', '', t.group(1), flags=re.S) if t else ''
+        d = re.search(_DIV_RE.format(cls='dn-row-date'), seg, re.S)
+        label = _strip_tags(d.group(1)) if d else ''
+        md = None
+        mm = re.search(r'\b(' + _MONTHS_RE + r')\.?\s+(\d{1,2})\b', label, re.I)
+        if mm:
+            md = (_MONTH_NUM.get(mm.group(1)[:3].lower()), int(mm.group(2)))
+        cal = None
+        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})', seg.replace('&amp;', '&'))
+        if cm:
+            cal = (int(cm.group(1)[4:6]), int(cm.group(1)[6:8]))
+        out.append({'title': _strip_tags(title_html), 'date_label': label, 'md': md, 'cal': cal,
+                    'text': _strip_tags(seg)})
+    return out
+
+
+def _title_match_score(want, got):
+    words = [w for w in re.findall(r'[a-z0-9]{3,}', norm(want))]
+    if not words:
+        return 1.0
+    have = norm(got)
+    return sum(1 for w in words if w in have) / len(words)
+
+
+def conservation(meta, rows, html, text, today, todo_cap=5, store=None):
+    """Did the letter print what the store says is due, with the RIGHT facts?
+    Each due item must appear as a row of the final HTML (the plain-text twin
+    does not count) whose date heading and calendar link show the date the
+    store holds (for a to-do, its last action day), whose clock time shows,
+    and an item whose date is uncertain or unannounced must not show one.
+    Counted apart: `missing` (no row), `wrong_date`, `wrong_time`,
+    `uncertain` (printed as "to confirm"), `deferred` (to-do cap, beyond the
+    horizon: listed, never silent), `ungraded` (no source evidence behind its
+    date, or no HTML at all). Only a run with none missing, none wrong and
+    none ungraded is `ok`; `status` is pass, fail or ungraded."""
     today_rows = {r['item']['id']: r for r in rows}
-    printed, deferred, missing = [], [], []
     n_todos = sum(1 for r in rows if r['kind'] == 'todo')
+    res = {'rows': len(meta), 'printed': 0, 'deferred': [], 'missing': [], 'wrong_date': [],
+           'wrong_time': [], 'uncertain': 0, 'ungraded': 0, 'late': 0, 'unaccounted': [],
+           'ok': False, 'status': 'ungraded'}
+    if not html or not str(html).strip():
+        res['ungraded'] = len(meta)
+        res['reason'] = 'no letter HTML to check'
+        return res
+    printed_rows = rendered_rows(html)
+    used = set()
     for kind, iid, title in meta:
-        words = [w for w in re.findall(r'[a-z0-9]{4,}', norm(title))]
-        hit = sum(1 for w in words if w in visible)
-        ok = (not words) or hit / len(words) >= 0.6
-        if ok:
-            printed.append(title)
-            continue
         r = today_rows.get(iid) or {}
-        if kind == 'action' and n_todos > todo_cap:
-            deferred.append((title, 'to-do cap'))
-        elif r.get('date') and _day(r['date']) and (_day(r['date']) - today).days > HORIZON_DAYS:
-            deferred.append((title, 'beyond the horizon'))
-        else:
-            missing.append(title)
-    return {'rows': len(meta), 'printed': len(printed), 'deferred': deferred,
-            'unaccounted': missing, 'ok': not missing}
+        want = r.get('date') if r.get('kind') != 'todo' else r.get('deadline')
+        want_d = _day(want) if want else None
+        want_md = (want_d.month, want_d.day) if want_d else None
+        cands = []
+        for idx, pr in enumerate(printed_rows):
+            if idx in used:
+                continue
+            score = _title_match_score(title, pr['title'])
+            if score >= 0.6:
+                cands.append((idx, score, want_md is not None and pr['md'] == want_md))
+        if not cands:
+            if kind == 'action' and n_todos > todo_cap:
+                res['deferred'].append((title, 'to-do cap'))
+            elif r.get('date') and _day(r['date']) and (_day(r['date']) - today).days > HORIZON_DAYS:
+                res['deferred'].append((title, 'beyond the horizon'))
+            else:
+                res['missing'].append(title)
+            continue
+        cands.sort(key=lambda c: (not c[2], -c[1], c[0]))
+        idx, _score, date_ok = cands[0]
+        used.add(idx)
+        pr = printed_rows[idx]
+        facts = (r.get('item') or {}).get('facts') or {}
+        if want_md is not None and any(not (facts.get(f) or {}).get('quote') or not (facts.get(f) or {}).get('msg_id')
+                                       for f in (('deadline',) if r.get('kind') == 'todo' else ('start',))
+                                       if facts.get(f)):
+            res['ungraded'] += 1
+            continue
+        bad = False
+        if want_md is not None:
+            if pr['md'] != want_md or (pr['cal'] is not None and pr['cal'] != want_md):
+                shown = pr['md'] or pr['cal']
+                res['wrong_date'].append((title, want, f'{shown[0]}/{shown[1]}' if shown else 'no date'))
+                bad = True
+        elif pr['md'] is not None:
+            res['wrong_date'].append((title, 'no date', f'{pr["md"][0]}/{pr["md"][1]}'))
+            bad = True
+        exp_time = r.get('time') if r.get('kind') != 'todo' else ''
+        if exp_time and not bad:
+            want_min = set(sl._clock_minutes(str(exp_time)))
+            if want_min and not (want_min & set(sl._clock_minutes(pr['text']))):
+                res['wrong_time'].append((title, exp_time))
+                bad = True
+        if bad:
+            continue
+        res['printed'] += 1
+        if r.get('uncertain'):
+            res['uncertain'] += 1
+        if r.get('late'):
+            res['late'] += 1
+    if store is not None:
+        ids = {iid for _k, iid, _t in meta}
+        for it in (store.get('items') or {}).values():
+            if it.get('status') != 'open' or it.get('id') in ids:
+                continue
+            if item_over(it, today, store.get('items')):
+                continue
+            d = _day(fact_value(it, 'start')) if it.get('kind') != 'todo' else None
+            if d and (d - today).days > 120:
+                res['deferred'].append((it.get('title'), 'beyond the horizon'))
+                continue
+            rep = fact_value(it, 'repeat') or {}
+            if rep.get('weekdays') and not next_occurrence(it, today):
+                continue
+            res['missing'].append(f"{it.get('title')} (open in the store, not in the letter)")
+    res['unaccounted'] = list(res['missing']) + [w[0] for w in res['wrong_date']] + \
+        [w[0] for w in res['wrong_time']]
+    res['ok'] = not res['missing'] and not res['wrong_date'] and not res['wrong_time'] \
+        and not res['ungraded']
+    res['status'] = 'pass' if res['ok'] else ('ungraded' if res['ungraded'] and not (
+        res['missing'] or res['wrong_date'] or res['wrong_time']) else 'fail')
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -2615,8 +3302,9 @@ def fetch_sources(store, corpus, ctx, as_of, fetch_original=None,
     bounded in count and time. A source that cannot be had stays missing;
     its item keeps its stored facts and is listed as unverified."""
     need = []
-    for it in store.get('items', {}).values():
-        if it.get('status') != 'open' or item_over(it, as_of.date()):
+    all_items = store.get('items', {})
+    for it in all_items.values():
+        if it.get('status') != 'open' or item_over(it, as_of.date(), all_items):
             continue
         for mid in it.get('sources') or []:
             if mid not in corpus and mid not in need:
@@ -2713,14 +3401,15 @@ def store_summary(store):
 def _apply_report(report, log):
     for key in ('new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup',
                 'undecided_new_msgs', 'unsure_moves', 'weak_skips',
-                'resurfaced', 'kid_blanked', 'corrected'):
+                'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped'):
         report[key] = len(log.get(key) or [])
     report['blanked'] = [list(map(str, b)) for b in (log.get('blanked') or [])][:60]
     report['rejected'] = [list(map(str, b)) for b in (log.get('rejected') or [])][:60]
     report['lists'] = {k: [list(map(str, x)) if isinstance(x, (list, tuple)) else x
                            for x in (log.get(k) or [])][:40]
                        for k in ('new', 'updated', 'closed', 'moves', 'possible_dup',
-                                 'unsure_moves', 'kid_blanked', 'weak_skips')}
+                                 'unsure_moves', 'kid_blanked', 'weak_skips', 'conflicts',
+                                 'wording_stripped')}
 
 
 def _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, user_id):
@@ -3007,10 +3696,15 @@ def _reach(store, end):
 def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fetch_original,
                 reader, render, parent_actions_fn):
     local_date = as_of.date().isoformat()
+    rerender = False
     if store.get('last_daily') == local_date and not force:
-        report['note'] = 'already read today'
-        report['skipped'] = True
-        return
+        if store.get('rendered_on') == local_date:
+            report['note'] = 'already read today'
+            report['skipped'] = True
+            return
+        # The paid read is kept, but its letter was never saved: print it
+        # again from the store. No Gmail read, no model call.
+        rerender = True
     report['expired'] = expire_over_items(store, as_of.date())
     actions = []
     try:
@@ -3018,6 +3712,12 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
     except Exception as e:
         _log(f'parent actions unreadable (non-fatal): {type(e).__name__}')
     report['parent_closed'] = mark_parent_decisions(store, actions, local_date)
+    if rerender:
+        report['rerender'] = True
+        report['note'] = 'printed again from the saved read; no new model call'
+        save_store(store)
+        _render_day(db, store, ctx, as_of, report, render, int(store.get('last_email_count') or 0))
+        return
     ctx.gather_end, ctx.gather_unresolved = None, False
     ctx.fetch_failed, ctx.decided_context = {}, {}
     emails = (gather_new or _default_gather_new)(ctx, store, now_utc)
@@ -3093,6 +3793,8 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
     report['cache_pruned'] = prune_cache(store, as_of)
     closed_stale(store, as_of.date())
     store['last_daily'] = local_date
+    store['last_email_count'] = len(gathered)
+    store.pop('rendered_on', None)
     runs = store.setdefault('runs', [])
     runs.append({'on': local_date, 'stage': 'daily', 'new': report.get('new', 0),
                  'updated': report.get('updated', 0), 'closed': report.get('closed', 0),
@@ -3100,11 +3802,28 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
                  'usd': (report.get('usage') or {}).get('estimated_usd')})
     del runs[:-KEEP_RUNS]
     save_store(store)                       # the paid read is kept before anything is rendered
-    # The letter: today's layout, read-only.
+    _render_day(db, store, ctx, as_of, report, render, len(gathered))
+
+
+def _accounting(rows, report):
+    """Everything that is held back or shown with a caveat, counted, so
+    nothing is deferred silently."""
+    report['accounting'] = {
+        'late_todos': sum(1 for r in rows if r.get('late')),
+        'to_confirm': sum(1 for r in rows if r.get('uncertain')),
+        'old_undated_todos': sum(1 for r in rows if r.get('old_undated')),
+        'expired_today': report.get('expired', 0)}
+
+
+def _render_day(db, store, ctx, as_of, report, render, email_count):
+    """The letter: today's layout, read-only, from the store. A letter that
+    does not keep what the store holds (a missing row, a wrong date or time)
+    is a FAILED run, not a quiet one."""
     today = as_of.date()
-    parsed, meta = items_to_parsed(store, today, ctx, email_count=len(gathered))
+    parsed, meta = items_to_parsed(store, today, ctx, email_count=email_count)
     rows = display_rows(store, today)
     report['rows'] = len(meta)
+    _accounting(rows, report)
     if not meta:
         report['note'] = 'no open, due items to print'
         return
@@ -3112,8 +3831,22 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
     html, text, subject, attempts = (render or render_letter)(db, ctx.user_id, parsed, now_local)
     report['subject'] = subject
     report['write_attempts'] = attempts
-    report['conservation'] = conservation(meta, rows, html, text, today)
+    cons = conservation(meta, rows, html, text, today, store=store)
+    report['conservation'] = cons
     report['_html'], report['_text'], report['_subject'] = html, text, subject
+    if not cons['ok']:
+        report['error'] = ('the letter does not keep what the store holds: '
+                           f"{len(cons['missing'])} missing, {len(cons['wrong_date'])} wrong date, "
+                           f"{len(cons['wrong_time'])} wrong time, {cons['ungraded']} ungraded")
+
+
+def mark_rendered(user_id, user_email, local_date):
+    """The day's letter AND report are saved: only now is the day done. A
+    run that read the mail but could not save its letter is printed again
+    from the store, with no new model call."""
+    store = load_store(user_id, user_email)
+    store['rendered_on'] = local_date
+    return save_store(store)
 
 
 def run_step(db, user_id, user_email, *, now_utc=None, execute=False, force=False,
@@ -3181,6 +3914,7 @@ _REASON_CODES = (
     (r'^her own sent words', 'own_words'), (r'^a question or proposal', 'question'),
     (r'^our own letter', 'our_letter'), (r'^weekday ', 'weekday_mismatch'),
     (r'^deadline quote has no', 'no_deadline_word'), (r'is a deadline in the quote', 'deadline_not_event_day'),
+    (r'is not the deadline in the quote', 'deadline_role_not_proven'),
     (r'^place not in message', 'place_not_in_message'), (r'^repeat', 'repeat_not_proven'),
     (r'^time .* not in quote', 'time_not_in_quote'), (r'^date .* not read from quote', 'date_not_in_quote'),
     (r'is not text$', 'not_text'))
@@ -3204,7 +3938,8 @@ _REPORT_KEEP = (
     'truncated_answer', 'unreadable_answer', 'note', 'pictures_not_read', 'batch_limit', 'batch_halved_to',
     'flagged_unreadable', 'thread_context', 'fetch_failed', 'flagged_fetch_failed', 'dry_run', 'skipped', 'reader', 'gather',
     'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',
-    'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'store', 'store_after')
+    'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped',
+    'accounting', 'rerender', 'store', 'store_after')
 
 
 def scrub_report(report):
@@ -3224,7 +3959,12 @@ def scrub_report(report):
     if isinstance(cons, dict):
         out['conservation'] = {'rows': cons.get('rows'), 'printed': cons.get('printed'),
                                'deferred': len(cons.get('deferred') or []),
-                               'unaccounted': len(cons.get('unaccounted') or []), 'ok': cons.get('ok')}
+                               'unaccounted': len(cons.get('unaccounted') or []), 'ok': cons.get('ok'),
+                               'status': cons.get('status'), 'missing': len(cons.get('missing') or []),
+                               'wrong_date': len(cons.get('wrong_date') or []),
+                               'wrong_time': len(cons.get('wrong_time') or []),
+                               'uncertain': cons.get('uncertain'), 'ungraded': cons.get('ungraded'),
+                               'late': cons.get('late')}
     out['write_attempts'] = len(report.get('write_attempts') or [])
     out['warnings'] = len(report.get('warnings') or []) if isinstance(report.get('warnings'), list) else 0
     out['undecided_cold'] = len(report.get('undecided_cold') or [])
@@ -3241,6 +3981,7 @@ def scrub_store(store):
             'kind': it.get('kind'), 'status': it.get('status'), 'certainty': it.get('certainty'),
             'first_seen': it.get('first_seen'), 'closed_on': it.get('closed_on'),
             'facts': sorted(k for k, f in (it.get('facts') or {}).items() if f),
+            'to_confirm': sorted(((it.get('flags') or {}).get('conflicts') or {}).keys()),
             'sources': list(it.get('sources') or []), 'moves': len(it.get('moves') or [])}
     cold = store.get('cold') or {}
     return {'version': store.get('version'), 'cursor': store.get('cursor'), 'last_daily': store.get('last_daily'),
@@ -3255,9 +3996,12 @@ def scrub_store(store):
 def save_artifacts(user_email, report, store=None, now=None):
     """Store the letter's HTML (listed under /admin/oneshot-shadows) and one
     JSON next to it (`<stamp>_<family>.verified.json`: the run report and a
-    snapshot of the item store, both scrubbed to counts and ids). Returns
-    {'html': where, 'json': where}. Never raises."""
-    out = {}
+    snapshot of the item store, both scrubbed to counts and ids). Each file is
+    read back before it counts as saved. Returns {'html': where, 'json':
+    where, 'errors': [...], 'ok': bool}; `ok` is True only when the letter
+    (when one was printed) AND the report are saved and readable. Never
+    raises."""
+    out = {'errors': []}
     report = dict(report)
     html = report.pop('_html', None)
     report.pop('_text', None)
@@ -3265,17 +4009,39 @@ def save_artifacts(user_email, report, store=None, now=None):
     try:
         import oneshot_digest as od
         import report_store
-        if html:
-            out['html'] = od.save_shadow_artifact(
-                user_email, '[verified reader] ' + subject, html)
+    except Exception as e:
+        out['errors'].append(f'report store unavailable: {type(e).__name__}')
+        out['ok'] = False
+        _log(f'artifacts not saved: {type(e).__name__}')
+        return out
+    folder = od.shadow_artifact_dir()
+    if html:
+        try:
+            where = od.save_shadow_artifact(user_email, '[verified reader] ' + subject, html)
+            name = os.path.basename(str(where))
+            back = report_store.get(f'{od.SHADOW_REPORT_NAMESPACE}/{name}', fallback_dir=folder)
+            if where and back:
+                out['html'] = where
+            else:
+                out['errors'].append('the letter was written but could not be read back')
+        except Exception as e:
+            out['errors'].append(f'the letter was not saved: {type(e).__name__}')
+    try:
         stamp = (now or datetime.now()).strftime('%Y-%m-%dT%H%M%S')
         snapshot = scrub_store(store) if store is not None else None
         key = f'{od.SHADOW_REPORT_NAMESPACE}/{stamp}_{_run_tag(user_email)}.verified.json'
-        out['json'] = report_store.put(
+        where = report_store.put(
             key, json.dumps({'report': scrub_report(report), 'store': snapshot}, sort_keys=True, default=str),
-            'application/json', fallback_dir=od.shadow_artifact_dir())
+            'application/json', fallback_dir=folder)
+        if where and report_store.get(key, fallback_dir=folder):
+            out['json'] = where
+        else:
+            out['errors'].append('the run report was not saved')
     except Exception as e:
-        _log(f'artifacts not saved (non-fatal): {type(e).__name__}')
+        out['errors'].append(f'the run report was not saved: {type(e).__name__}')
+    out['ok'] = not out['errors'] and 'json' in out and (not html or 'html' in out)
+    if out['errors']:
+        _log(f'artifacts not fully saved: {out["errors"]}')
     return out
 
 
