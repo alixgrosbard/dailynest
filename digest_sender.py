@@ -27483,9 +27483,14 @@ class DigestSender:
             links.append(('Hide', None))
 
         done_url = str(item.get('_done_url') or '').strip()
-        if (todo and kind == 'action' and not terminal_status and done_url
-                and done_url != '#'):
-            links.append(('Did it', done_url))
+        if todo and kind == 'action' and not terminal_status:
+            if done_url and done_url != '#':
+                links.append(('Did it', done_url))
+            else:
+                # A preview or shadow render has no persisted row to
+                # confirm, so show the same grey, inert control the real
+                # letter has instead of dropping it. No invented link.
+                links.append(('Did it', None))
         if compact:
             # Compact rows keep their established lightweight actions: the
             # source and Hide controls. Calendar creation stays on full rows.
@@ -27499,6 +27504,7 @@ class DigestSender:
             'See source': 'Published source unavailable',
             'Hide': ('Hide unavailable: item canceled or completed'
                      if terminal_status else 'Hide unavailable'),
+            'Did it': 'Did it unavailable',
         }
         links_html = ' · '.join(
             (f'<a href="{_esc(href)}" class="dn-quiet-link">'
