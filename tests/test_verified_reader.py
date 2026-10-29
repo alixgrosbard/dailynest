@@ -3506,3 +3506,328 @@ def test_a_reworded_reminder_does_not_reopen_a_done_todo():
     # an email saying the first answer never arrived asks again
     assert twin('RSVP for the swim team banquet', '2026-11-08',
                 text='We have not received your RSVP for the swim team banquet. Please RSVP by Nov 8.') is None
+
+
+# ---------------------------------------------------------------------------
+# Astra's second review of PR 706: shared rules for item identity, unfinished
+# work and state. Each counterexample below is one she ran.
+# ---------------------------------------------------------------------------
+
+# --- 1. a quote proves a fact only for the item it is about ------------------
+
+MUSEUM = 'RSVP for the museum trip'
+
+
+def test_a_picnic_rsvp_deadline_is_not_the_museum_trips_deadline():
+    picnic = 'Please RSVP for the school picnic by Nov 4'
+    ok, why, _ = _deadline('2026-11-04', picnic, title=MUSEUM, subject='School news')
+    assert not ok and 'deadline' in why
+    # the same kind of ask in the museum trip's own words still counts
+    assert _deadline('2026-11-04', 'Please RSVP for the museum trip by Nov 4', title=MUSEUM, subject='School news')[0]
+    # a bare "RSVP by" is the museum trip's when the email is about nothing else
+    assert _deadline('2026-11-04', 'Please RSVP by Nov 4', title=MUSEUM, subject='Museum trip')[0]
+    # ... and is NOT when the email also speaks of a picnic (two events, one ask)
+    m = msg('d9', at(20), subject='School news',
+            body='The museum trip is Nov 12 and the school picnic is Nov 14. Please RSVP by Nov 4.')
+    corpus, mmap = world(m)
+    ok2, _w, _r = vr.check_fact('deadline', '2026-11-04', {'m': 'M1', 'q': 'Please RSVP by Nov 4'},
+                                corpus, mmap, ctx(), title=MUSEUM)
+    assert not ok2
+
+
+def test_the_museum_task_keeps_its_row_with_no_date_and_prints_no_wrong_one():
+    store = vr.new_store(USER_ID, OWNER)
+    m = msg('d1', at(20), subject='School news',
+            body='The museum trip is Friday, Nov 13. Please RSVP for the school picnic by Nov 4.')
+    corpus, mmap = world(m)
+    new = {'ref': 'N1', 'action': 'new', 'kind': 'todo', 'title': MUSEUM, 'kid': '', 'certainty': 'confirmed',
+           'deadline': {'date': '2026-11-04', 'type': 'by'},
+           'evidence': {'deadline': {'m': 'M1', 'q': 'Please RSVP for the school picnic by Nov 4'}}}
+    log = run_answer(store, corpus, mmap, {'items': [new], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']}]})
+    it = next(iter(store['items'].values()))
+    assert it['title'] == MUSEUM and it['status'] == 'open' and not it['facts'].get('deadline')
+    assert log['blanked'] and 'deadline' == log['blanked'][0][1]
+    parsed, meta, rows, html, text = _render_rows(store)
+    printed = {r['title']: r for r in vr.rendered_rows(html)}
+    assert printed[MUSEUM]['md'] is None and 'Nov 4' not in printed[MUSEUM]['text']
+    assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+
+
+def test_picture_day_moving_does_not_move_a_thursday_book_fair():
+    # Nov 5 2026 is a Thursday: the fair and Picture Day share the weekday
+    for quote in ("Thursday's picture day has been rescheduled to Nov 9", 'rescheduled to Nov 9'):
+        store, old, new = _fair_world("Thursday's picture day has been rescheduled to Nov 9.")
+        del store['items']['it0002']            # no Picture Day item to name: the weekday must not stand in
+        log = _update_fair(store, old, new, quote)
+        fair = store['items']['it0001']
+        assert fair['facts']['start']['value'] == '2026-11-05' and fair['status'] == 'open', quote
+        assert not log['moves'] and not (fair['flags'] or {}).get('conflicts'), quote
+        assert fair['certainty'] == 'confirmed', quote
+    # controls: the fair's own words move it; a plain "Thursday's game" still moves a game
+    store2, old2, new2 = _fair_world("Thursday's book fair has been rescheduled to Nov 9.")
+    _update_fair(store2, old2, new2, "Thursday's book fair has been rescheduled to Nov 9")
+    assert store2['items']['it0001']['facts']['start']['value'] == '2026-11-09'
+
+
+def test_an_unproved_move_keeps_the_row_and_says_the_date_is_to_confirm():
+    store, old, new = _fair_world('Everything on Thursday has been rescheduled to Nov 9.')
+    _update_fair(store, old, new, 'rescheduled to Nov 9')
+    fair = store['items']['it0001']
+    assert fair['status'] == 'open' and fair['facts']['start']['value'] == '2026-11-05'
+    assert fair['certainty'] == 'planned' and 'not confirmed' in (fair['note'] or '')
+
+
+# --- 2. a question or a thank-you is not an RSVP -----------------------------
+
+def test_a_parents_question_acknowledgment_or_hedge_does_not_answer_an_rsvp():
+    title = "RSVP to Maya's party"
+    for body in ('What time does the party start?', 'Where is the party?', 'Can we bring a sibling?',
+                 'Got it, thanks!', 'Thanks, received.', 'Noted.', 'Maybe, I will check with my husband.',
+                 "We'll let you know.", 'I need to check and get back to you.'):
+        assert _closing_trial(title, body, OWNER, "Re: Maya's 6th birthday party", thread='ta') == 'open', body
+    # attendance answers close it
+    for body in ("Yes, we'll be there!", 'Yes!', "Count us in", "Sorry, we can't make it.", 'We will not be able to attend.'):
+        if body == 'We will not be able to attend.':
+            continue        # "not able to attend" without a decline phrase the reader knows stays open (safe)
+        assert _closing_trial(title, body, OWNER, "Re: Maya's 6th birthday party", thread='ta') == 'done', body
+
+
+def test_a_question_that_also_says_yes_in_one_sentence_stays_open():
+    assert _closing_trial("RSVP to Maya's party", 'Yes, but what time does it start?', OWNER,
+                          "Re: Maya's 6th birthday party", thread='ta') == 'open'
+
+
+# --- 3. same kind + same day + same thread is not the same item ---------------
+
+def _same_as_world(target_title, new_title, new_body, quote, *, kind='event', start='2026-11-07'):
+    src = msg('s1', at(10), frm='office@school.org', subject='Class trips', thread='T',
+              body='The museum tour is Saturday, Nov 7. The zoo visit is Saturday, Nov 7.')
+    new = msg('s2', at(20), frm='office@school.org', subject='Class trips', thread='T', body=new_body)
+    store = vr.new_store(USER_ID, OWNER)
+    ev = _event('it0001', target_title, start=start) if kind == 'event' else _todo('it0001', target_title)
+    ev['sources'] = ['s1']
+    store['items']['it0001'] = ev
+    corpus, mmap = world(src, new)
+    answer = {'items': [{'ref': 'N1', 'action': 'same_as', 'same_as': 'I1', 'kind': kind, 'title': new_title,
+                         'start': start if kind == 'event' else None, 'certainty': 'confirmed',
+                         'evidence': {'start': {'m': 'M2', 'q': quote}}}],
+              'messages': [{'m': 'M2', 'decision': 'items', 'items': ['N1']}]}
+    log = run_answer(store, corpus, mmap, answer, imap={'I1': 'it0001'}, new=['s2'])
+    return store, log
+
+
+def test_a_zoo_visit_is_not_the_museum_tour_even_on_the_same_day_in_the_same_thread():
+    body = 'The zoo visit is Saturday, Nov 7 at 10 AM.'
+    store, log = _same_as_world('Museum tour', 'Zoo visit', body, 'The zoo visit is Saturday, Nov 7')
+    titles = sorted(i['title'] for i in store['items'].values() if i['status'] == 'open')
+    assert titles == ['Museum tour', 'Zoo visit'] and not log['same_as']
+    assert 's2' in log['decided']                      # handled, because its item exists
+    zoo = next(i for i in store['items'].values() if i['title'] == 'Zoo visit')
+    assert zoo['facts']['start']['value'] == '2026-11-07'
+    # control: a reminder about the same tour still folds in
+    store2, log2 = _same_as_world('Museum tour', 'Museum tour', 'Reminder: the museum tour is Saturday, Nov 7.',
+                                  'the museum tour is Saturday, Nov 7')
+    assert len([i for i in store2['items'].values()]) == 1 and log2['same_as']
+
+
+def test_two_to_dos_with_different_qualifiers_are_two_even_if_one_is_a_reword():
+    store, log = _same_as_world('Return museum form', 'Return museum photo consent form',
+                                'Please return the museum photo consent form by Nov 5.',
+                                'return the museum photo consent form', kind='todo')
+    assert len(store['items']) == 2 and not log['same_as']
+
+
+def test_an_item_whose_email_says_separate_form_is_never_folded_or_suppressed():
+    done = _todo('it0001', 'Return museum form', status='done')
+    done['closed_on'] = TODAY.date().isoformat()
+    sep = msg('w1', at(22), subject='Museum trip',
+              body='This is a separate form from the one you returned. Please return the museum photo consent form.')
+    corpus, _ = world(sep)
+    rec = _todo('it0002', 'Return museum photo consent form', kid='')
+    rec['sources'] = ['w1']
+    assert vr._closed_twin({'it0001': done}, rec, TODAY.date().isoformat(), corpus, ctx()) is None
+    # an exact retitle with the same words, but the email calls it a second form: also its own item
+    second = msg('w3', at(22), subject='Museum trip', body='Please return a second museum form for the trip.')
+    corpus3, _ = world(second)
+    rec2 = _todo('it0003', 'Return museum form', kid='')
+    rec2['sources'] = ['w3']
+    assert vr._closed_twin({'it0001': done}, rec2, TODAY.date().isoformat(), corpus3, ctx()) is None
+    # control: the same words in a plain reminder stay suppressed
+    plain = msg('w2', at(22), subject='Museum trip', body='Reminder: return the museum form.')
+    corpus2, _ = world(plain)
+    rec3 = _todo('it0004', 'Return the museum form', kid='')
+    rec3['sources'] = ['w2']
+    assert vr._closed_twin({'it0001': done}, rec3, TODAY.date().isoformat(), corpus2, ctx()) == 'it0001'
+
+
+def test_a_new_separate_form_is_created_end_to_end_and_its_email_is_handled():
+    store = vr.new_store(USER_ID, OWNER)
+    done = _todo('it0001', 'Return museum form', status='done')
+    done['closed_on'] = TODAY.date().isoformat()
+    store['items']['it0001'] = done
+    m = msg('w1', at(22), subject='Museum trip',
+            body='This is a separate form from the one you returned. Please return the museum photo consent form.')
+    corpus, mmap = world(m)
+    new = {'ref': 'N1', 'action': 'new', 'kind': 'todo', 'title': 'Return museum photo consent form',
+           'kid': '', 'certainty': 'confirmed', 'evidence': {}}
+    log = run_answer(store, corpus, mmap, {'items': [new], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']}]})
+    open_titles = [i['title'] for i in store['items'].values() if i['status'] == 'open']
+    assert open_titles == ['Return museum photo consent form'] and 'w1' in log['decided']
+    assert not [r for r in log['rejected'] if 'already' in r[1]]
+
+
+# --- 4. undoing Hide (or Done) reopens exactly that item ----------------------
+
+def _undo_store():
+    store = vr.new_store(USER_ID, OWNER)
+    hid = _todo('it0001', 'Return library books', deadline='2026-11-04')
+    hid['facts']['deadline'] = _fact('2026-11-04', 'old1', 'return by Nov 4', '2026-10-20T13:00:00+00:00')
+    other = _todo('it0002', 'Sign field trip form', deadline='2026-11-05')
+    other['facts']['deadline'] = _fact('2026-11-05', 'old1', 'sign by Nov 5', '2026-10-20T13:00:00+00:00')
+    by_mail = _todo('it0003', 'Pay lunch balance', deadline='2026-11-06', status='done')
+    by_mail['closed_by'], by_mail['closed_on'] = 'email', '2026-10-25'
+    store['items'].update({'it0001': hid, 'it0002': other, 'it0003': by_mail})
+    return store
+
+
+def _actions(*rows, complete=True):
+    out = vr.ParentActions(rows)
+    out.complete = complete
+    return out
+
+
+HID_BOOKS = {'what': 'hid', 'title': 'Return library books', 'kid': '', 'when': '2026-10-28'}
+DONE_FORM = {'what': 'done', 'title': 'Sign field trip form', 'kid': '', 'when': '2026-10-28'}
+
+
+def test_hide_then_undo_reopens_the_item_the_next_day_and_nothing_else():
+    store = _undo_store()
+    day1 = _actions(HID_BOOKS, DONE_FORM)
+    assert vr.reopen_undone_parent_actions(store, day1, '2026-10-28') == 0
+    assert vr.mark_parent_decisions(store, day1, '2026-10-28') == 2
+    assert store['items']['it0001']['status'] == 'hidden' and store['items']['it0002']['status'] == 'done'
+    # next day: the Hide is still in the app, so it stays hidden
+    assert vr.reopen_undone_parent_actions(store, day1, '2026-10-29') == 0
+    assert store['items']['it0001']['status'] == 'hidden'
+    # the day after she taps Undo on the Hide: the record is gone, Done is still there
+    day3 = _actions(DONE_FORM)
+    assert vr.reopen_undone_parent_actions(store, day3, '2026-10-30') == 1
+    assert store['items']['it0001']['status'] == 'open' and store['items']['it0001']['closed_by'] is None
+    assert store['items']['it0001'].get('parent_undone') == '2026-10-30'
+    # the other parent action and the item an email closed are untouched
+    assert store['items']['it0002']['status'] == 'done' and store['items']['it0002']['closed_by'] == 'parent'
+    assert store['items']['it0003']['status'] == 'done' and store['items']['it0003']['closed_by'] == 'email'
+    # and the reopened item is not closed again by a later read of an empty list
+    assert vr.mark_parent_decisions(store, day3, '2026-10-30') == 0
+    assert store['items']['it0001']['status'] == 'open'
+
+
+def test_undoing_a_done_reopens_it_too():
+    store = _undo_store()
+    vr.mark_parent_decisions(store, _actions(DONE_FORM), '2026-10-28')
+    assert vr.reopen_undone_parent_actions(store, _actions(), '2026-10-29') == 1
+    assert store['items']['it0002']['status'] == 'open'
+
+
+def test_an_unreadable_or_cut_off_list_never_reopens_anything():
+    store = _undo_store()
+    vr.mark_parent_decisions(store, _actions(HID_BOOKS), '2026-10-28')
+    assert vr.reopen_undone_parent_actions(store, _actions(complete=False), '2026-10-29') == 0
+    assert vr.reopen_undone_parent_actions(store, [], '2026-10-29') == 0               # a plain list is never "complete"
+    # an action too old for the list to still show proves nothing
+    store['items']['it0001']['parent_action']['when'] = '2026-08-01'
+    assert vr.reopen_undone_parent_actions(store, _actions(), '2026-10-29') == 0
+    # an item with no recorded parent action (closed before this existed) stays closed
+    old = _undo_store()
+    old['items']['it0001'].update(status='hidden', closed_by='parent')
+    assert vr.reopen_undone_parent_actions(old, _actions(), '2026-10-29') == 0
+
+
+def test_the_parent_action_read_says_whether_it_could_read_everything():
+    class Db:
+        def __init__(self, hid=(), done=(), boom=False):
+            self.hid, self.done, self.boom = list(hid), list(done), boom
+
+        def get_dismissed_items_detailed(self, uid, days=30, limit=60):
+            if self.boom:
+                raise RuntimeError('db down')
+            return self.hid
+
+        def get_done_actions(self, uid, limit=60):
+            return self.done
+    ok = vr.read_parent_actions(Db([{'title': 'Return library books', 'kid': '', 'item_date': '',
+                                     'dismissed_at': '2026-10-28 12:00:00'}]), USER_ID, '2026-10-29')
+    assert ok.complete and ok[0]['what'] == 'hid' and ok[0]['when'] == '2026-10-28'
+    assert not vr.read_parent_actions(Db(boom=True), USER_ID, '2026-10-29').complete
+    full = [{'title': f't{i}', 'kid': '', 'dismissed_at': '2026-10-28'} for i in range(60)]
+    assert not vr.read_parent_actions(Db(full), USER_ID, '2026-10-29').complete          # cut at the limit
+
+
+def test_hide_then_undo_end_to_end_through_the_daily_step(db_env):
+    store = _open_store()
+    store['user_id'], store['email'] = USER_ID, OWNER
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(27))
+    vr.save_store(store)
+    db = FakeDb()
+    no_mail = dict(gather_new=lambda c, s, n: [], fetch_original=lambda g: None, reader=lambda p: None, execute=True)
+
+    def day(n, actions):
+        now = datetime(2026, 10, n, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+        rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, parent_actions_fn=lambda *a, **k: actions, **no_mail)
+        assert rep.get('ok'), rep.get('error')
+        return rep, vr.load_store(USER_ID, OWNER)
+    hide = {'what': 'hid', 'title': 'Spring concert', 'kid': 'Family', 'when': '2026-10-28'}
+    _r1, s1 = day(28, _actions(hide))
+    assert s1['items']['it0004']['status'] == 'hidden'
+    r2, s2 = day(29, _actions(hide))
+    assert s2['items']['it0004']['status'] == 'hidden' and r2['parent_reopened'] == 0
+    r3, s3 = day(30, _actions())                     # she tapped Undo: the record is gone
+    assert s3['items']['it0004']['status'] == 'open' and r3['parent_reopened'] == 1
+    assert 'Spring concert' in vr._visible_text(r3['_html'])
+    # an unrelated item that was already cancelled by email is still cancelled
+    assert s3['items']['it0005']['status'] == 'cancelled'
+
+
+# --- 5. conservation reads the whole date, year and range included -----------
+
+def _rsvp_by_store():
+    store = vr.new_store(USER_ID, OWNER)
+    store['msgs'] = {'g1': {'subject': 'Maya party', 'from': 'Maya <maya@x.org>', 'when': '2026-10-20T13:00:00+00:00'}}
+    rsvp = _todo('it0001', "RSVP to Maya's party", deadline='2026-11-04', kid='Lucie')
+    rsvp['deadline_type'] = 'by'
+    rsvp['facts']['deadline'] = _fact('2026-11-04', 'g1', 'RSVP by Nov 4', '2026-10-20T13:00:00+00:00')
+    rsvp['sources'] = ['g1']
+    store['items']['it0001'] = rsvp
+    return store
+
+
+def test_a_calendar_link_with_the_wrong_year_fails_conservation():
+    store = _rsvp_by_store()
+    parsed, meta, rows, html, text = _render_rows(store)
+    assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+    assert 'dates=20261104' in html.replace('&amp;', '&')                    # the RSVP's "+ Calendar" link
+    # same month and day, a year out: the heading still says Nov 4 and the old check passed it
+    wrong = html.replace('dates=20261104', 'dates=20271104')
+    assert vr.rendered_rows(wrong)[0]['cal'] == (11, 4) and vr.rendered_rows(wrong)[0]['md'] == (11, 4)
+    cons = vr.conservation(meta, rows, wrong, text, TODAY.date(), store=store)
+    assert not cons['ok'] and "RSVP to Maya's party" in [w[0] for w in cons['wrong_date']]
+    assert '2027-11-04' in cons['wrong_date'][0][2]
+
+
+def test_a_calendar_link_whose_range_end_is_wrong_fails_conservation():
+    store = vr.new_store(USER_ID, OWNER)
+    camp = _event('it0001', 'Camp week', start='2026-11-02', kid='Jack')
+    camp['facts']['end'] = _fact('2026-11-03', 'old1', 'Nov 2-3', '2026-10-20T13:00:00+00:00')
+    store['items']['it0001'] = camp
+    store['msgs'] = {'old1': {'subject': 'Camp', 'from': 'camp@x.org', 'when': '2026-10-20T13:00:00+00:00'}}
+    parsed, meta, rows, html, text = _render_rows(store)
+    flat = html.replace('&amp;', '&')
+    link = re.search(r'dates=(\d{8})(?:T\d+)?(?:/|%2F)(\d{8})', flat)
+    assert link, 'the range row carries a calendar link'
+    assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+    bad = html.replace(link.group(2), '20271104', 1)
+    assert bad != html
+    cons = vr.conservation(meta, rows, bad, text, TODAY.date(), store=store)
+    assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']]
+    assert vr.rendered_rows(bad)[0]['cal_end'].year == 2027

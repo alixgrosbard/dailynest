@@ -61,7 +61,7 @@ import os
 import re
 import sys
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -154,10 +154,15 @@ def ungraded_reasons(scenario):
                     if not ok:
                         reasons.append(f"{where}: no parent action {b['parent_action']!r} for {b.get('title')!r} on that day")
                     continue
-                em = emails.get((day['family'], b.get('email'))) or next(
-                    (e for (fam, eid), e in emails.items() if eid == b.get('email')), None)
+                # Evidence is family-scoped: an email that exists only in ANOTHER
+                # family's mailbox proves nothing for this family's letter.
+                em = emails.get((day['family'], b.get('email')))
                 if em is None:
-                    reasons.append(f"{where}: because names an email that does not exist ({b.get('email')})")
+                    other = sorted(fam for (fam, eid) in emails if eid == b.get('email'))
+                    why = (f"only in family {other[0]!r}'s mailbox, not {day['family']!r}'s" if other
+                           else 'it does not exist')
+                    reasons.append(f"{where}: because names an email that is not in this family's mailbox "
+                                   f"({b.get('email')}: {why})")
                     continue
                 hay = _norm(em.get('subject')) + ' || ' + _norm(em.get('body'))
                 if not b.get('sentence') or _norm(b['sentence']) not in hay:
@@ -375,10 +380,22 @@ def read_letter(html):
         label = _plain(d.group(1)) if d else ''
         mm = _MD.search(label)
         shown = (_MON[mm.group(1).lower()[:3]], int(mm.group(2))) if mm else None
-        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})', seg.replace('&amp;', '&'))
+        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})(?:T\d{4,6})?(?:(?:/|%2F)(\d{8}))?',
+                       seg.replace('&amp;', '&'))
         cal = (int(cm.group(1)[4:6]), int(cm.group(1)[6:8])) if cm else None
-        rows.append({'title': title, 'label': label, 'shown': shown, 'cal': cal, 'text': _plain(seg)})
+        cal_full = _ymd(cm.group(1)) if cm else None
+        cal_end = _ymd(cm.group(2)) if cm and cm.group(2) else None
+        rows.append({'title': title, 'label': label, 'shown': shown, 'cal': cal, 'cal_full': cal_full,
+                     'cal_end': cal_end, 'text': _plain(seg)})
     return rows
+
+
+def _ymd(compact):
+    """'20261104' -> date(2026, 11, 4), or None."""
+    try:
+        return date(int(compact[:4]), int(compact[4:6]), int(compact[6:8]))
+    except (TypeError, ValueError):
+        return None
 
 
 def _md_of(iso):
@@ -443,6 +460,16 @@ def _grade_expect(exp, rows, mode, kids=()):
         if cal is not None and not any(_md_of(a) == cal for a in days_ok):
             return 'fail', 'wrong_date', (f'{name}: the calendar link carries {cal[0]}/{cal[1]}; '
                                           f"the email says {', '.join(allowed)}")
+        # the link must carry the whole day, year included: Nov 4 2027 is not Nov 4 2026
+        full = row.get('cal_full')
+        if full is not None and days_ok and full.isoformat() not in days_ok:
+            return 'fail', 'wrong_date', (f'{name}: the calendar link carries {full.isoformat()}; '
+                                          f"the email says {', '.join(allowed)}")
+    if exp.get('end') and row.get('cal_end') is not None:
+        end = date.fromisoformat(exp['end'])
+        if row['cal_end'] not in (end, end + timedelta(days=1)) and row['cal_end'] != row.get('cal_full'):
+            return 'fail', 'wrong_date', (f"{name}: the calendar link ends {row['cal_end'].isoformat()}; "
+                                          f"the email says the last day is {exp['end']}")
     low = re.sub(r'\s+', '', row['text'].lower())
     if exp.get('time_has') and re.sub(r'\s+', '', exp['time_has'].lower()) not in low:
         return 'fail', 'wrong_time', f"{name}: time {exp['time_has']} not shown"
@@ -519,6 +546,17 @@ def _exam_world():
             yield tmp
 
 
+def _parent_actions(day):
+    """The parent's Done / Hide records as the app holds them that morning.
+    A day that says ``parent_actions_complete`` is a COMPLETE read of the app
+    (so an action missing from it was undone); otherwise the list only says
+    what was done, and nothing may be inferred from what is absent."""
+    import verified_reader as vr
+    out = vr.ParentActions(list(day.get('parent_actions') or []))
+    out.complete = bool(day.get('parent_actions_complete'))
+    return out
+
+
 def _run_day(db, fam, day, answer, *, fail_render_first=False, vr=None):
     """One day, one family: run_step, then (like the runner) mark the day
     rendered. Returns {html, report, model_calls, ...}. When the render
@@ -563,7 +601,7 @@ def _run_day(db, fam, day, answer, *, fail_render_first=False, vr=None):
     before = set((vr.load_store(fam.uid, fam.email).get('items') or {}))
     kw = dict(now_utc=now_utc, execute=True, gather_new=lambda c, s, n: list(rows),
               fetch_original=fam.fetch_original, reader=reader, render=flaky_render,
-              parent_actions_fn=lambda *a, **k: list(day.get('parent_actions') or []))
+              parent_actions_fn=lambda *a, **k: _parent_actions(day))
     report = vr.run_step(db, fam.uid, fam.email, **kw)
     out['first_report'] = report
     if fail_render_first:

@@ -1444,7 +1444,7 @@ def evidence_kinds(text):
     return {k for k, rx in _EVIDENCE_KIND_RES if rx.search(t)}
 
 
-def deadline_governed(qr, value, anchor, title=None, ctx=None, subject=''):
+def deadline_governed(qr, value, anchor, title=None, ctx=None, subject='', whole=''):
     """True when the quote writes `value` AS A DEADLINE: a deadline cue
     governs it in its own clause ("please RSVP by Nov 4"), and that clause is
     about this item's obligation when a title is given. "The party is Nov 7;
@@ -1470,12 +1470,15 @@ def deadline_governed(qr, value, anchor, title=None, ctx=None, subject=''):
                 if title is None or ctx is None:
                     return True
                 tk, ck = title_kinds(title), evidence_kinds(clause)
+                # The same KIND of ask ("RSVP") is not the same ask: the clause
+                # must also be about this item, not another event's.
                 if tk and ck:
-                    ok = bool(tk & ck)
+                    ok = bool(tk & ck) and quote_about_item(title, clause, subject, whole, ctx, kind_agrees=True)
                 elif tk:
-                    ok = _shares_title_word(title, f'{clause} {subject}', ctx)
+                    ok = quote_about_item(title, clause, subject, whole, ctx)
                 else:
-                    ok = (not ck) or _shares_title_word(title, f'{clause} {subject}', ctx)
+                    ok = ((not ck) and not names_foreign_event(title, clause)) \
+                        or quote_about_item(title, clause, subject, whole, ctx)
                 if ok:
                     return True
         prev_end = b
@@ -1553,6 +1556,9 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
             return False, "her own sent words can't supply a fact", None
         if quote_in_question(q, m):
             return False, "a question or proposal can't supply a fact", None
+    if title and fld in ('start', 'end', 'time', 'place') \
+            and names_foreign_event(title, f"{q} {sentence_around(q, m) or ''}"):
+        return False, 'the quote is about another item (a different event)', None
     if fld in ('start', 'end', 'deadline'):
         days = sl.quote_dates(qr, anchor)
         if value not in days:
@@ -1567,7 +1573,7 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
             if not CUE.search(q):
                 return False, 'deadline quote has no deadline word', None
             if not deadline_governed(qr, value, anchor, title=title, ctx=ctx,
-                                     subject=m.get('subject', '')):
+                                     subject=m.get('subject', ''), whole=msg_text(m)):
                 return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
         if fld in ('start', 'end') and _only_as_deadline(qr, value, anchor):
             return False, f'date {value} is a deadline in the quote, not the event day', None
@@ -1749,6 +1755,85 @@ def _shares_title_word(title, text, ctx):
     return bool(want & have)
 
 
+# The nouns that name WHICH event a sentence is about. A quote that names an
+# event the item does not ("picnic" for a museum trip, "picture day" for a
+# book fair) is about something else, whatever kind of ask or weekday it
+# shares. Synonyms share one group so "match" and "game" are one event.
+_EVENT_NOUN_GROUPS = (
+    ('picnic',), ('museum',), ('zoo',), ('aquarium',), ('trip', 'outing', 'excursion'), ('tour',),
+    ('game', 'match', 'scrimmage', 'tournament'), ('practice',), ('fair',), ('sale', 'auction'),
+    ('picture', 'portrait'), ('assembly',), ('conference', 'conferences'), ('dance',), ('camp',),
+    ('performance', 'concert', 'recital'), ('graduation',), ('ceremony',),
+    ('festival', 'carnival'), ('parade',), ('fundraiser', 'gala'), ('orientation',), ('tryout', 'tryouts'),
+    ('workshop', 'clinic'), ('banquet', 'luncheon'), ('bbq', 'barbecue'),
+    ('rehearsal',), ('exam', 'test'), ('hike',), ('sleepover',), ('playdate',), ('party', 'celebration'),
+    ('swim', 'swimming'), ('library',), ('expo',), ('race',), ('meet',), ('field',), ('curriculum',),
+    ('open',), ('retreat',), ('service',))
+_EVENT_NOUN_OF = {_stem(w): grp[0] for grp in _EVENT_NOUN_GROUPS for w in grp}
+# Too common to say which event it is; they are left out of the comparison.
+for _w in ('field', 'open', 'service', 'library', 'swim', 'meet', 'race'):
+    _EVENT_NOUN_OF.pop(_stem(_w), None)
+
+
+def event_nouns(text):
+    """The event nouns a text names, one canonical word per group."""
+    return {_EVENT_NOUN_OF[_stem(w)] for w in re.findall(r'[a-z]{3,}', norm(text))
+            if _stem(w) in _EVENT_NOUN_OF}
+
+
+def names_foreign_event(title, text):
+    """True when `text` names an event the item's title does not: the title
+    names an event, the text names one, and they share none."""
+    te, xe = event_nouns(title), event_nouns(text)
+    return bool(te and xe and not (xe & te))
+
+
+# A title like "Eagles vs. Hawks" or "Maya's birthday" names no event noun;
+# "game" and "party" there are only what the title already is.
+_DESCRIPTOR_NOUNS = {'game', 'practice', 'party', 'performance', 'tournament'}
+
+
+def names_extra_event(title, text):
+    """Stricter, for a quote with nothing else tying it to the item: true
+    when the text names an event noun the title lacks (a plain descriptor
+    like "game" or "party" does not count against a title that has no event
+    noun of its own)."""
+    te = event_nouns(title)
+    extra = event_nouns(text) - te
+    return bool(extra - _DESCRIPTOR_NOUNS) if not te else bool(extra)
+
+
+def day_names_item(title, sentence):
+    """A weekday or date alone never names an item. With the item's day in
+    the sentence it also needs the item's kind of event in the same words
+    ("Saturday's game is rescheduled", for a game): an event noun the item
+    shares, and no event it does not have. A title that names no event noun
+    ("Eagles vs. Hawks") is matched by a plain descriptor only."""
+    te, xe = event_nouns(title), event_nouns(sentence)
+    if not xe:
+        return False
+    return (bool(xe & te) and xe <= te) if te else xe <= _DESCRIPTOR_NOUNS
+
+
+def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False):
+    """Is this clause about THIS item? It names no event the item is not; and
+    the item's own distinctive words are in the clause or the subject, or the
+    message is about one event only (the item's own) and says its words.
+    Sharing a kind of ask ("RSVP") or a weekday never makes a quote about an
+    item on its own: with the kind agreeing, the message must at least name no
+    other event (a picnic's RSVP is not a museum trip's); with the kind not
+    agreeing, the message must also say the item's own words."""
+    if names_foreign_event(title, clause):
+        return False
+    if _shares_title_word(title, f'{clause} {subject}', ctx):
+        return True
+    if names_extra_event(title, whole or clause):
+        return False
+    if kind_agrees:
+        return True
+    return bool(whole and _shares_title_word(title, whole, ctx))
+
+
 def _in_item_thread(item, m, corpus):
     """True when the message is one the item already points at, or sits in
     the same email thread as one of them."""
@@ -1778,18 +1863,19 @@ def _from_item_source_sender(item, m, corpus):
     return False
 
 
-def _names_item_day(item, sentence, m):
-    """Does the sentence name one of the item's own days, by its date or by
-    its weekday ("Saturday's game is rescheduled to Sunday")?"""
+def _names_item_day(item, sentence, m, weekday=True, exact_date=True):
+    """Does the sentence name one of the item's own days, by its date
+    (`exact_date`) or by its weekday (`weekday`)? A date is much stronger
+    evidence than a weekday."""
     anchor = m['when'].date() if m.get('when') else None
     for fld in ('start', 'end', 'deadline'):
         val = ((item.get('facts') or {}).get(fld) or {}).get('value')
         if not isinstance(val, str) or not val:
             continue
-        if anchor is not None and val in sl.quote_dates(sentence, anchor):
+        if exact_date and anchor is not None and val in sl.quote_dates(sentence, anchor):
             return True
         wd = _weekday_of(val)
-        if wd is not None:
+        if weekday and wd is not None:
             key = _DOW[wd].lower()
             if re.search(_WEEKDAY_TOKEN[key], sentence, re.I):
                 return True
@@ -1811,10 +1897,21 @@ def tied_to_item(item, m, q, ctx, corpus, allow_day=False, allow_address=False, 
     sentence = sentence_around(q, m) or str(q or '')
     title = item.get('title') or ''
     if move:
+        # The words of a different event are never about this item, however
+        # many days or kinds of ask they share with it.
+        if names_foreign_event(title, sentence):
+            return False
         if _shares_title_word(title, sentence, ctx):
             return True
-        if allow_day and _names_item_day(item, sentence, m):
-            return True
+        # A day alone ties only a sentence that names no event of its own:
+        # "Thursday's picture day moved to Nov 9" is not about Thursday's book fair.
+        if allow_day:
+            # Its own DATE in the words, with no other event named, is enough;
+            # a weekday alone needs the item's own kind of event beside it.
+            if _names_item_day(item, sentence, m, weekday=False) and not names_extra_event(title, sentence):
+                return True
+            if _names_item_day(item, sentence, m, exact_date=False) and day_names_item(title, sentence):
+                return True
         return bool(_in_item_thread(item, m, corpus)
                     and _shares_title_word(title, f"{sentence} {m.get('subject', '')}", ctx))
     if _shares_title_word(title, f"{sentence} {m.get('subject', '')}", ctx):
@@ -1972,6 +2069,14 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     seen_refs = set()
     touched = set()                    # ids of items created or updated this run
     answer = _clean_answer(answer, log)
+    # The emails the reader says each item came out of: what those emails say
+    # about the item (a "separate form") counts even when the item cites none.
+    named_in = {}
+    for d in answer.get('messages') or []:
+        mid_ = mmap.get(d.get('m'))
+        for x in d.get('items') or []:
+            if mid_ and mid_ not in named_in.setdefault(x, []):
+                named_in[x].append(mid_)
     for a in answer['items']:
         ref, act = a['ref'], str(a.get('action') or '')
         seen_refs.add(ref)
@@ -1985,7 +2090,8 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
             continue
         if act == 'same_as':
             tgt = a.get('same_as')
-            if tgt in imap and _same_as_ok(items.get(imap[tgt]), a, ctx, corpus, mmap):
+            if tgt in imap and _same_as_ok(items.get(imap[tgt]), dict(a, _msgs=named_in.get(ref, [])),
+                                           ctx, corpus, mmap):
                 iid = imap[tgt]
                 log['same_as'].append((a.get('title'), items[iid]['title']))
                 nlabel[ref] = iid
@@ -2019,14 +2125,18 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
         if rec is None:
             continue
         if old is None:
+            probe = dict(rec, sources=list(rec['sources']) + [x for x in named_in.get(ref, [])
+                                                              if x not in rec['sources']])
             dup = _exact_duplicate(items, rec)
+            if dup and says_separate(rec['title'], _item_sentences(probe, corpus, ctx)):
+                dup = None
             if dup:
                 log['same_as'].append((rec['title'], items[dup]['title'] + ' (code exact match)'))
                 nlabel[ref] = dup
                 for mid in rec['sources']:
                     _add_source(items[dup], mid, 'reminder')
                 continue
-            gone = _closed_twin(items, rec, today, corpus, ctx)
+            gone = _closed_twin(items, probe, today, corpus, ctx)
             if gone:
                 # The parent already did this, or it is over, or she hid it:
                 # a reminder about it does not bring it back.
@@ -2067,6 +2177,59 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     return log
 
 
+# Words that make one form / payment / trip a DIFFERENT obligation from
+# another with the same opening ("museum form" vs "museum photo consent form").
+_QUALIFIER_WORDS = {'photo', 'consent', 'permission', 'medical', 'waiver', 'media', 'health', 'allergy',
+                    'emergency', 'transportation', 'bus', 'lunch', 'payment', 'fee', 'deposit', 'balance',
+                    'release', 'liability', 'immunization', 'physical'}
+# An email that says it is another form, a second one, a new one: two items.
+_SEPARATE_RE = re.compile(
+    r"\b(?:separate|another|second|additional|different|extra|new|also)\b\W+(?:\w+\W+){0,2}"
+    r"(?:forms?|slips?|waivers?|consent|permission|paperwork|packets?|payments?|fees?|registrations?|"
+    r"sign-?ups?|rsvps?|orders?|task|item)\b|\bin addition to\b|\bnot the same\b", re.I)
+
+
+def same_thing_words(title_a, title_b, ctx):
+    """Two titles can be one item only when what they NAME agrees: the
+    distinctive nouns of each side are inside the other's (a zoo visit is not
+    a museum tour), no event noun conflicts, and neither adds a word that
+    makes it a different obligation (a photo consent form is not the museum
+    form)."""
+    ea, eb = event_nouns(title_a), event_nouns(title_b)
+    if ea and eb and not (ea & eb):
+        return False
+    wa, wb = _twin_words(title_a, ctx), _twin_words(title_b, ctx)
+    if wa and wb:
+        if not (wa <= wb or wb <= wa):
+            return False
+        if (wa ^ wb) & _QUALIFIER_WORDS:
+            return False
+    return True
+
+
+def says_separate(title, texts):
+    """Does any of these texts (the new item's own title, note, or the
+    sentences of its emails that speak of it) say it is a separate thing?"""
+    return any(_SEPARATE_RE.search(str(t or '')) for t in texts)
+
+
+def _item_sentences(rec, corpus, ctx):
+    """The sentences of the emails behind a new item that share a distinctive
+    word with its title, plus its title and note."""
+    out = [rec.get('title') or '', rec.get('note') or '']
+    for mid in rec.get('sources') or []:
+        msg_ = corpus.get(mid) if corpus else None
+        if not msg_:
+            continue
+        sents = [x for x in _SENTENCE_SPLIT_RE.split(msg_text(msg_)) if x.strip()]
+        for i, sent in enumerate(sents):
+            if _shares_title_word(rec.get('title') or '', sent, ctx):
+                # "This is a separate form from the one you returned." names no
+                # word of the item itself: the sentences next to one that does count.
+                out.extend(sents[max(0, i - 1):i + 2])
+    return out
+
+
 def _same_as_ok(target, a, ctx, corpus=None, mmap=None):
     """A same-as decision folds a new mention into an existing item and drops
     the new one. It is accepted only when it is plainly the same thing: the
@@ -2081,6 +2244,13 @@ def _same_as_ok(target, a, ctx, corpus=None, mmap=None):
         return False
     t_kind, a_kind = target.get('kind'), a.get('kind')
     if not t_kind or not a_kind or t_kind != a_kind:
+        return False
+    # Same kind, same kid, same day or thread is not enough: what the two
+    # NAME must agree.
+    if not same_thing_words(target.get('title'), a.get('title'), ctx):
+        return False
+    if says_separate(a.get('title'), [a.get('title'), a.get('note')]
+                     + _item_sentences({'title': a.get('title'), 'sources': a.get('_msgs') or []}, corpus, ctx)):
         return False
     if t_kind == 'todo':
         tk, ak = title_kinds(target.get('title')), title_kinds(a.get('title'))
@@ -2099,12 +2269,23 @@ def _same_as_ok(target, a, ctx, corpus=None, mmap=None):
         return False
     if corpus is None or mmap is None:
         return True
+    # A title with nothing distinctive in it ("RSVP") is tied only by words
+    # of the item in the quote, never by sitting in the same thread.
+    bare = not _twin_words(target.get('title'), ctx) or not _twin_words(a.get('title'), ctx)
     for ev in (a.get('evidence') or {}).values():
         if not isinstance(ev, dict):
             continue
         m = corpus.get(mmap.get(ev.get('m')))
         ok, _why = quote_ok(ev.get('q'), m)
-        if ok and not m.get('ours') and tied_to_item(target, m, ev.get('q'), ctx, corpus):
+        if not ok or m.get('ours'):
+            continue
+        sentence = sentence_around(ev.get('q'), m) or str(ev.get('q') or '')
+        if says_separate(a.get('title'), [sentence]) and _shares_title_word(a.get('title') or '', sentence, ctx):
+            return False
+        if bare:
+            if _shares_title_word(target.get('title') or '', f"{sentence} {m.get('subject', '')}", ctx):
+                return True
+        elif tied_to_item(target, m, ev.get('q'), ctx, corpus):
             return True
     return False
 
@@ -2248,6 +2429,52 @@ def _kind_matches(item, q, m):
     return bool(want & _kinds_of_quote(q, m))
 
 
+# An RSVP is answered by an attendance answer about the event, nothing less:
+# a question ("What time does the party start?"), an acknowledgment ("Got it,
+# thanks"), a hedge or a promise of later leaves it open.
+_STRICT_RSVP_TITLE_RE = re.compile(r"\b(?:rsvp\w*|respond\w*|confirm (?:your )?attendance|attend\w*)\b", re.I)
+_QUESTION_OPEN_RE = re.compile(
+    r"^\W*(?:what|when|where|which|who|whom|whose|why|how|is|are|was|were|does|do|did|can|could|will|would|"
+    r"should|shall|may)\b", re.I)
+_HEDGE_RE = re.compile(
+    r"\b(?:maybe|might|perhaps|not sure|unsure|probably|hopefully|depends|tbd|we'?ll see|let (?:you|us|me) know|"
+    r"get back to|check (?:with|on|our|my)|try to|if we can|if possible|not certain|possibly)\b", re.I)
+_ATTEND_YES_RE = re.compile(
+    r"\b(?:yes|yep|yeah|we(?:'ll| will|'d) (?:be there|attend|come|love to)|(?:i|we)(?:'ll| will) be there|"
+    r"will (?:be there|attend|come)|count (?:us|me) in|(?:we(?:'re| are)|i(?:'m| am)) (?:coming|attending|in)|"
+    r"see you there|(?:we|i) can (?:make it|come|attend))\b", re.I)
+_ATTEND_NO_RE = re.compile(
+    r"\b(?:(?:can'?t|cannot|won'?t|unable to|not able to) (?:make it|come|attend|be there|be able)|"
+    r"not (?:coming|attending|able to attend)|regretfully|regret to|decline\w*|no thanks|sadly we)\b", re.I)
+_ACK_RE = re.compile(r"\b(?:thanks?|thank you|got it|received|noted|ok(?:ay)?|sounds good|great)\b", re.I)
+
+
+def is_question_text(q, m=None):
+    """A literal question: the quote or its sentence carries a question mark,
+    or the sentence opens with an interrogative word."""
+    sentence = (sentence_around(q, m) if m else '') or ''
+    for t in (q, sentence):
+        t = str(t or '')
+        if '?' in t or _QUESTION_OPEN_RE.search(t.strip()):
+            return True
+    return False
+
+
+def owner_answers_rsvp(q, m=None):
+    """Her own sent words are an attendance answer: yes, no, we'll be there,
+    can't make it, count us in. Never a question, an acknowledgment, a hedge
+    or a promise to answer later."""
+    if is_question_text(q, m):
+        return False
+    sentence = (sentence_around(q, m) if m else '') or ''
+    text = q if norm(q) in norm(sentence) or not sentence else f'{q} {sentence}'
+    if _HEDGE_RE.search(text) or _PROMISE_TO_ANSWER_RE.search(text):
+        return False
+    if _ATTEND_NO_RE.search(text):
+        return True
+    return bool(_ATTEND_YES_RE.search(text)) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", text, re.I)
+
+
 def _says_done(q, owner, item=None, m=None):
     """Does the quote SAY the thing is done? A status word counts only in a
     clause with no negation, request or promise of something later. Her own
@@ -2259,6 +2486,10 @@ def _says_done(q, owner, item=None, m=None):
     if owner:
         want = title_kinds((item or {}).get('title')) if item else set()
         if 'rsvp' in want:
+            if _STRICT_RSVP_TITLE_RE.search((item or {}).get('title') or ''):
+                return owner_answers_rsvp(q, m)
+            if is_question_text(q, m) and '?' in q:
+                return False
             answer = _DECLINE_PHRASES_RE.sub(' ', q)
             return not _PROMISE_TO_ANSWER_RE.search(q) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", answer, re.I)
         for clause in _CLAUSE_SPLIT_RE.split(q):
@@ -2268,8 +2499,8 @@ def _says_done(q, owner, item=None, m=None):
         if want or item is None:
             return False
         # an item whose title names no kind: a reply-shaped word, but no promise of later
-        return bool(_OWNER_REPLY_RE.search(q)) and not _FUTURE_RE.search(q) and not _TODAY_RE.search(q) \
-            and not _PROMISE_TO_ANSWER_RE.search(q)
+        return bool(_OWNER_REPLY_RE.search(_ACK_RE.sub(' ', q))) and not _FUTURE_RE.search(q) \
+            and not _TODAY_RE.search(q) and not _PROMISE_TO_ANSWER_RE.search(q)
     for clause in _CLAUSE_SPLIT_RE.split(q):
         if _CLOSE_STATUS_RE.search(clause) and not _NEGATION_RE.search(clause):
             return True
@@ -2294,7 +2525,10 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     if ok and in_quoted_block(q, m):
         ok, why = False, 'quote is only inside quoted text'
     owner = bool(ok and is_owner_sender(m.get('from'), ctx))
-    if ok and quote_in_question(q, m) and (act == 'cancel' or not owner):
+    strict_rsvp = bool(owner and act == 'close' and _STRICT_RSVP_TITLE_RE.search(item.get('title') or ''))
+    if ok and owner and act == 'close' and '?' in f"{q} {sentence_around(q, m) or ''}":
+        ok, why = False, 'her own question is not an answer'
+    if ok and quote_in_question(q, m) and (act == 'cancel' or not owner or strict_rsvp):
         # Her own reply may close a to-do even when it is worded as an offer
         # ("I can chat at 12 if that works"); nobody's question cancels anything.
         ok, why = False, 'a question cannot close or cancel anything'
@@ -2379,6 +2613,10 @@ def _reworded_twin(old, rec, corpus, ctx):
     a, b = _twin_words(old['title'], ctx), _twin_words(rec['title'], ctx)
     if not a or not b or not (a <= b or b <= a):
         return False
+    if not same_thing_words(old['title'], rec['title'], ctx):
+        return False
+    if says_separate(rec['title'], _item_sentences(rec, corpus, ctx)):
+        return False
     for fld in ('start', 'deadline'):
         va, vb = fact_value(old, fld), fact_value(rec, fld)
         if va and vb and va != vb:
@@ -2402,6 +2640,8 @@ def _closed_twin(items, rec, today, corpus, ctx):
             and fact_value(it, 'start') == fact_value(rec, 'start') \
             and fact_value(it, 'deadline') == fact_value(rec, 'deadline')
         if not exact and not _reworded_twin(it, rec, corpus, ctx):
+            continue
+        if exact and says_separate(rec['title'], _item_sentences(rec, corpus, ctx)):
             continue
         kid_a, kid_b = (it.get('kid') or ''), (rec.get('kid') or '')
         if kid_a == kid_b:
@@ -2492,7 +2732,8 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
                 continue
             if fld in ('start', 'end', 'time', 'place', 'deadline') and not (stated and tied):
                 facts[fld] = old_rec
-                if _names_other_item(old, store, src_msg, rec['quote'], ctx):
+                if _names_other_item(old, store, src_msg, rec['quote'], ctx) or names_foreign_event(
+                        title, f"{rec['quote']} {sentence_around(rec['quote'], src_msg) or ''}"):
                     # The words are about a different item: nothing to say about this one.
                     log['rejected'].append((title, f'{fld} change is about another item; kept old'))
                     continue
@@ -2668,6 +2909,85 @@ def advance_cursor(store, corpus, new_ids, decided, count_failures=True):
 # The parent's own Done / Hide always wins
 # ---------------------------------------------------------------------------
 
+class ParentActions(list):
+    """The parent's recent Done / Hide records, plus whether the read was
+    COMPLETE (every source answered and none hit its row limit). Only a
+    complete list can say an action is gone."""
+    complete = False
+
+
+def read_parent_actions(db, user_id, today_iso, days=sl.PARENT_ACTION_DAYS, limit=sl.PARENT_ACTION_LINES):
+    """Like `simple_letter.parent_actions`, but it says whether it could read
+    everything: a database error, or a list cut at its limit, leaves
+    `complete` False, so a missing action is never mistaken for an undo."""
+    out = ParentActions()
+    today = _day(today_iso) or date.today()
+    cutoff = (today - timedelta(days=days)).isoformat()
+    complete = True
+    try:
+        rows = db.get_dismissed_items_detailed(user_id, days=days, limit=limit) or []
+        complete = complete and len(rows) < limit
+        for r in rows:
+            out.append({'what': 'hid', 'title': str(r.get('title') or ''), 'kid': str(r.get('kid') or ''),
+                        'date': str(r.get('item_date') or ''), 'when': str(r.get('dismissed_at') or '')[:10]})
+    except Exception as e:
+        complete = False
+        _log(f'dismissed items unreadable (non-fatal): {type(e).__name__}')
+    try:
+        rows = db.get_done_actions(user_id, limit=limit) or []
+        complete = complete and len(rows) < limit
+        for r in rows:
+            when = str(r.get('done_at') or '')[:10]
+            if when and when < cutoff:
+                continue
+            out.append({'what': 'done', 'title': str(r.get('task') or ''), 'kid': str(r.get('child_name') or ''),
+                        'date': str(r.get('deadline') or '')[:10], 'when': when})
+    except Exception as e:
+        complete = False
+        _log(f'done items unreadable (non-fatal): {type(e).__name__}')
+    out[:] = sorted((r for r in out if r['title']), key=lambda r: r['when'], reverse=True)
+    out.complete = complete
+    return out
+
+
+def _same_action(a, rec):
+    """Is this current parent action the one an item recorded when it was
+    closed? Same kind of action, same title, kids that do not disagree."""
+    if a.get('what') != rec.get('what') or norm(a.get('title')) != norm(rec.get('title')):
+        return False
+    kid_a, kid_i = (a.get('kid') or '').strip(), (rec.get('kid') or '').strip()
+    return not (kid_a and kid_i and norm(kid_a) != norm(kid_i) and 'family' not in (norm(kid_a), norm(kid_i)))
+
+
+def reopen_undone_parent_actions(store, actions, today):
+    """The parent undid a Hide or a Done: the record is gone from the app. The
+    item she closed that way (and only that one: it carries the action it was
+    closed by) opens again. Nothing closes or reopens unless the read was
+    complete and the action is recent enough for the list to still show it;
+    an item closed by an email, by its own date or by anything else is never
+    touched. Returns how many items were reopened."""
+    if not getattr(actions, 'complete', False):
+        return 0
+    floor = (date.fromisoformat(today) - timedelta(days=sl.PARENT_ACTION_DAYS - 2)).isoformat()
+    n = 0
+    for it in store.get('items', {}).values():
+        rec = it.get('parent_action')
+        if it.get('status') not in ('done', 'hidden') or it.get('closed_by') != 'parent' or not rec:
+            continue
+        if not rec.get('when') or rec['when'] < floor:
+            continue                      # too old for the list to say either way
+        if any(_same_action(a, rec) for a in actions):
+            continue
+        it['status'] = 'open'
+        it['closed_by'] = None
+        it['closed_on'] = None
+        it.pop('parent_action', None)
+        it['parent_undone'] = today
+        it.setdefault('history', []).append({'on': today, 'action': 'parent_undo'})
+        n += 1
+    return n
+
+
 def mark_parent_decisions(store, actions, today):
     """Items the parent already finished or hid (the app's own Done / Hide
     records, as `simple_letter.parent_actions` reads them) are closed here,
@@ -2687,6 +3007,8 @@ def mark_parent_decisions(store, actions, today):
             it['status'] = 'done' if a.get('what') == 'done' else 'hidden'
             it['closed_on'] = today
             it['closed_by'] = 'parent'
+            it['parent_action'] = {'what': a.get('what'), 'title': a.get('title'), 'kid': a.get('kid') or '',
+                                   'when': a.get('when') or today}
             it.setdefault('history', []).append({'on': today, 'action': 'parent_' + it['status']})
             n += 1
     return n
@@ -2994,6 +3316,14 @@ def _strip_tags(fragment):
     return re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', ' ', fragment or ''))).strip()
 
 
+def _ymd(compact):
+    """'20261104' -> date(2026, 11, 4); None when it is not a real day."""
+    try:
+        return date(int(compact[:4]), int(compact[4:6]), int(compact[6:8]))
+    except (TypeError, ValueError):
+        return None
+
+
 def rendered_rows(html):
     """The letter's printed rows, read back out of the final HTML only (never
     the plain-text twin): [{title, date_label, md, cal, text}]. `md` is the
@@ -3013,12 +3343,15 @@ def rendered_rows(html):
         mm = re.search(r'\b(' + _MONTHS_RE + r')\.?\s+(\d{1,2})\b', label, re.I)
         if mm:
             md = (_MONTH_NUM.get(mm.group(1)[:3].lower()), int(mm.group(2)))
-        cal = None
-        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})', seg.replace('&amp;', '&'))
+        cal = cal_full = cal_end = None
+        cm = re.search(r'calendar\.google\.com[^"\']*?[?&;]dates=(\d{8})(?:T\d{4,6})?(?:(?:/|%2F)(\d{8}))?',
+                       seg.replace('&amp;', '&'))
         if cm:
             cal = (int(cm.group(1)[4:6]), int(cm.group(1)[6:8]))
+            cal_full = _ymd(cm.group(1))
+            cal_end = _ymd(cm.group(2)) if cm.group(2) else None
         out.append({'title': _strip_tags(title_html), 'date_label': label, 'md': md, 'cal': cal,
-                    'text': _strip_tags(seg)})
+                    'cal_full': cal_full, 'cal_end': cal_end, 'text': _strip_tags(seg)})
     return out
 
 
@@ -3088,6 +3421,19 @@ def conservation(meta, rows, html, text, today, todo_cap=5, store=None):
                 shown = pr['md'] or pr['cal']
                 res['wrong_date'].append((title, want, f'{shown[0]}/{shown[1]}' if shown else 'no date'))
                 bad = True
+            elif pr.get('cal_full') is not None and pr['cal_full'] != want_d:
+                # same month and day, wrong YEAR: the link would put it on the wrong calendar day
+                cf = pr['cal_full']
+                res['wrong_date'].append((title, want, f'calendar link {cf.isoformat()}'))
+                bad = True
+            elif pr.get('cal_end') is not None:
+                want_end = _day(r.get('end')) if r.get('kind') != 'todo' and r.get('end') else None
+                allowed_end = {want_d, want_d + timedelta(days=1)}
+                if want_end:
+                    allowed_end |= {want_end, want_end + timedelta(days=1)}
+                if pr['cal_end'] not in allowed_end:
+                    res['wrong_date'].append((title, want, f"calendar link ends {pr['cal_end'].isoformat()}"))
+                    bad = True
         elif pr['md'] is not None:
             res['wrong_date'].append((title, 'no date', f'{pr["md"][0]}/{pr["md"][1]}'))
             bad = True
@@ -3839,6 +4185,7 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
         actions = parent_actions_fn(db, ctx.user_id, local_date) if parent_actions_fn else []
     except Exception as e:
         _log(f'parent actions unreadable (non-fatal): {type(e).__name__}')
+    report['parent_reopened'] = reopen_undone_parent_actions(store, actions, local_date)
     report['parent_closed'] = mark_parent_decisions(store, actions, local_date)
     if rerender:
         report['rerender'] = True
@@ -3979,7 +4326,7 @@ def mark_rendered(user_id, user_email, local_date):
 
 def run_step(db, user_id, user_email, *, now_utc=None, execute=False, force=False,
              model=None, gather_cold=None, gather_new=None, fetch_original=None,
-             reader=None, render=None, parent_actions_fn=sl.parent_actions):
+             reader=None, render=None, parent_actions_fn=read_parent_actions):
     """Advance one family by exactly one step: a cold batch (until the
     120-day read-back is finished) or the day's read. Nothing is mailed and
     nothing is written to a customer table; the only writes are the
@@ -4062,7 +4409,7 @@ def reason_code(why):
 _REPORT_KEEP = (
     'user', 'user_id', 'execute', 'model', 'at', 'ok', 'stage', 'local_date', 'seconds', 'reader_seconds',
     'stop_reason', 'usage', 'prompt_chars', 'messages_shown', 'deferred_new', 'rows', 'expired',
-    'parent_closed', 'emails', 'sources', 'cold_batch', 'cold_plan', 'cold_messages', 'cache_pruned',
+    'parent_closed', 'parent_reopened', 'emails', 'sources', 'cold_batch', 'cold_plan', 'cold_messages', 'cache_pruned',
     'truncated_answer', 'unreadable_answer', 'note', 'pictures_not_read', 'batch_limit', 'batch_halved_to',
     'flagged_unreadable', 'thread_context', 'fetch_failed', 'flagged_fetch_failed', 'dry_run', 'skipped', 'reader', 'gather',
     'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',

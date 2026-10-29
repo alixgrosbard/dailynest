@@ -237,3 +237,68 @@ def test_a_lost_item_in_the_real_letter_is_caught():
     sc['days'][0]['reader']['correct'] = {'messages': [], 'items': []}
     days = ex.run_scenario(sc)
     assert days[0]['missing'] == 2
+
+
+# ---------------------------------------------------------------------------
+# Astra's second review: the exam may not certify proof it cannot find
+# ---------------------------------------------------------------------------
+
+def test_evidence_is_looked_up_in_the_same_familys_mailbox_only():
+    """Two families reuse message ids. An expectation whose proof exists only
+    in the OTHER family's mailbox is ungraded, not accepted."""
+    sc = copy.deepcopy(next(s for s in SCENARIOS if s['id'] == 'two_families'))
+    assert ex.ungraded_reasons(sc) == []
+    # family b's mail gets an id family a does not have; a's expectation cites it
+    for d in sc['days']:
+        if d['family'] == 'b':
+            for e in d.get('emails') or []:
+                e['id'] = 'only-b-1'
+            for x in d['expect'] + (d.get('expect_absent') or []):
+                for bec in ([x['because']] if isinstance(x['because'], dict) else x['because']):
+                    if 'email' in bec:
+                        bec['email'] = 'only-b-1'
+    a_day = next(d for d in sc['days'] if d['family'] == 'a')
+    b_sentence = next(d for d in sc['days'] if d['family'] == 'b')['expect'][0]['because']['sentence']
+    a_day['expect'][0]['because'] = {'email': 'only-b-1', 'sentence': b_sentence}
+    reasons = ex.ungraded_reasons(sc)
+    assert any("only in family 'b'" in r and "not 'a'" in r for r in reasons), reasons
+    res = ex.summarize([], reasons, {})
+    assert not res['ok'] and res['regressions']
+    # a missing email is still named as missing
+    a_day['expect'][0]['because'] = {'email': 'nowhere-9', 'sentence': b_sentence}
+    assert any('does not exist' in r for r in ex.ungraded_reasons(sc))
+
+
+def _link_row(title, date_label, start, end=None, kid='Ava'):
+    dates = f'{start}%2F{end}' if end else start
+    return (f'<table class="dn-row"><tr><td><div class="dn-row-date">{date_label}</div>'
+            f'<div class="dn-row-title">{title}</div><span>{kid}</span>'
+            f'<a href="https://calendar.google.com/calendar/render?action=TEMPLATE&amp;dates={dates}">+Calendar</a>'
+            '</td></tr></table><!--dn-eyebrow-->')
+
+
+def test_the_grader_reads_the_calendar_links_year_and_range_end():
+    want = [{'item': 'x', 'title_has': 'rsvp', 'date': '2026-11-04', 'because': {}}]
+    assert _grade(_link_row('RSVP to the party', 'Wed, Nov 4', '20261104', '20261105'), want)['wrong_date'] == 0
+    # same month and day a year out: the heading and the (month, day) both match, the link does not
+    got = _grade(_link_row('RSVP to the party', 'Wed, Nov 4', '20271104', '20271105'), want)
+    assert got['wrong_date'] == 1 and any('2027-11-04' in d[2] for d in got['detail'])
+    # a range: the link's end must be the quoted last day (or the day after, which an all-day link carries)
+    rng = [{'item': 'x', 'title_has': 'camp', 'date': '2026-11-05', 'end': '2026-11-06', 'because': {}}]
+    assert _grade(_link_row('Camp week', 'Thu, Nov 5', '20261105', '20261107'), rng)['wrong_date'] == 0
+    assert _grade(_link_row('Camp week', 'Thu, Nov 5', '20261105', '20271107'), rng)['wrong_date'] == 1
+    assert _grade(_link_row('Camp week', 'Thu, Nov 5', '20261105', '20261120'), rng)['wrong_date'] == 1
+
+
+def test_the_new_scenarios_are_astras_counterexamples_and_all_pass_on_the_real_reader(exam):
+    ids = {'two_rsvps_two_deadlines', 'same_weekday_other_event', 'parent_question_not_rsvp',
+           'two_trips_same_day', 'separate_form_after_done', 'hide_then_undo'}
+    assert ids <= {s['id'] for s in SCENARIOS}
+    for cid, d in exam['by_case'].items():
+        if cid.split('/')[0] in ids:
+            assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
+    # the wrong-but-tempting answers are met by the reader's own refusal, not by luck
+    v = exam['by_case']['two_trips_same_day/day2/zoo_folded_into_the_museum_tour']
+    assert any('same_as refused' in str(x) for x in (v.get('reader_log') or {}).get('rejected', []))
+    q = exam['by_case']['parent_question_not_rsvp/day2/question_closes_the_rsvp']
+    assert any('question' in str(x) for x in (q.get('reader_log') or {}).get('rejected', []))
