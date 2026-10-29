@@ -41,9 +41,12 @@ def _ask(**over):
     return em
 
 
-def _recover(emails):
+FAMILY = ['parent@example.com']
+
+
+def _recover(emails, family=FAMILY):
     out = oneshot_digest.recover_rsvp_asks(
-        {'events': [], 'action_items': []}, emails, CHILDREN)
+        {'events': [], 'action_items': []}, emails, CHILDREN, family)
     return [a for a in out['action_items']
             if 'rsvp' in (a.get('task') or '').lower()]
 
@@ -201,9 +204,106 @@ def test_answered_rsvp_never_removes_a_fee_or_form_ask():
         ],
     }
     out = oneshot_digest.recover_rsvp_asks(parsed, [_ask(), receipt],
-                                           CHILDREN)
+                                           CHILDREN, FAMILY)
     tasks = [a['task'] for a in out['action_items']]
     assert 'Pay the $20 picnic fee' in tasks
     assert 'Return the picnic permission form' in tasks
     assert not any('rsvp' in t.lower() for t in tasks)
     assert out['events'][0]['title'] == 'Welcome Picnic'
+
+
+# -- Astra's review: wrong parent, wrong child, receipt re-ask, "cannot" ------
+
+def _reply(sender='Parent <parent@example.com>', body="Yes, we'll be there!",
+           **over):
+    em = {
+        'id': 'reply9', 'threadId': 't1',
+        'subject': 'Re: Pre-K Welcome Picnic',
+        'sender': sender, 'to': 'teacher@ps87.org',
+        'received_at': LATER_MS,
+        'body': body + '\n\nOn Tue, Nov 3, Teacher wrote:\n> Please RSVP.',
+    }
+    em.update(over)
+    return em
+
+
+def test_other_parent_on_the_invitation_does_not_answer_for_this_family():
+    ask = _ask(to='parent@example.com, anotherparent@example.com')
+    other = _reply(sender='Other Parent <anotherparent@example.com>')
+    assert len(_recover([ask, other])) == 1
+
+
+def test_household_partner_reply_still_answers():
+    ask = _ask(to='parent@example.com, partner@example.com')
+    partner = _reply(sender='Partner <partner@example.com>')
+    assert _recover(
+        [ask, partner], ['parent@example.com', 'partner@example.com']) == []
+
+
+def test_reply_proof_needs_a_known_household_address():
+    assert len(_recover([_ask(), _reply()], family=None)) == 1
+    assert len(_recover([_ask(), _reply()], family=[])) == 1
+
+
+def test_household_addresses_come_from_owner_and_household_members():
+    class FakeDb:
+        def _household_user_ids(self, uid):
+            return 'hh1', ['u1', 'u2']
+
+        def get_user(self, uid):
+            return {'u1': {'email': 'Parent@Example.com'},
+                    'u2': {'email': 'partner@example.com'}}.get(uid)
+
+    got = oneshot_digest._family_addresses_of(
+        {'id': 'u1', 'email': 'Parent@Example.com'}, db=FakeDb(),
+        user_id='u1')
+    assert got == {'parent@example.com', 'partner@example.com'}
+    assert oneshot_digest._family_addresses_of(
+        {'email': 'parent@example.com'}) == {'parent@example.com'}
+
+
+def test_another_childs_name_in_the_reply_does_not_answer():
+    assert len(_recover([_ask(), _reply(body='Jack will come!')])) == 1
+
+
+def test_same_childs_name_in_the_reply_answers():
+    assert _recover([_ask(), _reply(body='Lucie will come!')]) == []
+
+
+def test_reply_naming_only_one_of_two_kids_keeps_a_two_kid_ask():
+    both = _ask(body='Jack and Lucie are invited to the Welcome Picnic. '
+                     'Please RSVP.')
+    rows = _recover([both, _reply(body='Jack will come!')])
+    assert len(rows) == 1
+    assert _recover([both, _reply(body="We'll be there!")]) == []
+
+
+def test_receipt_body_under_a_reply_subject_does_not_mint_a_new_rsvp():
+    receipt = _ask(
+        id='rcpt7', threadId='t9',
+        subject='Re: RSVP for the Pre-K Welcome Picnic',
+        body='Thanks for your RSVP to the Welcome Picnic. Lucie is '
+             'confirmed.\n\nOn Tue, Nov 3, Parent wrote:\n> Please RSVP.')
+    assert _recover([receipt]) == []
+
+
+def test_genuine_fresh_ask_in_a_reply_thread_still_mints():
+    fresh = _ask(
+        id='ask2', threadId='t1',
+        subject='Re: RSVP for the Pre-K Welcome Picnic',
+        body='Lucie is invited to the Welcome Picnic. Please RSVP by '
+             'Friday.\n\nOn Tue, Nov 3, Parent wrote:\n> Is it open?')
+    assert len(_recover([fresh])) == 1
+
+
+def test_we_cannot_attend_answers_the_ask():
+    assert _recover([_ask(), _reply(body='We cannot attend, sorry.')]) == []
+    assert _recover([_ask(), _reply(
+        body='We regretfully decline.')]) == []
+
+
+def test_conditional_or_hedged_decline_keeps_the_ask():
+    for body in ('We might not be able to attend.',
+                 'If we can, we will come; otherwise we cannot attend.',
+                 "We'll let you know if we cannot attend."):
+        assert len(_recover([_ask(), _reply(body=body)])) == 1, body

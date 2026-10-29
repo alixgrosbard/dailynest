@@ -866,3 +866,15 @@ def test_a_row_with_a_trailing_due_day_is_the_same_row():
 def test_a_reminder_about_a_different_thing_is_not_asked_again(subject):
     email = _email('r3', subject, '', '2026-10-01')
     assert rm.find_asked_again(SIGN_UP_CHESS, [email], KIDS) == []
+
+
+def test_cannot_attend_is_an_answer_and_a_maybe_is_not():
+    import reminder_memory as rm
+    for text in ("We cannot attend.", "We can not make it.",
+                 "We regretfully decline."):
+        assert rm._ANSWER_RE.search(text) and not rm._HEDGE_RE.search(text)
+    for text in ("We might not be able to attend.",
+                 "If we can, we will; otherwise we cannot attend.",
+                 "We'll let you know if we cannot attend."):
+        assert (not rm._ANSWER_RE.search(text)
+                or rm._HEDGE_RE.search(text)), text

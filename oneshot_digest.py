@@ -3975,8 +3975,13 @@ def _is_rsvp_receipt(subject, body):
     email confirms an answer; it must not mint a new RSVP to-do."""
     try:
         import reminder_memory as rm
-        places = [m.group(1) for m in _RSVP_SENTENCE_RE.finditer(body or '')]
-        if _RSVP_WORD_RE.search(subject or ''):
+        # Judge the message by its own words: the reply above any quoted
+        # text. A "Re:" / "Fwd:" subject that only carries the original
+        # ask's title does not turn a body full of receipts into a new ask.
+        places = [m.group(1) for m in _RSVP_SENTENCE_RE.finditer(
+            rm._reply_text(body))]
+        carried = re.match(r'\s*(?:re|fwd?|fw)\s*:', subject or '', re.I)
+        if _RSVP_WORD_RE.search(subject or '') and not (carried and places):
             places.append(subject)
         if not places:
             return False
@@ -4008,17 +4013,79 @@ def _rsvp_only_in_quoted_text(subject, body):
         return False
 
 
-def _rsvp_already_answered(ask_email, subject, child, emails, children):
+def _family_addresses_of(user, db=None, user_id=None):
+    """Lower-case addresses that are provably this family: the account
+    holder (the mailbox owner) and the other members of the same
+    household. Anything else, including every other address on an
+    invitation's To line, is NOT proof of who replied. Fail-open to
+    whatever was found."""
+    out = set()
+    try:
+        owner = str((user or {}).get('email') or '').strip().lower()
+        if '@' in owner:
+            out.add(owner)
+        uid = user_id or (user or {}).get('id')
+        if db is not None and uid:
+            _hh, ids = db._household_user_ids(uid)
+            for member_id in ids or []:
+                if member_id == uid:
+                    continue
+                addr = str((db.get_user(member_id) or {}).get('email')
+                           or '').strip().lower()
+                if '@' in addr:
+                    out.add(addr)
+    except Exception as e:
+        print('[oneshot] household addresses skipped (non-fatal): %s' % e)
+    return out
+
+
+def _stamp_family_addresses(db, user, user_id):
+    """Put the verified household addresses on the user dict, where the
+    older-mode RSVP recoverer reads them. Never raises."""
+    try:
+        if isinstance(user, dict):
+            user['_family_addresses'] = sorted(
+                _family_addresses_of(user, db=db, user_id=user_id))
+    except Exception:
+        pass
+    return user
+
+
+def _reply_names_other_kid(child, reply, children, ask_text=''):
+    """True when the reply names a registered child who is not the child
+    this ask is for ("Jack will come" never answers Lucie's RSVP), or
+    names only some of the children the ask covers. The ask's kids are the
+    row's label plus every registered child its own text names (a
+    two-child invitation is labelled Family)."""
+    try:
+        import reminder_memory as rm
+        todo = {'task': '', 'child': child}
+        mine = set(rm.todo_kids(todo, children))
+        mine |= {str(n).strip().lower().split(' ')[0]
+                 for n in _roster_names_in_text(ask_text, children)}
+        mine.discard('')
+        named = rm._words(reply) & rm._roster(children)
+        if not mine or not named:
+            return False
+        return not (named & mine) or not (mine <= named)
+    except Exception:
+        return True
+
+
+def _rsvp_already_answered(ask_email, subject, child, emails, children,
+                           family_addresses=None):
     """True only when a NEWER message in this window proves the RSVP in
     `ask_email` is already answered, so recovery must not mint it again
     (PR 704's rule for the one-brain writer, applied to this older mode).
 
     Two proofs, both reusing reminder_memory's vocabulary: a receipt that
     names the same event ("thanks for your RSVP", "you're registered for
-    the Welcome Picnic"), or a later message in the same thread from the
-    address the ask was sent to that plainly answers it. Anything unsure
-    returns False, so a real ask is kept. A fee or form ask is a separate
-    to-do and is never touched here.
+    the Welcome Picnic"), or a later message in the same thread from a
+    verified household address (`family_addresses`) that plainly answers
+    it and does not name a different child. With no household address
+    known, the reply proof never fires. Anything unsure returns False, so
+    a real ask is kept. A fee or form ask is a separate to-do and is never
+    touched here.
     """
     try:
         import reminder_memory as rm
@@ -4037,7 +4104,8 @@ def _rsvp_already_answered(ask_email, subject, child, emails, children):
         todos = [{'task': '%s %s' % (verb, title), 'child': child}
                  for verb in ('RSVP to', 'Register for')]
         asker = rm._addresses(ask_email.get('sender') or ask_email.get('from'))
-        parent = rm._addresses(ask_email.get('to'))
+        family = {str(a).strip().lower() for a in family_addresses or []
+                  if '@' in str(a)}
         thread = str(ask_email.get('threadId') or '').strip()
         for other in emails or []:
             if other is ask_email or not isinstance(other, dict):
@@ -4048,28 +4116,33 @@ def _rsvp_already_answered(ask_email, subject, child, emails, children):
             if any(rm._confirming_sentence(t, other, children)
                    for t in todos):
                 return True
-            if (thread and parent and asker
+            sender = rm._addresses(other.get('sender') or other.get('from'))
+            if (thread and family and asker
                     and str(other.get('threadId') or '').strip() == thread
-                    and rm._addresses(other.get('sender')
-                                      or other.get('from')) & parent
-                    and not rm._addresses(other.get('sender')
-                                          or other.get('from')) & asker):
+                    and sender & family and not sender & asker):
                 reply = rm._reply_text(other.get('body')
                                        or other.get('snippet'))
                 if ('?' not in reply and not rm._HEDGE_RE.search(reply)
                         and not rm._REPLY_NOT_ANSWER_RE.search(reply)
-                        and rm._ANSWER_RE.search(reply)):
+                        and rm._ANSWER_RE.search(reply)
+                        and not _reply_names_other_kid(
+                            child, reply, children,
+                            '%s %s' % (subject, rm._reply_text(
+                                ask_email.get('body')
+                                or ask_email.get('snippet'))))):
                     return True
     except Exception as e:
         print('[oneshot] rsvp-answered check skipped (non-fatal): %s' % e)
     return False
 
 
-def recover_rsvp_asks(parsed, emails, children):
+def recover_rsvp_asks(parsed, emails, children, family_addresses=None):
     """Mint an RSVP to-do the brief skipped. Subject or body must say
     RSVP. Never invents a deadline (the row stays undated). Skips frozen
     junk. Skips if a to-do already shares two tokens with this ask, or if
-    a later message in the window proves the RSVP was already answered."""
+    a later message in the window proves the RSVP was already answered.
+    `family_addresses` are the verified household addresses; without them
+    only a receipt can prove an answer, never a reply."""
     parsed = parsed or {}
     actions = list(parsed.get('action_items') or [])
     existing = [_significant_tokens(a.get('task')) for a in actions
@@ -4117,7 +4190,8 @@ def recover_rsvp_asks(parsed, emails, children):
                     low):
                 continue
             child = 'Unknown'
-        if _rsvp_already_answered(em, subj, child, emails, children):
+        if _rsvp_already_answered(em, subj, child, emails, children,
+                                  family_addresses):
             print('[oneshot] rsvp recovery skipped: already answered (%s)'
                   % subj.strip()[:60])
             continue
@@ -5207,7 +5281,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         update['source_email_ids'] = source_ids
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
-        parsed = recover_rsvp_asks(parsed, source, children)
+        parsed = recover_rsvp_asks(
+            parsed, source, children,
+            (user or {}).get('_family_addresses'))
         parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
@@ -5613,6 +5689,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         user = db.get_user(user_id)
         if not user:
             return {'error': f'user {user_id} not found'}
+        _stamp_family_addresses(db, user, user_id)
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         school_ctx = _school_user_ctx(db, user_id)
@@ -5685,7 +5762,9 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 parsed['already_handled'] = []
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
-            parsed = recover_rsvp_asks(parsed, emails, children)
+            parsed = recover_rsvp_asks(
+                parsed, emails, children,
+                (user or {}).get('_family_addresses'))
             parsed = recover_standing_class_events(parsed, emails, children)
             parsed = apply_shared_school_family_floor(parsed, children)
             parsed = apply_unsure_family_blank(parsed, children)
@@ -14916,6 +14995,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         user = db.get_user(user_id)
         if not user:
             return {'error': f'user {user_id} not found'}
+        _stamp_family_addresses(db, user, user_id)
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         user_email = user.get('email') or ''
@@ -19847,7 +19927,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         pass
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, emails, children)
-        parsed = recover_rsvp_asks(parsed, emails, children)
+        parsed = recover_rsvp_asks(
+            parsed, emails, children,
+            (user or {}).get('_family_addresses'))
         parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(
         parsed, emails, require_subject_proof=bool(one_brain),
@@ -20426,6 +20508,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         user = db.get_user(user_id)
         if not user:
             return {'error': f'user {user_id} not found'}
+        _stamp_family_addresses(db, user, user_id)
         user_email = user.get('email') or ''
         if not force and not _claim_once(
                 db, deep_scan_claim_key(user_id), user_email):
