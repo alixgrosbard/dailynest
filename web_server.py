@@ -32544,6 +32544,102 @@ def admin_correct_event_date():
     return out
 
 
+@app.route('/admin/todo-deadline-cleanup')
+def admin_todo_deadline_cleanup():
+    """One-time repair: saved to-dos whose deadline is really the EVENT's day.
+
+    "RSVP to Charlie's party" was saved with the party day (Oct 31) as its
+    deadline although the email said "RSVP by Oct 17", and the letter copies
+    saved to-dos forward every morning. A to-do is corrected ONLY when the
+    family's own source email proves the day (see todo_deadline_cleanup.py).
+
+      ?key=ADMIN_KEY&user=EMAIL|all             -> dry run (202 + run id)
+      ...&execute=1                             -> apply the 'correct' rows
+      ?key=ADMIN_KEY&status=RUN_ID              -> the run's report JSON
+      ?key=ADMIN_KEY&undo=RUN_ID[&execute=1]    -> restore the old deadlines
+
+    The run reads Gmail, so it goes on a background thread: one family and
+    one email at a time, 02:00-07:00 UTC only, and it stops the moment any
+    digest is in flight. Writes go through update_item_attribution_and_date.
+    """
+    import threading
+    import app_state
+    import todo_deadline_cleanup as tdc
+
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+
+    status_id = (request.args.get('status') or '').strip()
+    if status_id:
+        if not tdc.RUN_ID_RE.match(status_id):
+            return {'error': 'bad run id'}, 400
+        report = app_state.get_json(tdc.REPORT_KEY.format(run_id=status_id), None)
+        if report is None:
+            return {'error': 'no such run'}, 404
+        return report
+
+    undo_id = (request.args.get('undo') or '').strip()
+    if undo_id:
+        if not tdc.RUN_ID_RE.match(undo_id):
+            return {'error': 'bad run id'}, 400
+        out = tdc.undo_run(Database(), app_state, undo_id, execute)
+        print(f'[admin] todo-deadline-cleanup undo run={undo_id} '
+              f'execute={execute} restored={out.get("restored")} '
+              f'skipped={out.get("skipped")}')
+        return (out, 404) if out.get('error') else out
+
+    target = (request.args.get('user') or '').strip()
+    if not target:
+        return {'error': 'missing user (an email, or all)'}, 400
+    db = Database()
+    if target.lower() == 'all':
+        users = [u for u in db.get_active_users() if u.get('id')]
+    else:
+        u = db.get_user_by_email(target)
+        if not u:
+            return {'error': 'user not found'}, 404
+        users = [u]
+    if not users:
+        return {'error': 'no users'}, 404
+
+    run_id = tdc.new_run_id()
+    if not app_state.acquire_lease(tdc.LOCK_KEY, run_id, 3 * 3600):
+        return {'error': 'another cleanup run is still going'}, 409
+
+    def _work():
+        try:
+            import send_window
+            tdc.run_cleanup(
+                db, users, run_id=run_id, execute=execute, store=app_state,
+                fetch_email=_inspect_email_light,
+                in_flight=send_window.digests_in_flight)
+        except Exception as e:  # noqa: BLE001 - the report must say it died
+            print(f'[todo-deadline-cleanup] run={run_id} crashed={type(e).__name__}')
+            try:
+                app_state.set_json(tdc.REPORT_KEY.format(run_id=run_id), {
+                    'run_id': run_id, 'status': 'error',
+                    'stopped_reason': f'crashed:{type(e).__name__}'})
+            except Exception:
+                pass
+        finally:
+            try:
+                app_state.release_lease(tdc.LOCK_KEY, run_id)
+            except Exception:
+                pass
+
+    print(f'[admin] todo-deadline-cleanup start run={run_id} '
+          f'families={len(users)} execute={execute}')
+    threading.Thread(target=_work, name=f'todo-deadline-cleanup-{run_id}',
+                     daemon=True).start()
+    return {'run_id': run_id, 'status': 'started', 'families': len(users),
+            'execute': execute,
+            'note': 'dry run; add &execute=1 to apply' if not execute else 'applying',
+            'report': f'/admin/todo-deadline-cleanup?key=...&status={run_id}'}, 202
+
+
 @app.route('/admin/event-search')
 def admin_event_search():
     """Diagnostic: find every place a query string appears in this user's
