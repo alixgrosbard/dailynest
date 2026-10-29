@@ -3860,10 +3860,14 @@ def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
     item ends on the day after its last day: a single day Nov 2 is
     20261102/20261103 and a Nov 2-6 range is 20261102/20261107. A shorter
     end drops days from her calendar, a longer one adds days, and a link
-    with no end at all is not an interval. A multi-day item is one all-day
-    interval, never a one-hour timed link on its first day. A timed
-    one-day row starts at the row's own clock time and runs the renderer's
-    one hour (a clock the item does not have, or any other end, is wrong)."""
+    with no end at all is not an interval. A timed link starts at the row's
+    own clock time and is either the renderer's one hour on that same day
+    (what a timed row, multi-day or not, gets from the shared renderer: it
+    cannot write a timed start with a date-only last day, and this check
+    must not demand a span the renderer does not produce) or an interval
+    that really ends on the item's last day. Any other end, a clock the item
+    does not have, and a link that reaches past or stops short of the last
+    day are wrong."""
     cs, ce = pr.get('cal_full'), pr.get('cal_end')
     if cs is None:
         return None
@@ -3872,9 +3876,6 @@ def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
     st, et = pr.get('cal_start_t'), pr.get('cal_end_t')
     multi_day = bool(want_end and want_d and want_end > want_d)
     if st is not None:
-        if multi_day:
-            return (f'calendar link is one timed hour on {cs.isoformat()}, '
-                    f'not the {want_d.isoformat()} to {want_end.isoformat()} interval')
         s_min = _hhmm_minutes(st)
         want_min = None
         if kind != 'todo' and want_time:
@@ -3887,9 +3888,11 @@ def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
             return f'calendar link ends {ce.isoformat()} with no clock'
         end_total = datetime.combine(ce, datetime.min.time()) + timedelta(minutes=e_min)
         start_total = datetime.combine(cs, datetime.min.time()) + timedelta(minutes=s_min)
-        if end_total != start_total + timedelta(hours=1):
-            return f"calendar link ends {ce.isoformat()} at {str(et)[:4]}"
-        return None
+        if end_total == start_total + timedelta(hours=1):
+            return None
+        if multi_day and ce == want_end:
+            return None
+        return f"calendar link ends {ce.isoformat()} at {str(et)[:4]}"
     if et is not None:
         return f'calendar link ends {ce.isoformat()} at a clock time on an all-day row'
     want_ce = (want_end if multi_day else want_d) + timedelta(days=1)

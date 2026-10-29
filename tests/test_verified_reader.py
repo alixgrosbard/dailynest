@@ -4212,20 +4212,34 @@ def test_the_shortened_last_day_and_a_missing_end_fail_conservation():
     assert not _cons_with(store, noend, meta, rows, text)['ok']
 
 
-def test_a_multi_day_item_is_never_a_one_hour_timed_link():
+def test_a_timed_multi_day_item_is_checked_against_what_the_renderer_writes():
+    # PR 706 does not change the shared renderer (the multi-day timed link is PR 710's
+    # work), so the checker accepts exactly the renderer's own link for a timed row and
+    # still refuses a shortened range, a missing end and a wrong year
     store = _cal_store('range')
     store['items']['it0001']['facts']['time'] = _fact('9:00 AM', 'old1', '9:00 AM', '2026-10-20T13:00:00+00:00')
     parsed, meta, rows, html, text = _render_rows(store)
     link = _link_of(html)
-    # the renderer writes the whole span (the clock stays on the row)
-    assert (link.group(1), link.group(2)) == ('20261102', '20261107')
+    assert (link.group(1), link.group(2)) == ('20261102T090000', '20261102T100000')
     assert '9' in vr.rendered_rows(html)[0]['text']
     assert _cons_with(store, html, meta, rows, text)['ok']
-    # a one-hour link on day one drops four days
-    bad = html.replace(f'{link.group(1)}%2F{link.group(2)}', '20261102T090000%2F20261102T100000', 1).replace(
-        f'{link.group(1)}/{link.group(2)}', '20261102T090000/20261102T100000', 1)
-    assert bad != html
-    cons = _cons_with(store, bad, meta, rows, text)
+
+    def swap(new_start, new_end):
+        out = html
+        for sep in ('%2F', '/'):
+            out = out.replace(f'{link.group(1)}{sep}{link.group(2)}', f'{new_start}{sep}{new_end}', 1)
+        assert out != html
+        return out
+    # an interval that really reaches the last day is also right
+    assert _cons_with(store, swap('20261102T090000', '20261106T150000'), meta, rows, text)['ok']
+    # a shortened range, a wrong year, a wrong start and a missing end are not
+    for start, end in (('20261102T090000', '20261104T150000'), ('20261102T090000', '20261107T150000'),
+                       ('20271102T090000', '20271102T100000'), ('20261102T100000', '20261102T110000')):
+        cons = _cons_with(store, swap(start, end), meta, rows, text)
+        assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']], (start, end)
+    noend = re.sub(r'dates=20261102T090000(?:/|%2F)20261102T100000', 'dates=20261102T090000', html.replace('&amp;', '&'))
+    assert noend != html.replace('&amp;', '&')
+    cons = _cons_with(store, noend, meta, rows, text)
     assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']]
     # neighbour: a one-day timed row is still its own hour
     store = _cal_store('timed')

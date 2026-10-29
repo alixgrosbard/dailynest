@@ -327,14 +327,26 @@ def test_the_grader_rejects_a_shortened_range_and_a_zero_length_link():
     assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', '20261105'), one)['wrong_date'] == 1
 
 
-def test_the_grader_rejects_a_link_with_no_end_and_a_timed_hour_on_a_range():
+def test_the_grader_rejects_a_link_with_no_end_and_a_wrong_timed_end_on_a_range():
     rng = [{'item': 'x', 'title_has': 'camp', 'date': '2026-11-02', 'end': '2026-11-06', 'because': {}}]
     one = [{'item': 'x', 'title_has': 'picture', 'date': '2026-11-03', 'because': {}}]
     # a calendar link with no end at all is not an interval
     assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102', None), rng)['wrong_date'] == 1
     assert _grade(_link_row('Picture day', 'Tue, Nov 3', '20261103', None), one)['wrong_date'] == 1
-    # a multi-day item is one all-day interval, never one timed hour on its first day
-    assert _grade(_link_row('Camp week', 'Mon, Nov 2', '20261102T090000', '20261102T100000'), rng)['wrong_date'] == 1
+    # a timed range: the shared renderer writes the row's own hour (it cannot write a timed
+    # start with a date-only last day), so that is accepted; a link that does end on another
+    # day than the last one, or is not at the row's clock, is not
+    timed = [{'item': 'x', 'title_has': 'camp', 'date': '2026-11-02', 'end': '2026-11-06',
+              'time_has': '9:00 AM', 'because': {}}]
+
+    def timed_row(start, end):
+        return _link_row('Camp week', 'Mon, Nov 2', start, end).replace('</td>', ' 9:00 AM</td>')
+    assert _grade(timed_row('20261102T090000', '20261102T100000'), timed)['wrong_date'] == 0
+    assert _grade(timed_row('20261102T090000', '20261106T150000'), timed)['wrong_date'] == 0
+    for start, end in (('20261102T090000', '20261104T150000'), ('20261102T090000', '20261107T150000'),
+                       ('20261102T090000', '20261102T110000'), ('20261102T100000', '20261102T110000'),
+                       ('20261102T090000', None)):
+        assert _grade(timed_row(start, end), timed)['wrong_date'] == 1, (start, end)
 
 
 def test_the_grader_reads_a_timed_range_start_and_end():

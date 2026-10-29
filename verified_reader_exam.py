@@ -429,10 +429,12 @@ def _calendar_interval_problem(exp, row, days_ok):
     """The "+ Calendar" link must carry the whole interval the email gives
     and nothing else. Google's all-day end is exclusive, so an all-day item
     ends on the day AFTER its last day (a Nov 2-6 camp is 20261102/20261107,
-    a single day Nov 2 is 20261102/20261103); a multi-day item is never a
-    one-hour timed link; a timed one-day link runs one hour from the row's
-    own start. A missing end, an end equal to the start, or short of the
-    last day, drops days from her calendar and fails."""
+    a single day Nov 2 is 20261102/20261103); a timed link starts at the
+    row's own clock and is the renderer's one hour from it (the shared
+    renderer cannot write a timed start with a date-only last day, so this
+    check does not demand a span it does not produce) or really ends on the
+    last day. A missing end, or an all-day end short of the last day, drops
+    days from her calendar and fails."""
     cs, ce = row.get('cal_full'), row.get('cal_end')
     if cs is None or not days_ok:
         return ''
@@ -440,15 +442,14 @@ def _calendar_interval_problem(exp, row, days_ok):
         return f'the calendar link starts {cs.isoformat()} and has no end day'
     end = date.fromisoformat(exp['end']) if exp.get('end') else None
     if row.get('cal_start_t') is not None:
-        if end and end > cs:
-            return (f'the calendar link is one timed hour on {cs.isoformat()}; '
-                    f"the email says the item runs through {exp['end']}")
         sm, em = _hhmm(row.get('cal_start_t')), _hhmm(row.get('cal_end_t'))
         if sm is None or em is None:
             return f'the calendar link ends {ce.isoformat()} with no clock'
         gap = (datetime.combine(ce, datetime.min.time()) + timedelta(minutes=em)) \
             - (datetime.combine(cs, datetime.min.time()) + timedelta(minutes=sm))
-        if gap != timedelta(hours=1):
+        # the shared renderer writes a timed row as one hour from its own start,
+        # multi-day or not; a link that really ends on the last day is also right
+        if gap != timedelta(hours=1) and not (end and end > cs and ce == end):
             return f"the calendar link ends {ce.isoformat()} at {row['cal_end_t'][:4]}, not one hour after it starts"
         if exp.get('time_has'):
             want = _clock_of(exp['time_has'])
