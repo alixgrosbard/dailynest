@@ -54,6 +54,11 @@ ALLOWLIST = {
         'service): points each case\'s build at a temporary folder so nothing '
         'it writes lands beside the real database (inventory: already covered '
         'elsewhere)',
+    'verified_reader_exam.py':
+        'the verified reader\'s fixed exam (a development harness, never run '
+        'by the web service): points each run at a temporary folder so '
+        'nothing it writes lands beside the real database (inventory: '
+        'already covered elsewhere)',
     'attachment_transcripts.py':
         'opens the SQLite file by path for a user-email lookup; goes with '
         'the Postgres cutover (inventory: the database itself)',
