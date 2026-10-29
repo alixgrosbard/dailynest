@@ -665,7 +665,7 @@ def _renewal_history_for_day(db, target_day, observed):
                     s.episode_id, s.send_status, s.provider_message_id, s.created_at,
                     u.email, u.timezone
                 FROM lifecycle_sends s LEFT JOIN users u ON u.id=s.user_id
-                WHERE s.campaign IN ('gmail_renewal','gmail_renewal_recovery')
+                WHERE s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help')
                   AND s.created_at >= {lo} AND s.created_at < {hi}
                 ORDER BY s.created_at""".format(
                     lo=db_portable.ts("?", db), hi=db_portable.ts("?", db)), (lo, hi))
@@ -745,7 +745,9 @@ def _renewal_history_for_day(db, target_day, observed):
             counts["provider_unknown"] += 1
         episode = str(send.get("episode_id") or "")
         expiry = episode
-        if send.get("campaign") == "gmail_renewal_recovery":
+        recovery_send = (send.get("campaign") == "gmail_renewal_recovery" or
+                         send.get("campaign") == "gmail_renewal_personal_help" and len(episode) > 10)
+        if recovery_send:
             has_recovery = True
             event_at = _as_datetime(episode)
             if not event_at:
@@ -763,7 +765,7 @@ def _renewal_history_for_day(db, target_day, observed):
             matched_proofs.append((opened_at, completed_at))
         # Recovery visits carry only a date, so the exact disconnect episode
         # cannot be proven even when that marker was saved after this send.
-        if send.get("campaign") != "gmail_renewal_recovery" and any(
+        if not recovery_send and any(
                 opened_at and sent_at <= opened_at <= observed_utc for opened_at, _ in matched_proofs):
             if cycle_key not in seen_buttons:
                 counts["button_visits"] += 1

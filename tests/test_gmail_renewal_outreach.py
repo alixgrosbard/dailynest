@@ -2,7 +2,20 @@
 
 from datetime import date, datetime, timezone
 
+import pytest
 import gmail_renewal_outreach as outreach
+
+
+@pytest.fixture(autouse=True)
+def metadata_fake_reservation(monkeypatch):
+    # Timing/copy unit fixtures have no SQL connection. Real-DB concurrency and
+    # integrated writer reservation behavior live in test_gmail_access_delivery.
+    import gmail_access_delivery as delivery
+    claim, finish = delivery.claim_access_send, delivery.finish_access_send
+    monkeypatch.setattr(delivery, 'claim_access_send', lambda db, **kw:
+        {'id': 'unit-reservation'} if isinstance(db, FakeDB) else claim(db, **kw))
+    monkeypatch.setattr(delivery, 'finish_access_send', lambda db, *a, **kw:
+        True if isinstance(db, FakeDB) else finish(db, *a, **kw))
 
 
 class FakeDB:

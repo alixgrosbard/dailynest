@@ -555,6 +555,7 @@ def send_due_renewals(db=None, *, now=None):
         episode = row.get('episode_id') if recovery else row['deadline']
         step = f"recovery_{row['stage']}" if recovery else f"email_{row['stage']}"
         claim_time = None
+        reservation = None
         try:
             current_user = db.get_user(user['id'])
             if recovery:
@@ -572,7 +573,14 @@ def send_due_renewals(db=None, *, now=None):
             if reason:
                 held += 1
                 continue
+            from gmail_access_delivery import claim_access_send, finish_access_send
+            reservation = claim_access_send(db, user_id=user['id'], episode_id=episode,
+                attempt_id=f"{campaign}:{user['id']}:{episode}:{step}", now=now)
+            if not reservation:
+                held += 1
+                continue
             if not db.create_gmail_renewal_outreach(user['id'], row['deadline']):
+                finish_access_send(db, reservation, 'cancelled')
                 held += 1
                 continue
             claim_time = now.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
@@ -583,6 +591,7 @@ def send_due_renewals(db=None, *, now=None):
                 eligibility=row['deadline_source'], send_status='claimed',
                 created_at=claim_time)
             if not claimed:
+                finish_access_send(db, reservation, 'cancelled')
                 held += 1
                 continue
             from email_service import (build_gmail_renewal_outreach_email,
@@ -617,11 +626,17 @@ def send_due_renewals(db=None, *, now=None):
                              readback.get('send_status') == status and
                              (not message_id or
                               readback.get('provider_message_id') == message_id))
+            shared_saved = finish_access_send(db, reservation, status if confirmed else 'unknown',
+                provider_message_id=message_id)
+            confirmed = confirmed and shared_saved
             sent += status == 'sent' and confirmed
             held += status != 'sent' or not confirmed
             if not confirmed:
                 print(f"[GmailRenewal] receipt not durably saved for {user['id']}")
         except Exception as exc:
+            if reservation:
+                from gmail_access_delivery import finish_access_send
+                finish_access_send(db, reservation, 'unknown')
             # Resend may have accepted a request before the exception.
             # Never retry blindly; surface the ambiguous claim for review.
             if claim_time:

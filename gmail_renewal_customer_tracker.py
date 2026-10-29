@@ -13,7 +13,8 @@ import gmail_renewal_outreach as sender
 from gmail_renewal_tracking import grant_tracking_rows, six_month_date
 
 
-CAMPAIGNS = (sender.CAMPAIGN, sender.RECOVERY_CAMPAIGN)
+HELP_CAMPAIGN = 'gmail_renewal_personal_help'
+CAMPAIGNS = (sender.CAMPAIGN, sender.RECOVERY_CAMPAIGN, HELP_CAMPAIGN)
 
 
 def _stamp(value):
@@ -123,12 +124,12 @@ def load_customer_tracker_source(db):
             consent_completed_at FROM gmail_renewal_outreach""")
         sends = _read(conn, """SELECT user_id, campaign, step, episode_id,
             send_status, provider_message_id, template_version, trigger, created_at FROM lifecycle_sends
-            WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','reconnect')""")
+            WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect')""")
         events = _read(conn, """SELECT e.resend_message_id, e.user_id, e.recipient_email,
             e.event_type, e.occurred_at FROM email_events e
             WHERE EXISTS (SELECT 1 FROM lifecycle_sends s
                WHERE s.provider_message_id=e.resend_message_id
-                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery'))""")
+                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help'))""")
         # Exact provider delivery evidence, without loading rendered family letters.
         deliveries = _read(conn, """SELECT user_id, sent_at, resend_message_id FROM (
             SELECT h.user_id, h.sent_at, h.resend_message_id,
@@ -284,7 +285,8 @@ def _message_history(db, user_id, zone):
         if send.get('campaign') not in CAMPAIGNS:
             continue
         episode = str(send.get('episode_id') or '')
-        recovery = send.get('campaign') == sender.RECOVERY_CAMPAIGN
+        recovery = (send.get('campaign') == sender.RECOVERY_CAMPAIGN or
+                    send.get('campaign') == HELP_CAMPAIGN and len(episode) > 10)
         episode_at = _stamp(episode) if recovery else None
         expiry = episode_at.astimezone(zone).date().isoformat() if episode_at else episode
         evidence = [db.get_gmail_renewal_cycle(user_id, expiry) or {},
