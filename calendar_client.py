@@ -9,6 +9,8 @@ from typing import Dict, Optional
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
+from calendar_dates import allday_exclusive_end
+
 
 class CalendarClient:
     def __init__(self, credentials, calendar_id: str = 'primary', timezone: str = 'America/New_York'):
@@ -50,12 +52,10 @@ class CalendarClient:
         if all_day:
             # All-day events use 'date' not 'dateTime'
             start_date = start_time[:10]  # Extract YYYY-MM-DD
-            if end_time:
-                end_date = end_time[:10]
-            else:
-                # All-day events need end date to be the next day
-                end_dt = datetime.strptime(start_date, '%Y-%m-%d') + timedelta(days=1)
-                end_date = end_dt.strftime('%Y-%m-%d')
+            # end_time is the stored LAST day; Google's all-day end is
+            # exclusive, so the shared helper adds the day (no end, or one
+            # on or before the start, is a single day).
+            end_date = allday_exclusive_end(start_date, end_time).strftime('%Y-%m-%d')
 
             event['start'] = {'date': start_date}
             event['end'] = {'date': end_date}
@@ -158,11 +158,7 @@ def generate_calendar_link(title: str, start_time: str, end_time: str = None,
     if all_day:
         # All-day format: YYYYMMDD/YYYYMMDD
         start_formatted = start_time[:10].replace('-', '')
-        if end_time:
-            end_formatted = end_time[:10].replace('-', '')
-        else:
-            end_dt = datetime.strptime(start_time[:10], '%Y-%m-%d') + timedelta(days=1)
-            end_formatted = end_dt.strftime('%Y%m%d')
+        end_formatted = allday_exclusive_end(start_time[:10], end_time).strftime('%Y%m%d')
         dates = f"{start_formatted}/{end_formatted}"
     else:
         # Timed format: YYYYMMDDTHHmmssZ/YYYYMMDDTHHmmssZ

@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
+from calendar_dates import allday_exclusive_end
 from urllib.parse import quote as url_quote, quote_plus as url_quote_plus
 
 EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
@@ -1789,18 +1790,11 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
         if all_day or ':' not in start:
             # All-day: dates=YYYYMMDD/YYYYMMDD (end is exclusive, so +1 day)
             s = start_clean.replace('-', '')
-            if end:
-                # A stored end date is the LAST day (a Nov 2-6 camp ends on
-                # Nov 6), but Google reads the second date as exclusive, so
-                # passing it straight through dropped the last day. An end on
-                # or before the start is a single day.
-                dt = datetime.strptime(start_clean, '%Y-%m-%d')
-                last = datetime.strptime(end.strip()[:10], '%Y-%m-%d')
-                e = (max(last, dt) + timedelta(days=1)).strftime('%Y%m%d')
-            else:
-                # Single-day: end = start + 1 day
-                dt = datetime.strptime(start_clean, '%Y-%m-%d')
-                e = (dt + timedelta(days=1)).strftime('%Y%m%d')
+            # A stored end date is the LAST day (a Nov 2-6 camp ends on
+            # Nov 6) but Google reads the second date as exclusive, so the
+            # shared helper adds the day; no end, or one on or before the
+            # start, is a single day (calendar_dates).
+            e = allday_exclusive_end(start_clean, end).strftime('%Y%m%d')
             params['dates'] = f"{s}/{e}"
         else:
             # Timed event

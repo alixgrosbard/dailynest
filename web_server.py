@@ -49077,18 +49077,14 @@ def calendar_feed(user_id):
         if all_day:
             dtstart = _format_ics_datetime(start_str, all_day=True)
             lines.append(f'DTSTART;VALUE=DATE:{dtstart}')
-            if end_str:
-                dtend = _format_ics_datetime(end_str, all_day=True)
+            # The stored end is the LAST day; iCal's all-day DTEND is
+            # exclusive, so the shared helper adds the day (calendar_dates).
+            try:
+                from calendar_dates import allday_exclusive_end
+                dtend = allday_exclusive_end(start_str, end_str).strftime('%Y%m%d')
                 lines.append(f'DTEND;VALUE=DATE:{dtend}')
-            else:
-                # All-day events need next day as DTEND (iCal spec: end is exclusive)
-                try:
-                    from datetime import timedelta as _td
-                    dt = datetime.strptime(dtstart, '%Y%m%d')
-                    next_day = (dt + _td(days=1)).strftime('%Y%m%d')
-                    lines.append(f'DTEND;VALUE=DATE:{next_day}')
-                except Exception:
-                    lines.append('DURATION:P1D')
+            except ValueError:
+                lines.append('DURATION:P1D')
         else:
             dtstart = _format_ics_datetime(start_str)
             lines.append(f'DTSTART:{dtstart}')
