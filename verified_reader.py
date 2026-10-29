@@ -1482,6 +1482,44 @@ def deadline_governed(qr, value, anchor, title=None, ctx=None, subject=''):
     return False
 
 
+# A clock time in a clause about doors, check-in, arrival, warm-ups, drop-off,
+# pickup or setup is not when the event starts, unless the same clause says
+# start / begins / kickoff / game time.
+_NON_START_RE = re.compile(
+    r"\b(?:doors?|gates?|check[- ]?in|checking in|arriv\w*|warm[- ]?ups?|warming up|drop[- ]?offs?|dropping off|"
+    r"pick[- ]?ups?|picking up|set[- ]?ups?|setting up|registration (?:opens?|begins?)|sign[- ]?in|"
+    r"early arrival|before[- ]?care)\b", re.I)
+_START_WORD_RE = re.compile(
+    r"\b(?:start\w*|begin\w*|kick[- ]?off|game ?time|first (?:game|match|pitch|race|round|event)|"
+    r"tip[- ]?off|puck drop|curtain|show ?time|performance|ceremony)\b", re.I)
+_TIME_CLAUSE_SPLIT_RE = re.compile(r"[,;\n]|\band\b|\bbut\b|\bthen\b|\bwhile\b|\bwith\b", re.I)
+
+
+def _time_is_not_start(qr, q, m, mins):
+    """True when every clause that carries this clock time is about doors,
+    arrival, warm-ups, drop-off, pickup or setup, and none says it starts."""
+    texts = [qr]
+    sentence = sentence_around(q, m) if m else ''
+    if sentence:
+        texts.append(sentence)
+    seen_non_start = False
+    for text in texts:
+        for clause in _TIME_CLAUSE_SPLIT_RE.split(text):
+            if not clause.strip():
+                continue
+            try:
+                has_time = mins in sl._clock_minutes(clause)
+            except Exception:
+                has_time = False
+            if not has_time:
+                continue
+            if _START_WORD_RE.search(clause):
+                return False
+            if _NON_START_RE.search(clause):
+                seen_non_start = True
+    return seen_non_start
+
+
 def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
@@ -1540,6 +1578,8 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None):
         bare = {(int(h) % 12) * 60 + int(mm) for h, mm in _BARE_CLOCK_RE.findall(qr)}
         if mins is None or (mins not in sl._clock_minutes(qr) and (mins % 720) not in bare):
             return False, f'time {value} not in quote', None
+        if _time_is_not_start(qr, q, m, mins):
+            return False, f'time {value} is a doors/arrival/setup time in the quote, not the start', None
     elif fld == 'place':
         words = re.findall(r'[a-z0-9]{3,}', norm(value))
         text = norm(msg_text(m))
@@ -2115,7 +2155,12 @@ _CANCEL_HEDGE_RE = re.compile(
 _FUTURE_RE = re.compile(
     r"\b(?:i(?:'ll| will)|we(?:'ll| will)|will|going to|gonna|plan(?:ning)? to|about to|tomorrow|tonight|later|soon|"
     r"shortly|next (?:week|month|day)|this (?:weekend|afternoon|evening)|once|after|when i|by (?:friday|monday|"
-    r"tuesday|wednesday|thursday|saturday|sunday|the end of)|today)\b", re.I)
+    r"tuesday|wednesday|thursday|saturday|sunday|the end of))\b", re.I)
+# "today" / "this morning" is a promise only when no past-tense completion
+# word is in the clause ("I sent the form in the backpack today" is done;
+# "I will send it today" is caught by "will" above). Used where a clause has
+# no past-tense completion word to lean on.
+_TODAY_RE = re.compile(r"\b(?:today|this morning)\b", re.I)
 _PROMISE_TO_ANSWER_RE = re.compile(
     r"\b(?:will|'ll|going to|let me|i need to|we need to|i have to|we have to|hold on|stay tuned)\b"
     r"(?:\W+\w+){0,3}?\W+(?:reply|respond|get back|let you know|rsvp|check|confirm|figure|see|ask|talk)\b", re.I)
@@ -2131,17 +2176,55 @@ _PAST_DONE_RE = re.compile(
     r"enrolled|ordered|reserved|turned in|handed in|dropped off|mailed|venmo(?:ed)?)\b", re.I)
 
 
-def _says_cancelled(q):
+# Reported speech or a rumour: the quote repeats what somebody said, it does
+# not announce it.
+_REPORTED_RE = re.compile(
+    r"\b(?:heard|hearing|hear|rumou?rs?|rumou?red|word is|is it true|are you saying|people (?:are )?(?:say|saying)|"
+    r"some (?:families|parents|people)|reportedly|supposedly|apparently|may be|might be|could be|"
+    r"if|unless|in case)\b", re.I)
+# Elsewhere in the same email: the thing is NOT cancelled.
+_STILL_ON_RE = re.compile(
+    r"\b(?:still on|still (?:going|happening|taking place|scheduled|a go)|will (?:still )?go ahead|"
+    r"going ahead|goes ahead|is happening|will (?:still )?(?:be )?(?:held|happen|take place)|"
+    r"is (?:on|a go)|are (?:on|a go)|as planned|as scheduled|proceeds?)\b", re.I)
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?\n]")
+
+
+def _says_cancelled(q, m=None, item=None, ctx=None):
     """The quote announces a cancellation: a cancel word in a clause that does
     not negate it ("not cancelled"), hedge it ("if it rains it may be
-    cancelled") or only mention a policy."""
+    cancelled") or only mention a policy. Given the message and the item, it
+    also reads the quote in its sentence: reported speech or a rumour is not
+    an announcement, and the same email saying elsewhere that the item is
+    "not cancelled" / "still on" settles it the other way."""
+    announced = False
     for clause in _CLAUSE_SPLIT_RE.split(q):
         if not _CANCEL_STATUS_RE.search(clause):
             continue
         if _CANCEL_NEGATED_RE.search(clause) or _CANCEL_HEDGE_RE.search(clause):
             continue
+        announced = True
+        break
+    if not announced:
+        return False
+    if m is None:
         return True
-    return False
+    sentence = sentence_around(q, m) or ''
+    if sentence and _REPORTED_RE.search(sentence):
+        return False
+    title = (item or {}).get('title') or ''
+    for sent in _SENTENCE_SPLIT_RE.split(msg_text(m)):
+        if not sent.strip() or norm(q) in norm(sent):
+            continue
+        negated = _CANCEL_NEGATED_RE.search(sent) or _STILL_ON_RE.search(sent)
+        if not negated:
+            continue
+        # the denial must be about this item (it may say "it" and name the item
+        # in the same sentence, or sit in a message about nothing else)
+        if not title or ctx is None or _shares_title_word(title, sent, ctx) \
+                or _shares_title_word(title, m.get('subject', ''), ctx):
+            return False
+    return True
 
 
 def _kinds_of_quote(q, m, ctx=None):
@@ -2185,7 +2268,8 @@ def _says_done(q, owner, item=None, m=None):
         if want or item is None:
             return False
         # an item whose title names no kind: a reply-shaped word, but no promise of later
-        return bool(_OWNER_REPLY_RE.search(q)) and not _FUTURE_RE.search(q) and not _PROMISE_TO_ANSWER_RE.search(q)
+        return bool(_OWNER_REPLY_RE.search(q)) and not _FUTURE_RE.search(q) and not _TODAY_RE.search(q) \
+            and not _PROMISE_TO_ANSWER_RE.search(q)
     for clause in _CLAUSE_SPLIT_RE.split(q):
         if _CLOSE_STATUS_RE.search(clause) and not _NEGATION_RE.search(clause):
             return True
@@ -2217,7 +2301,7 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     if ok:
         # The quote must SAY the thing happened, and be about THIS item.
         if act == 'cancel':
-            said = _says_cancelled(q)
+            said = _says_cancelled(q, m, item, ctx)
         else:
             said = _says_done(q, owner, item, m)
         if not said:
@@ -2225,9 +2309,14 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
         elif not tied_to_item(item, m, q, ctx, corpus):
             ok, why = False, 'the quote is not about this item'
         elif act == 'close' and not title_kinds(item.get('title')) and not _shares_title_word(
-                item.get('title') or '', f"{sentence_around(q, m) or q} {m.get('subject', '')}", ctx):
+                item.get('title') or '',
+                (sentence_around(q, m) or q) if evidence_kinds(f"{q} {sentence_around(q, m) or ''}")
+                else f"{sentence_around(q, m) or q} {m.get('subject', '')}", ctx):
             # An item that names no kind of obligation ("Bring snacks") needs words
-            # about it; sitting in its thread is not enough.
+            # about it; sitting in its thread is not enough. A sentence that speaks
+            # of a definite form / payment / rsvp is about THAT obligation, so the
+            # subject cannot lend it to a kindless item (a done-reply about the
+            # permission form does not close the trip itself).
             ok, why = False, 'the quote is not about this item (the thread alone is not identity)'
         elif act == 'close' and not _OPTOUT_RE.search(q) and not (
                 owner and 'rsvp' in title_kinds(item.get('title'))) and not _kind_matches(item, q, m):
@@ -2263,6 +2352,44 @@ def _exact_duplicate(items, rec):
     return None
 
 
+# Words that name the KIND of ask or are filler, never which thing it is about.
+_TWIN_STOP = {'the', 'for', 'and', 'to', 'of', 'a', 'an', 'in', 'on', 'at', 'with', 'our', 'your', 'team', 'club',
+              'rsvp', 'reply', 'respond', 'register', 'registration', 'sign', 'signup', 'pay', 'payment', 'fee',
+              'form', 'submit', 'return', 'complete', 'send', 'by', 'before', 'online', 'please'}
+_NOT_RECEIVED_RE = re.compile(
+    r"\b(?:(?:not|n't|never|yet to|haven'?t|hasn'?t|didn'?t|did not|have not|has not)\W+(?:\w+\W+){0,2}?"
+    r"(?:received|heard|got|gotten|see|seen|come in|arrived)|no (?:rsvp|reply|response|payment|form)s? "
+    r"(?:has|have)? ?(?:been )?(?:received|from you)|still (?:need|waiting|missing)|missing your)\b", re.I)
+
+
+def _twin_words(title, ctx):
+    names = {norm(n) for n in ctx.names} | {norm(n) + "'s" for n in ctx.names}
+    words = re.findall(r"[a-z]{3,}", norm(title))
+    return {_stem(w) for w in words if w not in _TWIN_STOP and w not in names and w + 's' not in names}
+
+
+def _reworded_twin(old, rec, corpus, ctx):
+    """A new item that is a re-wording of a closed one: the same KIND of
+    obligation (rsvp / payment / form / registration) and the smaller set of
+    distinctive title words inside the larger, with no new date and no email
+    saying the earlier one never arrived. The parent's Done or Hide wins."""
+    kinds = title_kinds(old.get('title')) & title_kinds(rec.get('title'))
+    if not kinds:
+        return False
+    a, b = _twin_words(old['title'], ctx), _twin_words(rec['title'], ctx)
+    if not a or not b or not (a <= b or b <= a):
+        return False
+    for fld in ('start', 'deadline'):
+        va, vb = fact_value(old, fld), fact_value(rec, fld)
+        if va and vb and va != vb:
+            return False        # a NEW date is a new ask
+    for mid in rec.get('sources', []):
+        msg = corpus.get(mid)
+        if msg and _NOT_RECEIVED_RE.search(msg_text(msg)):
+            return False
+    return True
+
+
 def _closed_twin(items, rec, today, corpus, ctx):
     """A recently closed, hidden or expired item that is exactly this one
     (same title, same day or deadline, same kid -- or this one's kid was
@@ -2271,9 +2398,10 @@ def _closed_twin(items, rec, today, corpus, ctx):
     for k, it in items.items():
         if it['status'] == 'open' or (it.get('closed_on') or '9999') < floor:
             continue
-        if norm(it['title']) != norm(rec['title']) \
-                or fact_value(it, 'start') != fact_value(rec, 'start') \
-                or fact_value(it, 'deadline') != fact_value(rec, 'deadline'):
+        exact = norm(it['title']) == norm(rec['title']) \
+            and fact_value(it, 'start') == fact_value(rec, 'start') \
+            and fact_value(it, 'deadline') == fact_value(rec, 'deadline')
+        if not exact and not _reworded_twin(it, rec, corpus, ctx):
             continue
         kid_a, kid_b = (it.get('kid') or ''), (rec.get('kid') or '')
         if kid_a == kid_b:

@@ -3426,3 +3426,83 @@ def test_the_thread_alone_does_not_close_an_item_that_names_no_kind_of_obligatio
     assert _close_trial('Bring snacks for the class party', 'Got it, thanks!', thread='ta', subject='Re: Hello') == 'open'
     assert _close_trial('Bring snacks for the class party', 'Thanks, the snacks are all set.', thread='ta',
                         subject='Re: Hello') == 'done'
+
+
+# ===========================================================================
+# Exam fixes (2026-10-29): the four classes the fixed exam caught.
+# ===========================================================================
+
+def test_done_today_closes_but_a_promise_today_does_not():
+    slip = _todo('it0001', 'Return the permission slip', deadline='2026-10-30')
+    done = None
+    assert vr._says_done("I sent the signed form in Ava's backpack today", True, slip, done)
+    assert vr._says_done('I dropped off the form this morning', True, slip, done)
+    assert not vr._says_done('I will send it today', True, slip, done)
+    assert not vr._says_done("I'm going to send the signed form today", True, slip, done)
+    assert not vr._says_done('I will send the signed form tomorrow', True, slip, done)
+    assert not vr._says_done('I sent the signed form later', True, slip, done)
+
+
+def test_a_rumor_does_not_cancel_but_a_real_announcement_does():
+    concert = _event('it0001', 'Winter Concert', start='2026-11-19')
+    rumor = msg('r1', at(22), subject='Winter Concert is not cancelled',
+                body='Some families heard that the Winter Concert is cancelled. It is NOT cancelled; '
+                     'the Winter Concert is still on for Thursday, Nov 19 at 6:00 PM.')
+    it, log = _close(concert, 'the Winter Concert is cancelled', rumor, act='cancel')
+    assert it['status'] == 'open' and any('does not say' in r[1] for r in log['rejected'])
+    # the denial elsewhere in the email alone is enough, even without reported speech
+    denial = msg('r2', at(22), subject='Winter Concert update',
+                 body='The Winter Concert is cancelled. Correction: the Winter Concert is still on.')
+    it2, _ = _close(_event('it0001', 'Winter Concert', start='2026-11-19'),
+                    'The Winter Concert is cancelled', denial, act='cancel')
+    assert it2['status'] == 'open'
+    real = msg('r3', at(22), subject='Winter Concert', body='The Winter Concert is cancelled due to snow.')
+    it3, _ = _close(_event('it0001', 'Winter Concert', start='2026-11-19'),
+                    'The Winter Concert is cancelled due to snow', real, act='cancel')
+    assert it3['status'] == 'cancelled'
+    # a denial about a DIFFERENT event in the same email does not save this one
+    mixed = msg('r4', at(22), subject='Events', body='The Winter Concert is cancelled. The Spring Fling is still on.')
+    it4, _ = _close(_event('it0001', 'Winter Concert', start='2026-11-19'),
+                    'The Winter Concert is cancelled', mixed, act='cancel')
+    assert it4['status'] == 'cancelled'
+
+
+def test_a_doors_open_time_is_not_the_start_time():
+    anchor = at(10).date()
+    body = 'The tournament is Saturday, Nov 14. Doors open at 9:30 AM and the first game starts at 10:00 AM.'
+    m = msg('t1', at(10), subject='Tournament', body=body)
+    corpus, mmap = world(m)
+
+    def time_ok(value, quote):
+        ok, _why, _rec = vr.check_fact('time', value, {'m': 'M1', 'q': quote}, corpus, {'M1': 't1'}, ctx())
+        return ok
+    assert not time_ok('9:30 AM', 'Doors open at 9:30 AM')
+    assert not time_ok('9:30 AM', 'Doors open at 9:30 AM and the first game starts at 10:00 AM')
+    assert time_ok('10:00 AM', 'the first game starts at 10:00 AM')
+    m2 = msg('t2', at(10), subject='Game', body='Game starts at 10:00 AM at the field.')
+    corpus2, _ = world(m2)
+    ok, _w, _r = vr.check_fact('time', '10:00 AM', {'m': 'M1', 'q': 'Game starts at 10:00 AM'}, corpus2,
+                               {'M1': 't2'}, ctx())
+    assert ok
+
+
+def test_a_reworded_reminder_does_not_reopen_a_done_todo():
+    done = _todo('it0001', 'RSVP to swim banquet', deadline='2026-11-08', kid='Ben', status='done')
+    done['closed_on'] = TODAY.date().isoformat()
+    rem = msg('w1', at(22), subject='Reminder', body='Reminder: Please RSVP by Nov 8 for the swim team banquet.')
+    corpus, _ = world(rem)
+
+    def twin(title, deadline, text=None):
+        rec = _todo('it0002', title, deadline=deadline, kid='Ben')
+        rec['sources'] = ['w1']
+        if text:
+            corpus['w1'] = msg('w1', at(22), subject='Reminder', body=text)
+        return vr._closed_twin({'it0001': done}, rec, TODAY.date().isoformat(), corpus, ctx())
+    assert twin('RSVP for the swim team banquet', '2026-11-08') == 'it0001'
+    # a different kind of obligation is a different to-do
+    assert twin('Pay swim banquet fee', '2026-11-08') is None
+    # a new date is a new ask
+    assert twin('RSVP for the swim team banquet', '2026-11-12') is None
+    # an email saying the first answer never arrived asks again
+    assert twin('RSVP for the swim team banquet', '2026-11-08',
+                text='We have not received your RSVP for the swim team banquet. Please RSVP by Nov 8.') is None

@@ -1,7 +1,1 @@
-{
- "parent_reply/day3": "A parent's 'I sent the signed form in Ava's backpack today' does not close the form. The done-check (_says_done, using _FUTURE_RE) counts the word 'today' as a promise of later, so a completed action with 'today' in it reads as not done. The same sentence without 'today' closes it.",
- "parent_reply/day4": "Follows from day 3: the form that should have been closed on day 3 is still on the list.",
- "cancellation/day2/the_rumor_sentence_cancels_the_concert": "The cancel check (_says_cancelled) reads only the clause that was quoted. 'Some families heard that the Winter Concert is cancelled' passes as an announcement, and the next sentence ('It is NOT cancelled; ... still on') that denies it is never read, so a concert the school says is on is shown as canceled.",
- "failed_render_retry/day1/doors_open_time_given_as_start": "Nothing in the code tells a doors-open time from the start time: a real quote ('Doors open at 9:30 AM') passes the time check, so the letter shows 9:30 for a game that starts at 10:00. Only a prompt rule (17) covers it.",
- "parent_done_wins/day3/reminder_brings_back_a_done_rsvp": "The closed-twin check misses a reworded to-do ('RSVP for the swim team banquet' against the done 'RSVP to swim banquet'), so a reminder email creates a new open RSVP and a to-do the parent already tapped Done on comes back."
-}
+{}
