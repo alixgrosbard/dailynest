@@ -17,8 +17,10 @@ What this module decides, and what it refuses to be:
 * Flag ``VERIFIED_READER_SHADOW`` (default OFF, read at call time). OFF =
   the tick does nothing and nothing imports the reader.
 * One step per family per tick, and one model call at most. The first
-  nights are the cold read-back (older kid mail, 120 days, one batch per
-  tick); once that is done a tick makes the day's read. The family's own
+  nights are the cold read-back (older kid mail, 120 days; the first tick
+  only plans it, then one batch per tick); once that is done a tick makes
+  the day's read. A tick stops starting families after TICK_BUDGET_SECONDS
+  and re-reads the quiet windows at the time it has reached. The family's own
   clock must read 00:00 to 05:59, the bake-off quiet window
   (`oneshot_digest.bakeoff_quiet_now`) must be open, and so must the nightly
   grader's quiet window (`digest_qa.quiet_window_state`: 02:00-08:00 UTC,
@@ -41,7 +43,8 @@ nothing here may ever raise into the scheduler.
 """
 import json
 import os
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import app_state
@@ -60,6 +63,10 @@ ALLOWLIST = frozenset({
 LOCAL_START_HOUR = 0
 LOCAL_END_HOUR = 6
 
+# One tick may keep going this long; no family is started after that, so a
+# slow family cannot push the next one past the end of the quiet hours.
+TICK_BUDGET_SECONDS = 600
+
 # Daily-read builds that may be started for one family on one local day.
 MAX_ATTEMPTS = 3
 TERMINAL = frozenset({'done', 'gave_up'})
@@ -70,6 +77,10 @@ _DEFAULT_ZONE = 'America/New_York'
 
 def _log(message):
     print(f'[verified-reader-daily] {message}')
+
+
+def _mono():
+    return time.monotonic()
 
 
 def enabled():
@@ -270,8 +281,17 @@ def run_scheduled(now_utc=None, db=None):
         if db is None:
             from database import Database
             db = Database()
+        started = _mono()
         for email in sorted(allowed_emails()):
-            summary['results'][email] = _tick_one(od, db, email, now_utc)
+            elapsed = _mono() - started
+            if elapsed >= TICK_BUDGET_SECONDS:
+                summary['results'][email] = 'out_of_time'
+                _log(f'skipped {email}: this tick has used its {TICK_BUDGET_SECONDS}s; next tick')
+                continue
+            # A family is started only if the quiet hours are still open NOW
+            # (the windows are re-read at the time the tick has reached).
+            summary['results'][email] = _tick_one(
+                od, db, email, now_utc + timedelta(seconds=elapsed))
     except Exception as e:
         summary['status'] = 'error'
         _log(f'tick failed: {type(e).__name__}: {e}')
@@ -347,7 +367,26 @@ def status(db, email):
     return out
 
 
-def run_now(db, email, force=False, ignore_letters=False):
+def manual_run_refusal(now_utc=None, force_hours=False):
+    """Why an admin run may not start right now, or None. A manual run reads
+    a family's Gmail and calls the model on the one web worker, so it keeps
+    to the same hours as the tick: the flag must be on and the overnight
+    quiet clock open. `force_hours` is the explicit override."""
+    if force_hours:
+        return None
+    if not enabled():
+        return 'the verified-reader flag is off (add &force_hours=1 to run anyway)'
+    try:
+        import oneshot_digest as od
+        now_utc = now_utc or datetime.now(timezone.utc)
+        if not od.bakeoff_quiet_now(now_utc) or not _quiet_clock(now_utc):
+            return 'outside the overnight quiet hours (add &force_hours=1 to run anyway)'
+    except Exception as e:
+        return f'the quiet hours could not be read ({type(e).__name__}); add &force_hours=1 to run anyway'
+    return None
+
+
+def run_now(db, email, force=False, ignore_letters=False, force_hours=False):
     """One step for one allowlisted family, right now, on the calling thread
     (the admin route runs it on a background thread). Respects the bake-off
     lock (never beside a bake-off or another run) and refuses while a real
@@ -358,6 +397,9 @@ def run_now(db, email, force=False, ignore_letters=False):
     email = (email or '').strip().lower()
     if email not in allowed_emails():
         return {'ok': False, 'error': 'not on the verified-reader allowlist'}
+    refusal = manual_run_refusal(force_hours=force_hours)
+    if refusal:
+        return {'ok': False, 'error': refusal}
     user = db.get_user_by_email(email)
     if not user:
         return {'ok': False, 'error': 'no such family'}
@@ -372,8 +414,9 @@ def run_now(db, email, force=False, ignore_letters=False):
         report = {k: v for k, v in report.items() if not k.startswith('_')}
         report['saved'] = where
         try:
+            # The full report holds titles and quotes: stored encrypted only.
             app_state.set(f'verified_reader:last_admin_run:{user_id}',
-                          json.dumps(report, default=str)[:20000])
+                          vr._encrypt(json.dumps(report, default=str)[:20000]))
         except Exception:
             pass
         return report

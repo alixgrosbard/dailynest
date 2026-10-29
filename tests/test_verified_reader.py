@@ -134,7 +134,7 @@ def test_her_own_reply_can_close_a_todo():
     store = vr.new_store(USER_ID, OWNER)
     store['items']['it0001'] = _todo('it0001', 'RSVP to Maya\'s party', deadline='2026-11-04',
                                      msg_time='2026-10-20T13:00:00+00:00')
-    reply = msg('r1', at(22), frm=OWNER, body="Yes, we'll be there! Thanks.")
+    reply = msg('r1', at(22), frm=OWNER, subject="Re: Maya's party", body="Yes, we'll be there! Thanks.")
     corpus, mmap = world(reply)
     maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['r1'], 'as_of': TODAY.isoformat()}
     answer = {'items': [{'ref': 'I1', 'action': 'close',
@@ -177,11 +177,12 @@ def test_her_own_offer_can_close_a_todo_but_nobodys_question_cancels_anything():
     c = ctx()
     store = vr.new_store(USER_ID, OWNER)
     store['items']['it0001'] = _todo('it0001', 'Reply to Ms. Lee to pick a time', msg_time='2026-10-20T13:00:00+00:00')
-    reply = msg('r1', at(22), frm=OWNER, body='I can chat today at 12 if that still works for you.')
-    corpus, mmap = world(reply)
+    ask = msg('old1', at(15), frm='lee@school.org', thread='t1', body='Please reply with a time that works.')
+    reply = msg('r1', at(22), frm=OWNER, thread='t1', body='I can chat today at 12 if that still works for you.')
+    corpus, mmap = world(ask, reply)
     maps = {'m': mmap, 'i': {'I1': 'it0001'}, 'new': ['r1'], 'as_of': TODAY.isoformat()}
     vr.apply_answer(store, maps, {'items': [{'ref': 'I1', 'action': 'close', 'evidence': {
-        'status': {'m': 'M1', 'q': 'I can chat today at 12 if that still works for you.'}}}]}, corpus, TODAY, c)
+        'status': {'m': 'M2', 'q': 'I can chat today at 12 if that still works for you.'}}}]}, corpus, TODAY, c)
     assert store['items']['it0001']['status'] == 'done'
 
 
@@ -770,7 +771,9 @@ def test_the_store_round_trips_and_keeps_the_previous_copy(db_env):
     vr.save_store(store)
     again = vr.load_store(USER_ID, OWNER)
     assert set(again['items']) == {'it0001', 'it0002'}
-    prev = json.loads(app_state.get(vr.STORE_PREV_KEY.format(uid=USER_ID)))
+    raw_prev = app_state.get(vr.STORE_PREV_KEY.format(uid=USER_ID))
+    assert raw_prev.startswith('enc:') and 'Picture Day' not in raw_prev          # kept encrypted too
+    prev = json.loads(vr._unpack(raw_prev))
     assert set(prev['items']) == {'it0001'}
     # a store that cannot be read is never read as "no store"
     app_state.set(vr.STORE_KEY.format(uid=USER_ID), '{broken')
@@ -1090,8 +1093,7 @@ def party_reader(calls):
             answer['items'].append({
                 'ref': 'I1', 'action': 'update', 'kind': 'event', 'title': "Maya's birthday party",
                 'kid': 'Lucie', 'start': '2026-11-14',
-                'evidence': {'start': {'m': m, 'q': 'moved to Saturday, Nov 14'}},
-                'moved': [{'field': 'start', 'from': '2026-11-07', 'to': '2026-11-14'}]})
+                'evidence': {'start': {'m': m, 'q': 'moved to Saturday, Nov 14'}}})
             answer['messages'].append({'m': m, 'decision': 'items', 'items': ['I1']})
         return {'text': json.dumps(answer), 'stop_reason': 'end_turn', 'seconds': 1.0,
                 'usage': {'input_tokens': 1000, 'output_tokens': 500, 'estimated_usd': 0.01,
@@ -1112,7 +1114,11 @@ def test_a_whole_run_cold_batches_then_the_daily_read_and_the_letter(db_env):
     dry = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=False, **common)
     assert dry['ok'] and dry['dry_run'] and dry['stage'] == 'cold' and not calls
     assert vr.load_store(USER_ID, OWNER)['items'] == {}
-    # step 1: the cold read-back (one batch holds both emails)
+    # step 1 only PLANS the read-back (the tick's one model call is the first batch's, next tick)
+    r0 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **common)
+    assert r0['ok'] and r0['stage'] == 'cold' and r0['cold_batch'] == '0 of 1' and not calls
+    assert vr.load_store(USER_ID, OWNER)['cold']['status'] == 'running'
+    # step 2: the cold read-back (one batch holds both emails)
     r1 = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **common)
     assert r1['ok'], r1
     assert r1['stage'] == 'cold' and r1['cold_batch'] == '1 of 1' and len(calls) == 1
@@ -1122,7 +1128,7 @@ def test_a_whole_run_cold_batches_then_the_daily_read_and_the_letter(db_env):
     assert len(store['items']) == 1 and store['items']['it0001']['title'] == "Maya's birthday party"
     assert vr.cache_get(USER_ID, 'p1', ET) is not None          # the original behind the item is kept
     # step 2: the day's read. A reminder moves the party; the letter is rendered.
-    new_mail = [email('r1', 28, 'Reminder', 'The party has moved to Saturday, Nov 14. See you then!',
+    new_mail = [email('r1', 28, 'Reminder', "Maya's party has moved to Saturday, Nov 14. See you then!",
                       'Maya <maya@x.org>', hour=6)]
     later = datetime(2026, 10, 28, 7, 0, tzinfo=ET).astimezone(timezone.utc)
     r2 = vr.run_step(db, USER_ID, OWNER, now_utc=later, execute=True,
@@ -1160,6 +1166,8 @@ def test_the_cold_read_back_takes_one_batch_per_step_and_sets_the_cursor_at_the_
     kw = dict(gather_cold=lambda c, t: mail, fetch_original=lambda g: None, reader=_ok_reader(calls),
               parent_actions_fn=lambda *a, **k: [])
     seen = []
+    plan = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **kw)
+    assert plan['ok'] and plan['cold_batch'] == '0 of 4' and not calls            # planning makes no model call
     for step in range(1, 5):
         rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **kw)
         assert rep['ok'] and rep['stage'] == 'cold' and len(calls) == step, rep
@@ -1194,6 +1202,7 @@ def test_a_cold_batch_that_keeps_failing_is_skipped_after_three_tries_and_a_yiel
     def step(reader):
         return vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_cold=lambda c, t: mail,
                            fetch_original=lambda g: None, reader=reader, parent_actions_fn=lambda *a, **k: [])
+    assert step(yielding)['note'].startswith('planned')                          # the first tick only plans
     r = step(yielding)
     assert not r['ok'] and r['error'].startswith('_Yield')
     assert vr.load_store(USER_ID, OWNER)['cold']['attempts'] == {'0': 0}          # giving way spent nothing
@@ -1221,7 +1230,7 @@ def test_no_new_mail_makes_no_model_call_but_still_prints_the_letter(db_env):
     assert rep['rows'] >= 4 and "Maya's birthday party" in vr._visible_text(rep['_html'])
 
 
-def test_an_unreadable_answer_counts_a_failure_and_does_not_move_the_cursor(db_env):
+def test_an_unreadable_answer_blames_no_message_and_does_not_move_the_cursor(db_env):
     db = FakeDb()
     store = vr.new_store(USER_ID, OWNER)
     store['cold'] = {'status': 'done'}
@@ -1232,10 +1241,16 @@ def test_an_unreadable_answer_counts_a_failure_and_does_not_move_the_cursor(db_e
     bad = lambda p: {'text': 'sorry, no JSON here', 'stop_reason': 'end_turn', 'usage': {}}  # noqa: E731
     rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: mail,
                       fetch_original=lambda g: None, reader=bad, parent_actions_fn=lambda *a, **k: [])
-    assert not rep['ok'] and 'unreadable' in rep['error']
+    assert not rep['ok'] and 'unreadable' in rep['error'] and rep['unreadable_answer']
+    assert 'sorry' not in rep['error']                          # the answer's own words are not kept
     again = vr.load_store(USER_ID, OWNER)
-    assert again['cursor'] == vr._utc(at(20)) and again['fails'] == {'r1': 1}
+    # nobody is blamed: a cut-off or garbled answer says nothing about the mail
+    assert again['cursor'] == vr._utc(at(20)) and again['fails'] == {}
     assert again['last_daily'] is None                          # the day is not marked read
+    for _ in range(vr.MAX_MSG_FAILS + 2):
+        vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: mail,
+                    fetch_original=lambda g: None, reader=bad, parent_actions_fn=lambda *a, **k: [], force=True)
+    assert not vr.load_store(USER_ID, OWNER).get('flagged_msgs')   # never passed for an unreadable answer
 
 
 # ---------------------------------------------------------------------------
@@ -1421,17 +1436,21 @@ def test_admin_route_is_dry_by_default_and_runs_one_step_on_execute(client, db_e
     started = threading.Event()
     seen = []
 
-    def fake_run_now(db, email, force=False, ignore_letters=False):
-        seen.append((email, force))
+    def fake_run_now(db, email, force=False, ignore_letters=False, force_hours=False):
+        seen.append((email, force, force_hours))
         started.set()
         return {'ok': True}
     monkeypatch.setattr(vrd, 'run_now', fake_run_now)
     r = client.get('/admin/verified-reader?key=right-key&user=alixgrosbard@gmail.com')
     assert r.status_code == 200 and r.get_json()['execute'] is False and not seen
     assert r.get_json()['store']['cold']['status'] == 'pending'
-    r2 = client.get('/admin/verified-reader?key=right-key&user=alixgrosbard@gmail.com&execute=1&force=1')
+    # flag off and no override: refused before anything starts
+    r1 = client.get('/admin/verified-reader?key=right-key&user=alixgrosbard@gmail.com&execute=1')
+    assert r1.status_code == 409 and 'flag is off' in r1.get_json()['refused'] and not seen
+    r2 = client.get('/admin/verified-reader?key=right-key&user=alixgrosbard@gmail.com'
+                    '&execute=1&force=1&force_hours=1')
     assert r2.status_code == 202 and r2.get_json()['started'] is True
-    assert started.wait(5) and seen == [('alixgrosbard@gmail.com', True)]
+    assert started.wait(5) and seen == [('alixgrosbard@gmail.com', True, True)]
 
 
 def test_the_scheduler_job_and_the_flag_are_wired_in_web_server():
@@ -1455,7 +1474,8 @@ def test_artifacts_are_kept_under_the_shadow_folder_and_found_again(db_env):
     assert any(a['subject'] == '[verified reader] DailyNest: Picture Day' and a['source'] == OWNER for a in listed)
     last = vr.latest_report(OWNER)
     assert last['data']['report']['rows'] == 3 and '_html' not in last['data']['report']
-    assert last['data']['store']['items']['it0001']['title'] == 'Picture Day'
+    assert last['data']['store']['items']['it0001']['kind'] == 'event'
+    assert 'title' not in last['data']['store']['items']['it0001']
     assert 'senders' not in last['data']['store']
 
 
@@ -1468,7 +1488,11 @@ def test_run_now_runs_one_step_keeps_the_artifacts_and_releases_the_lock(db_env,
     monkeypatch.setattr(vr, '_default_fetch_original', lambda uid: (lambda gid: None))
     monkeypatch.setattr(vr, 'call_reader', lambda text, model=None, user_id=None, client=None: party_reader(calls)(text))
     db = FakeDb()
-    out = vrd.run_now(db, OWNER)
+    # an admin run keeps to the quiet hours unless told otherwise
+    assert 'flag is off' in vrd.run_now(db, OWNER)['error']
+    planned = vrd.run_now(db, OWNER, force_hours=True)
+    assert planned['ok'] and planned['stage'] == 'cold' and not calls            # the first step only plans
+    out = vrd.run_now(db, OWNER, force_hours=True)
     assert out['ok'] and out['stage'] == 'cold' and len(calls) == 1
     assert out['saved'].get('json') and not od._BAKEOFF_LOCK.locked()
     st = vrd.status(db, OWNER)
@@ -1476,7 +1500,7 @@ def test_run_now_runs_one_step_keeps_the_artifacts_and_releases_the_lock(db_env,
     assert st['last_report']['stage'] == 'cold' and st['allowed'] and st['model'] == 'claude-opus-5-5'
     # a real letter being written stops an admin run unless told otherwise
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 1)
-    refused = vrd.run_now(db, OWNER)
+    refused = vrd.run_now(db, OWNER, force_hours=True)
     assert refused['ok'] is False and 'real letter' in refused['error']
     assert len(calls) == 1
 
@@ -1517,3 +1541,686 @@ def test_the_readers_note_is_shown_without_its_labels_and_kept_short():
     store['items']['it0001']['note'] = 'Email M2 shows the date.'
     rows = {r['title']: r for r in vr.display_rows(store, TODAY.date())}
     assert 'an email shows the date' in rows["Maya's birthday party"]['description']
+
+
+# ===========================================================================
+# Review fixes (2026-10-29): every case below failed before the fix, and each
+# has a nearby case that must keep passing.
+# ===========================================================================
+
+# --- 1. close / cancel need a status word AND a tie to the item ------------
+
+def _close(item, quote, m, act='close', label='M1', corpus_extra=()):
+    store = vr.new_store(USER_ID, OWNER)
+    store['items'][item['id']] = item
+    corpus, mmap = world(*corpus_extra, m)
+    label = f'M{len(corpus_extra) + 1}'
+    maps = {'m': mmap, 'i': {'I1': item['id']}, 'new': [m['id']], 'as_of': TODAY.isoformat()}
+    answer = {'items': [{'ref': 'I1', 'action': act, 'evidence': {'status': {'m': label, 'q': quote}}}]}
+    log = vr.apply_answer(store, maps, answer, corpus, TODAY, ctx())
+    return store['items'][item['id']], log
+
+
+def test_a_close_quote_must_say_it_is_done():
+    slip = _todo('it0001', 'Return the permission slip', deadline='2026-10-30')
+    bake = msg('b1', at(22), subject='Bake sale', body='Thanks to everyone who came to the permission slip table.')
+    it, log = _close(slip, 'Thanks to everyone who came', bake)
+    assert it['status'] == 'open' and any('does not say' in r[1] for r in log['rejected'])
+    ok = msg('b2', at(22), subject='Permission slip', body='Thank you for your RSVP to the permission slip. All set!')
+    it2, _ = _close(_todo('it0001', 'Return the permission slip', deadline='2026-10-30'),
+                    'Thank you for your RSVP', ok)
+    assert it2['status'] == 'done'
+
+
+def test_a_close_quote_must_be_about_the_item():
+    slip = _todo('it0001', 'Return the permission slip', deadline='2026-10-30')
+    other = msg('o1', at(22), subject='Lunch order', body='Your lunch payment was received. Enjoy!')
+    it, log = _close(slip, 'payment was received', other)
+    assert it['status'] == 'open' and any('not about this item' in r[1] for r in log['rejected'])
+    # the same words in a sentence that names the item close it
+    about = msg('o2', at(22), subject='Lunch order', body='Your permission slip payment was received. Enjoy!')
+    it2, _ = _close(_todo('it0001', 'Return the permission slip', deadline='2026-10-30'),
+                    'permission slip payment was received', about)
+    assert it2['status'] == 'done'
+    # a message in the item's own thread is tied even when the sentence is bare
+    first = msg('f1', at(15), thread='t9', subject='Slip', body='Please return the slip.')
+    reply = msg('f2', at(22), thread='t9', subject='Re: Slip', body='Received, thanks.')
+    item = _todo('it0001', 'Return the permission slip', deadline='2026-10-30')
+    item['sources'] = ['f1']
+    it3, _ = _close(item, 'Received', reply, corpus_extra=(first,))
+    assert it3['status'] == 'done'
+
+
+def test_a_cancel_quote_must_say_cancelled_and_be_about_the_item():
+    practice = _event('it0001', 'Basketball practice', start='2026-11-07')
+    see = msg('c1', at(22), subject='Basketball practice', body='See you Saturday at Basketball practice!')
+    it, log = _close(practice, 'See you Saturday at Basketball practice', see, act='cancel')
+    assert it['status'] == 'open' and any('does not say' in r[1] for r in log['rejected'])
+    unrelated = msg('c2', at(22), subject='Chess club', body='Chess club is cancelled this week.')
+    it2, log2 = _close(_event('it0001', 'Basketball practice', start='2026-11-07'),
+                       'Chess club is cancelled', unrelated, act='cancel')
+    assert it2['status'] == 'open' and any('not about this item' in r[1] for r in log2['rejected'])
+    real = msg('c3', at(22), subject='Basketball', body='Basketball practice is cancelled on Saturday.')
+    it3, _ = _close(_event('it0001', 'Basketball practice', start='2026-11-07'),
+                    'Basketball practice is cancelled', real, act='cancel')
+    assert it3['status'] == 'cancelled'
+
+
+def test_the_close_checks_apply_to_an_item_with_no_facts_too():
+    bare = _todo('it0001', 'Return the permission slip')
+    bare['facts'] = {}
+    other = msg('o1', at(22), subject='Hello', body='Thanks for coming!')
+    it, _ = _close(bare, 'Thanks for coming', other)
+    assert it['status'] == 'open'
+
+
+# --- 2. quoted reply detection -------------------------------------------
+
+def test_a_wrapped_on_wrote_line_still_marks_the_rest_as_quoted():
+    body = ('Sounds good, see you then.\n\nOn Mon, Oct 12, 2026 at 9:14 AM Jane Smith <jane.smith@example.com>\n'
+            'wrote:\nThe party is on Nov 8 at 2 PM at Kids Gym.\n')
+    m = msg('w1', at(20), frm='coach@x.org', body=body)
+    ok, why, _ = check('start', '2026-11-08', 'The party is on Nov 8', m)
+    assert not ok and 'quoted' in why
+    # the attribution line itself is not a place a fact can live either
+    ok2, why2, _ = check('start', '2026-10-12', 'Mon, Oct 12, 2026 at 9:14 AM Jane Smith', m)
+    assert not ok2
+    # fresh words above the attribution still count
+    m2 = msg('w2', at(20), frm='coach@x.org', body='Picture Day is Friday Nov 6.\n\n' + body)
+    assert check('start', '2026-11-06', 'Picture Day is Friday Nov 6', m2)[0]
+
+
+def test_an_outlook_header_block_or_underscore_rule_starts_the_quoted_part():
+    block = ('Thanks, got it.\n\nFrom: Coach Bob <bob@club.org>\nSent: Monday, October 5, 2026 8:00 AM\n'
+             'To: Parents\nSubject: Practice\n\nPractice moved to this Saturday at the north field.\n')
+    m = msg('o1', at(20), frm='dad@x.org', subject='RE: Practice', body=block)
+    ok, why, _ = check('start', '2026-10-24', 'Practice moved to this Saturday', m)
+    assert not ok and 'quoted' in why                      # not resolved from the reply's own date
+    rule = 'Thanks!\n\n________________________________\nPractice is Saturday Nov 7 at 9 AM.\n'
+    m2 = msg('o2', at(20), frm='dad@x.org', body=rule)
+    assert not check('start', '2026-11-07', 'Practice is Saturday Nov 7', m2)[0]
+    # a forward's header block is NOT a cut: forwards are valid sources
+    fwd = ('Begin forwarded message:\n\nFrom: School <s@school.org>\nDate: Tue, Oct 6, 2026 at 8:00 AM\n'
+           'Subject: Picture Day\nTo: Parents\n\nPicture Day is Friday Nov 6.')
+    m3 = msg('o3', at(20), frm='dad@x.org', body=fwd)
+    assert check('start', '2026-11-06', 'Picture Day is Friday Nov 6', m3)[0]
+    # two header-like lines are not a block
+    m4 = msg('o4', at(20), body='Hi all.\nDate: bring a blanket\nTo: everyone\nPicture Day is Friday Nov 6.')
+    assert check('start', '2026-11-06', 'Picture Day is Friday Nov 6', m4)[0]
+
+
+# --- 3. fact role, and no free pass for a claimed move ---------------------
+
+def test_a_date_governed_by_a_deadline_cue_is_not_the_event_day():
+    m = msg('r1', at(20), body='RSVP by Oct 14 for the Nov 8 party.')
+    ok, why, _ = check('start', '2026-10-14', 'RSVP by Oct 14 for the Nov 8 party', m)
+    assert not ok and 'deadline' in why
+    assert check('start', '2026-11-08', 'RSVP by Oct 14 for the Nov 8 party', m)[0]
+    assert check('deadline', '2026-10-14', 'RSVP by Oct 14', m)[0]
+    # "by" in other senses does not make a date a deadline
+    m2 = msg('r2', at(20), body='Open house by the gym entrance on Nov 5 at 6 PM.')
+    assert check('start', '2026-11-05', 'Open house by the gym entrance on Nov 5', m2)[0]
+    m3 = msg('r3', at(20), body='Party Saturday Nov 7, RSVP by Nov 4.')
+    assert not check('end', '2026-11-04', 'Party Saturday Nov 7, RSVP by Nov 4', m3)[0]
+
+
+def test_the_readers_moved_claim_is_not_evidence_of_a_move():
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = _event('it0001', 'Picture Day', start='2026-11-20',
+                                      msg_time=at(15).astimezone(timezone.utc).isoformat())
+    new = msg('n1', at(22), body='Picture Day retakes are Nov 6.')
+    corpus, mmap = world(new)
+    answer = {'items': [{'ref': 'I1', 'action': 'update', 'kind': 'event', 'title': 'Picture Day',
+                         'start': '2026-11-06', 'evidence': {'start': {'m': 'M1', 'q': 'Picture Day retakes are Nov 6'}},
+                         'moved': [{'field': 'start', 'from': '2026-11-20', 'to': '2026-11-06'}]}]}
+    log = run_answer(store, corpus, mmap, answer, imap={'I1': 'it0001'})
+    it = store['items']['it0001']
+    assert it['facts']['start']['value'] == '2026-11-20' and it['certainty'] == 'planned'
+    assert log['unsure_moves'] and not log['moves']
+
+
+def test_a_move_must_come_from_words_about_this_item():
+    def attempt(body, subject):
+        store = vr.new_store(USER_ID, OWNER)
+        store['items']['it0001'] = _event('it0001', 'Picture Day', start='2026-11-20',
+                                          msg_time=at(15).astimezone(timezone.utc).isoformat())
+        new = msg('n1', at(22), subject=subject, body=body)
+        corpus, mmap = world(new)
+        answer = {'items': [{'ref': 'I1', 'action': 'update', 'title': 'Picture Day', 'start': '2026-11-06',
+                             'evidence': {'start': {'m': 'M1', 'q': 'moved to Nov 6'}}}]}
+        run_answer(store, corpus, mmap, answer, imap={'I1': 'it0001'})
+        return store['items']['it0001']['facts']['start']['value']
+    assert attempt('The book fair has moved to Nov 6.', 'Book fair') == '2026-11-20'      # another thing moved
+    assert attempt('Picture Day has moved to Nov 6.', 'Reminder') == '2026-11-06'         # the sentence names it
+    assert attempt('It has moved to Nov 6.', 'Picture Day update') == '2026-11-06'        # the subject names it
+
+
+# --- 4. times --------------------------------------------------------------
+
+def test_a_bare_clock_is_read_both_ways_but_never_against_a_stated_am_pm():
+    m = msg('t1', at(20), body='Pickup at 3:30 on Friday. Game at 3:30 PM Saturday.')
+    assert check('time', '3:30 PM', 'Pickup at 3:30', m)[0]               # no AM/PM stated: either reading
+    ok, why, _ = check('time', '3:30 AM', 'Game at 3:30 PM Saturday', m)
+    assert not ok and 'not in quote' in why                              # the quote says PM
+    ok2, _w, _ = check('time', '3:30 AM', 'Game at 3:30 PM', msg('t2', at(20), body='Game at 3:30 PM'))
+    assert not ok2
+    # a shared AM/PM on a range
+    r = msg('t3', at(20), body='Class 3:30-4:30 PM in the gym.')
+    assert check('time', '3:30 PM', 'Class 3:30-4:30 PM', r)[0]
+    assert not check('time', '3:30 AM', 'Class 3:30-4:30 PM', r)[0]
+
+
+def test_a_number_range_is_not_a_clock():
+    grades = msg('t4', at(20), body='Open house for grades 3-5 on Nov 5.')
+    assert not check('time', '3:00 PM', 'grades 3-5', grades)[0]
+    month = msg('t5', at(20), body='Book fair Nov 5-6 in the gym.')
+    assert not check('time', '5:00 PM', 'Nov 5-6', month)[0]
+    assert not check('time', '5:00 AM', 'Nov 5-6', month)[0]
+    ok = msg('t6', at(20), body='Family night 6-9 PM.')
+    assert check('time', '6:00 PM', 'Family night 6-9 PM', ok)[0]
+
+
+# --- 5. repeats ------------------------------------------------------------
+
+def test_a_repeat_weekday_must_be_a_whole_word_in_the_quote():
+    m = msg('p1', at(20), body='Pay the class fee by the end of the month. Hebrew school meets Mondays.')
+    month = {'weekdays': ['Mon'], 'from': None, 'until': None}
+    ok, why, _ = check('repeat', month, 'Pay the class fee by the end of the month', m)
+    assert not ok and 'weekdays' in why                                  # "month" is not Monday
+    assert check('repeat', month, 'Hebrew school meets Mondays', m)[0]
+    assert check('repeat', {'weekdays': ['Monday'], 'from': None, 'until': None}, 'Hebrew school meets Mondays', m)[0]
+    sunny = msg('p2', at(20), body='Sunny days and a Sunday picnic.')
+    assert not check('repeat', {'weekdays': ['Sun'], 'from': None, 'until': None}, 'Sunny days', sunny)[0]
+
+
+def test_a_repeat_needs_real_weekdays_and_nothing_the_model_wrote_goes_into_a_pattern():
+    m = msg('p3', at(20), body='Pay the class fee by the end of the month.')
+    for bad in ([], None, 'Mon', ['.*'], ['Mon', '('], [5], ['xyz']):
+        ok, why, _ = check('repeat', {'weekdays': bad, 'from': None, 'until': None}, 'Pay the class fee', m)
+        assert not ok and 'repeat' in why, bad
+    ok2, _w, rec = check('repeat', {'weekdays': ['sun', 'Sunday', 'Wed'], 'from': None, 'until': None},
+                         'meets Sundays and Wednesdays', msg('p4', at(20), body='Hebrew meets Sundays and Wednesdays.'))
+    assert ok2 and rec['value']['weekdays'] == ['Sun', 'Wed']
+
+
+# --- 6. unreadable / cut-off answers blame nobody ---------------------------
+
+def test_an_answer_cut_off_at_the_token_limit_blames_no_message_but_stops_the_cursor(db_env):
+    db = FakeDb()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(20))
+    vr.save_store(store)
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    mail = [email('a1', 27, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>', hour=1),
+            email('a2', 27, 'Sale', 'half off everything must go', 'deals@shop.com', hour=2)]
+
+    def cut_off(prompt):
+        lab = labels(prompt)
+        first = {'m': lab['Maya party'], 'decision': 'no_kid_content', 'reason': 'not for her kids at all'}
+        return {'text': json.dumps({'messages': [first], 'items': []}), 'stop_reason': 'max_tokens', 'usage': {}}
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=lambda c, s, n: mail,
+                      fetch_original=lambda g: None, reader=cut_off, parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] and rep['truncated_answer']
+    again = vr.load_store(USER_ID, OWNER)
+    assert again['cursor'] == vr._utc(at(27, 1)) and again['fails'] == {}     # moved past the one decided, nobody blamed
+
+
+def test_the_reader_is_asked_for_changes_only():
+    assert '"unchanged"' not in vr.RULES and 'Return every open item' not in vr.RULES
+    assert 'ONLY items that are new or change' in vr.RULES
+    assert 'full current fields' not in vr.RULES and '"moved"' not in vr.RULES
+
+
+# --- 7. gather caps and the cold cursor ------------------------------------
+
+class _FakeMailbox:
+    """Gmail's listing: newest first, only `cap` messages kept, within the
+    window `_fetch_window_emails` is asked for."""
+
+    def __init__(self, times, clock):
+        self.times = sorted(times)
+        self.clock = clock                      # what "now" is when the caller does not say
+        self.calls = []
+
+    def fetch(self, user_id, days, cap=300, before_days=None, now=None, exclude_email=None,
+              gmail_client=None, **kw):
+        ref = now.timestamp() if now is not None else self.clock.timestamp()
+        end = ref if before_days is not None else float('inf')
+        start = ref - days * 86400
+        self.calls.append((days, before_days, end))
+        inside = [t for t in self.times if start < t <= end]
+        return [email(f'e{int(t)}', 1, f'M{int(t)}', 'hi', hour=1) | {'received_at': str(int(t * 1000))}
+                for t in sorted(inside, reverse=True)][:cap]
+
+
+def test_a_capped_gather_pages_forward_from_the_cursor_oldest_first(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    box = _FakeMailbox([(now - timedelta(days=d)).timestamp() for d in range(1, 13)], now)   # 12 days, 1 a day
+    monkeypatch.setattr(od, '_fetch_window_emails', box.fetch)
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
+    monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
+    monkeypatch.setattr(vr, 'GATHER_CAP', 5)
+    c = ctx()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=12, hours=12))
+    got = vr._default_gather_new(c, store, now)
+    stamps = sorted(int(e['received_at']) // 1000 for e in got)
+    assert [int((now.timestamp() - t) / 86400 + 0.5) for t in stamps] == [12, 11]      # the OLDEST mail, not the newest
+    assert not c.gather_unresolved and c.gather_end == now - timedelta(days=10, hours=12)
+    assert len(box.calls) == 3
+
+
+def test_a_gather_skips_over_an_empty_older_slice_instead_of_stalling(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    box = _FakeMailbox([(now - timedelta(days=1.9 - 0.1 * i)).timestamp() for i in range(6)], now)
+    monkeypatch.setattr(od, '_fetch_window_emails', box.fetch)
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
+    monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
+    monkeypatch.setattr(vr, 'GATHER_CAP', 5)
+    c = ctx()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=12, hours=12))
+    got = vr._default_gather_new(c, store, now)
+    assert len(got) == 2 and not c.gather_unresolved and c.gather_end is not None
+    # the cursor then stands at the end of what was read, so the next gather moves on
+    s2 = vr.new_store(USER_ID, OWNER)
+    s2['cursor'] = store['cursor']
+    vr._reach(s2, c.gather_end)
+    assert s2['cursor'] == vr._utc(c.gather_end)
+    vr._reach(s2, c.gather_end - timedelta(days=1))                 # never backwards
+    assert s2['cursor'] == vr._utc(c.gather_end)
+
+
+def test_an_uncapped_gather_reads_to_now_and_a_hopeless_one_says_so(monkeypatch):
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    box = _FakeMailbox([(now - timedelta(hours=h)).timestamp() for h in range(1, 4)], now)
+    monkeypatch.setattr(od, '_fetch_window_emails', box.fetch)
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: object())
+    monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
+    c = ctx()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cursor'] = vr._utc(now - timedelta(days=1))
+    assert len(vr._default_gather_new(c, store, now)) == 3 and c.gather_end is None and len(box.calls) == 1
+    monkeypatch.setattr(vr, 'GATHER_CAP', 1)                            # every narrowing is still capped
+    vr._default_gather_new(c, store, now)
+    assert c.gather_unresolved is True
+
+
+def test_mail_after_the_reach_of_a_partial_gather_is_not_new_and_the_cursor_stays_behind_it(db_env):
+    db = FakeDb()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(20))
+    vr.save_store(store)
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    mail = [email('a1', 22, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>'),
+            email('a2', 27, 'Later note', 'nothing here', 'office@school.org')]
+    seen_prompts = []
+
+    def gather(c, s, n):
+        c.gather_end = at(23).astimezone(timezone.utc)                  # this read reached Oct 23 only
+        return mail
+
+    def reader(prompt):
+        seen_prompts.append(prompt)
+        return party_reader([])(prompt)
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=gather,
+                      fetch_original=lambda g: None, reader=reader, parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] and rep['emails']['new'] == 1 and rep['gather']['more_mail_waiting']
+    assert 'NEW messages needing a decision: M1' in seen_prompts[0]
+    # the slice was read in full, so the cursor stands at its end -- and no further
+    assert vr.load_store(USER_ID, OWNER)['cursor'] == vr._utc(at(23)) < vr._utc(at(27))
+
+
+def test_too_dense_a_window_reads_nothing_rather_than_walk_past_unread_mail(db_env):
+    db = FakeDb()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(20))
+    vr.save_store(store)
+    calls = []
+
+    def gather(c, s, n):
+        c.gather_unresolved = True
+        return [email('a1', 22, 'Maya party', PARTY_BODY)]
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, gather_new=gather,
+                      fetch_original=lambda g: None, reader=_ok_reader(calls), parent_actions_fn=lambda *a, **k: [])
+    assert not rep['ok'] and 'too much mail' in rep['error'] and not calls
+    assert vr.load_store(USER_ID, OWNER)['cursor'] == vr._utc(at(20))
+
+
+def test_messages_the_reader_already_decided_are_not_read_again(db_env):
+    db = FakeDb()
+    store = vr.new_store(USER_ID, OWNER)
+    store['cold'] = {'status': 'done'}
+    store['cursor'] = vr._utc(at(20))
+    store['decisions'] = {'a1': {'d': 'no_kid_content', 'reason': 'ad', 'on': '2026-10-27'}}
+    vr.save_store(store)
+    calls = []
+    now = datetime(2026, 10, 28, 5, 0, tzinfo=ET).astimezone(timezone.utc)
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True,
+                      gather_new=lambda c, s, n: [email('a1', 22, 'Sale', 'half off everything')],
+                      fetch_original=lambda g: None, reader=_ok_reader(calls), parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] and rep['emails']['new'] == 0 and not calls
+
+
+def test_the_cold_cursor_never_lands_past_mail_that_was_not_read(db_env, monkeypatch):
+    monkeypatch.setattr(vr, 'COLD_MAX_EMAILS', 2)
+    db = FakeDb()
+    mail = [email('e1', 1, 'Maya party one', 'soccer words ' * 20),
+            email('e2', 2, 'Soccer two', 'soccer words ' * 20),
+            email('e3', 20, 'Maya soccer three', 'soccer Maya school ' * 20),
+            email('e4', 21, 'Maya soccer four', 'soccer Maya school ' * 20)]
+    calls = []
+    now = datetime(2026, 10, 28, 1, 0, tzinfo=ET).astimezone(timezone.utc)
+    kw = dict(gather_cold=lambda c, t: mail, fetch_original=lambda g: None, reader=_ok_reader(calls),
+              parent_actions_fn=lambda *a, **k: [])
+    vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **kw)           # plan
+    store = vr.load_store(USER_ID, OWNER)
+    left_out = store['cold']['unread_from']
+    assert left_out and left_out < vr._utc(now.astimezone(ET))
+    while vr.load_store(USER_ID, OWNER)['cold']['status'] != 'done':
+        assert vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, **kw)['ok']
+    cursor = vr.load_store(USER_ID, OWNER)['cursor']
+    assert cursor < left_out                                                    # one second before the unread mail
+
+
+def test_a_skipped_cold_batch_leaves_the_cursor_before_it(db_env, monkeypatch):
+    monkeypatch.setattr(vr, 'COLD_BATCH_CHARS', 800)
+    db = FakeDb()
+    mail = [email('e1', 5, 'Mail 1', 'soccer words ' * 40), email('e2', 15, 'Mail 2', 'soccer words ' * 40)]
+    calls = []
+    now = datetime(2026, 10, 28, 1, 0, tzinfo=ET).astimezone(timezone.utc)
+
+    def boom(prompt):
+        raise RuntimeError('overloaded')
+    good = dict(gather_cold=lambda c, t: mail, fetch_original=lambda g: None, parent_actions_fn=lambda *a, **k: [])
+    vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, reader=_ok_reader(calls), **good)   # plan: 2 batches
+    for _ in range(vr.MAX_MSG_FAILS):
+        vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, reader=boom, **good)
+    vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, reader=boom, **good)               # batch 1 skipped
+    vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True, reader=_ok_reader(calls), **good)   # batch 2 read
+    store = vr.load_store(USER_ID, OWNER)
+    assert store['cold']['status'] == 'done' and store['cold']['skipped_batches'] == [0]
+    assert store['cursor'] < vr._utc(at(5, 23))              # before the skipped batch's mail, so the daily read finds it
+
+
+def test_the_cold_gather_uses_the_cold_window(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(vr, '_gmail_without_vision', lambda uid: 'GMAIL')
+    monkeypatch.setattr(vr, '_augment', lambda emails, c: emails)
+    monkeypatch.setattr(od, 'gather_lookback_emails', lambda uid, **kw: seen.update(kw) or [])
+    vr._default_gather_cold(ctx(), '2026-10-28')
+    assert seen['days'] == vr.COLD_DAYS == 120 and seen['gmail_client'] == 'GMAIL'
+
+
+# --- 8. malformed answers ---------------------------------------------------
+
+def test_a_malformed_item_is_rejected_and_the_rest_of_the_answer_still_applies():
+    store = vr.new_store(USER_ID, OWNER)
+    party = msg('p1', at(22), subject='Maya party', body=PARTY_BODY)
+    corpus, mmap = world(party)
+    good = json.loads(json.dumps(NEW_PARTY))
+    bad = [
+        {'ref': 'N2', 'action': 'new', 'kind': 'event', 'title': 'X', 'start': '2026-11-02',
+         'evidence': {'start': {'m': ['M1'], 'q': 'Nov 2'}}},              # label is a list
+        {'ref': 'N3', 'action': 'new', 'kind': 'event', 'title': 'Y', 'kid': 5},
+        {'ref': 'N4', 'action': 'new', 'kind': 'event', 'title': 'Z', 'evidence': 'Nov 2'},
+        {'ref': ['N5'], 'action': 'new', 'title': 'W'},
+        {'ref': 'N6', 'action': ['new'], 'title': 'W'},
+        {'ref': 'N7', 'action': 'same_as', 'same_as': ['I1'], 'title': 'W'},
+        {'ref': 'N8', 'action': 'new', 'title': 'V', 'start': ['2026-11-02']},
+        {'ref': 'N9', 'action': 'new', 'title': 'U', 'deadline': 'Oct 3'},
+        {'ref': 'N10', 'action': 'new', 'title': 'T', 'repeat': 'weekly'},
+        'not an object', 7, None]
+    answer = {'items': bad + [good], 'messages': [
+        {'m': ['M1'], 'decision': 'items', 'items': ['N1']},
+        {'m': 'M1', 'decision': 'items', 'items': ['N1', ['N1'], 3]},
+        'junk']}
+    log = run_answer(store, corpus, mmap, answer)
+    assert [it['title'] for it in store['items'].values() if it['status'] == 'open'][:1] == ["Maya's birthday party"] \
+        or any(it['title'] == "Maya's birthday party" for it in store['items'].values())
+    assert log['rejected']
+    assert 'p1' in log['decided']
+    # a wrong-shaped top level is just an empty answer
+    assert vr.apply_answer(store, {'m': {}, 'i': {}, 'new': []}, ['not a dict'], {}, TODAY, ctx())['new'] == []
+    assert vr.apply_answer(store, {'m': {}, 'i': {}, 'new': []}, {'items': 'oops', 'messages': 3}, {}, TODAY, ctx())['rejected']
+
+
+def test_a_malformed_evidence_entry_blanks_that_fact_but_keeps_the_item():
+    store = vr.new_store(USER_ID, OWNER)
+    party = msg('p1', at(22), subject='Maya party', body=PARTY_BODY)
+    corpus, mmap = world(party)
+    new = json.loads(json.dumps(NEW_PARTY))
+    new['evidence']['place'] = 'at the Little Gym'                          # a string, not {m, q}
+    log = run_answer(store, corpus, mmap, {'items': [new]})
+    it = next(iter(store['items'].values()))
+    assert it['facts']['start']['value'] == '2026-11-07' and it['facts']['place'] is None
+    assert any(b[1] == 'place' for b in log['blanked'])
+
+
+# --- 9. privacy -------------------------------------------------------------
+
+def test_the_whole_store_is_encrypted_with_its_previous_copy(db_env):
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = _event('it0001', 'Secret Picture Day', start='2026-11-06')
+    vr.save_store(store)
+    vr.save_store(store)
+    for key in (vr.STORE_KEY, vr.STORE_PREV_KEY):
+        raw = app_state.get(key.format(uid=USER_ID))
+        assert raw.startswith('enc:') and 'Secret' not in raw
+    assert vr.load_store(USER_ID, OWNER)['items']['it0001']['title'] == 'Secret Picture Day'
+
+
+def test_a_store_written_in_the_clear_before_this_still_loads_and_is_sealed_on_the_next_save(db_env):
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = _event('it0001', 'Old Picture Day', start='2026-11-06')
+    app_state.set(vr.STORE_KEY.format(uid=USER_ID), json.dumps(store))
+    loaded = vr.load_store(USER_ID, OWNER)
+    assert loaded['items']['it0001']['title'] == 'Old Picture Day'
+    vr.save_store(loaded)
+    assert app_state.get(vr.STORE_KEY.format(uid=USER_ID)).startswith('enc:')
+    assert app_state.get(vr.STORE_PREV_KEY.format(uid=USER_ID)).startswith('enc:')     # the clear copy is not kept
+
+
+def test_a_store_that_cannot_be_encrypted_is_not_written_at_all(db_env, monkeypatch):
+    monkeypatch.setattr(vr, '_encrypt', lambda text: (_ for _ in ()).throw(RuntimeError('no key')))
+    with pytest.raises(RuntimeError):
+        vr.save_store(vr.new_store(USER_ID, OWNER))
+    assert app_state.get(vr.STORE_KEY.format(uid=USER_ID)) is None
+
+
+def test_the_saved_run_report_and_snapshot_hold_counts_and_ids_only(db_env):
+    store = _open_store()
+    store['user_id'] = USER_ID
+    store['flagged_msgs'] = {'bad1': {'subject': 'Secret subject', 'from': 'sender@secret.org', 'fails': 3}}
+    store['msgs'] = {'g1': {'subject': 'Secret subject', 'from': 'sender@secret.org', 'when': 'x'}}
+    report = {'ok': True, 'stage': 'daily', 'rows': 3, 'new': 1, 'seconds': 1.5,
+              'blanked': [("Maya's birthday party", 'start', '2026-11-09', 'date 2026-11-09 not read from quote (reads [])')],
+              'rejected': [('Secret title', 'close without valid quote: nope')],
+              'lists': {'new': [["Maya's birthday party"]], 'moves': [['t', 'start', 'a', 'b']]},
+              'subject': 'DailyNest: Maya party', 'undecided_cold': ['Secret subject'],
+              'conservation': {'rows': 3, 'printed': 3, 'deferred': [('Secret title', 'cap')], 'unaccounted': [], 'ok': True},
+              'cursor': {'cursor': 'c', 'passed': 1, 'stopped_at': None, 'flagged': ['bad1']},
+              '_html': '<html>letter</html>', '_subject': 'DailyNest: Maya party'}
+    vr.save_artifacts(OWNER, report, store, now=datetime(2026, 10, 28, 3, 0))
+    data = vr.latest_report(OWNER)['data']
+    blob = json.dumps(data)
+    for secret in ('Maya', 'Secret', 'secret.org', '2026-11-09', 'Little Gym', 'Saturday, Nov 7', 'RSVP by'):
+        assert secret not in blob, secret
+    assert data['report']['blanked'] == [{'field': 'start', 'why': 'date_not_in_quote'}]
+    assert data['report']['rows'] == 3 and data['store']['items']['it0001']['facts'] == ['place', 'start', 'time']
+    assert data['store']['flagged_msgs'] == {'bad1': 3}
+
+
+def test_the_decisions_list_is_bounded_to_the_newest(monkeypatch):
+    monkeypatch.setattr(vr, 'DECISIONS_KEEP', 5)
+    store = vr.new_store(USER_ID, OWNER)
+    store['decisions'] = {f'm{i}': {'d': 'no_kid_content', 'reason': 'ad', 'on': f'2026-10-{10 + i:02d}'}
+                          for i in range(9)}
+    assert vr.prune_decisions(store, 5) == 4
+    assert sorted(store['decisions']) == ['m4', 'm5', 'm6', 'm7', 'm8']
+
+
+def test_an_unreadable_answers_text_is_never_kept(db_env):
+    store = vr.new_store(USER_ID, OWNER)
+    report = {}
+    res = {'text': 'My secret reasoning: Maya lives at 5 Elm St', 'stop_reason': 'end_turn', 'usage': {}}
+    assert vr._read_and_apply(store, {'m': {}, 'i': {}, 'new': []}, {}, ctx(), TODAY, 'p',
+                              lambda text: res, report, USER_ID) is None
+    assert 'Maya' not in report['error'] and 'secret' not in report['error'].lower()
+
+
+def test_the_last_admin_run_is_stored_encrypted(db_env, monkeypatch):
+    monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
+    monkeypatch.setattr(vr, 'run_step', lambda *a, **k: {'ok': True, 'stage': 'daily', 'note': "Maya's Secret party"})
+    monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {})
+    vrd.run_now(FakeDb(), OWNER, force_hours=True)
+    raw = app_state.get(f'verified_reader:last_admin_run:{USER_ID}')
+    assert raw.startswith('enc:') and 'Secret' not in raw
+
+
+# --- 10. one model call per tick -------------------------------------------
+
+def test_the_gather_path_turns_off_invite_card_reads(monkeypatch):
+    seen = {}
+
+    def fake_augment(emails, children=None, one_brain=False, invite_cards=True):
+        seen['invite_cards'] = invite_cards
+        return emails
+    monkeypatch.setattr(od, '_augment_gathered_emails', fake_augment)
+    vr._augment([{'body': 'x'}], ctx())
+    assert seen['invite_cards'] is False
+    # every other caller keeps the invite-card read
+    import invite_card
+    calls = []
+    monkeypatch.undo()
+    monkeypatch.setattr(invite_card, 'augment_body_with_invite_card',
+                        lambda body, sender='', raw_html='': calls.append(1) or body)
+    od._augment_gathered_emails([{'body': 'x', 'sender': 's', 'subject': 'y'}])
+    assert calls == [1]
+    od._augment_gathered_emails([{'body': 'x', 'sender': 's', 'subject': 'y'}], invite_cards=False)
+    assert calls == [1]
+
+
+def test_the_reader_gather_builds_a_gmail_client_that_opts_out_of_vision(monkeypatch):
+    import auth
+    import gmail_client
+
+    class FakeGmail:
+        def __init__(self, credentials=None):
+            self.credentials = credentials
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda uid: 'creds')
+    monkeypatch.setattr(gmail_client, 'GmailClient', FakeGmail)
+    bound = []
+    monkeypatch.setattr(od, '_bind_mailbox_user', lambda client, uid: bound.append(uid))
+    client = vr._gmail_without_vision(USER_ID)
+    assert client._no_vision_ocr is True and client.credentials == 'creds' and bound == [USER_ID]
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda uid: None)
+    with pytest.raises(ValueError):
+        vr._gmail_without_vision(USER_ID)
+
+
+def test_only_a_client_that_opts_out_skips_the_vision_read(monkeypatch):
+    import importlib.util
+    import os
+    import sms_media
+    path = os.path.join(os.path.dirname(__file__), '..', 'gmail_client.py')
+    spec = importlib.util.spec_from_file_location('gmail_client_real_vr', path)
+    real = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(real)
+    except Exception as e:                      # deps unavailable in this env
+        pytest.skip(f'real gmail_client not importable here: {type(e).__name__}')
+    paid = []
+    monkeypatch.setattr(sms_media, 'ocr_image_outcome',
+                        lambda *a, **k: paid.append(1) or sms_media.OcrOutcome(sms_media.STATUS_TEXT, text='hi'))
+    plain = real.GmailClient.__new__(real.GmailClient)
+    monkeypatch.setattr(plain, '_transcript_store', lambda: None)
+    assert plain._ocr_image_outcome(b'not an image', 'image/png', allow_vision=True).text == 'hi' and paid
+    paid.clear()
+    quiet = real.GmailClient.__new__(real.GmailClient)
+    quiet._no_vision_ocr = True
+    out = quiet._ocr_image_outcome(b'not an image', 'image/png', allow_vision=True)
+    assert out.status == sms_media.STATUS_SKIPPED and out.reason == 'vision_disabled' and not paid
+
+
+def test_planning_the_cold_read_makes_no_model_call_even_with_a_reader(db_env):
+    db = FakeDb()
+    calls = []
+    now = datetime(2026, 10, 28, 1, 0, tzinfo=ET).astimezone(timezone.utc)
+    rep = vr.run_step(db, USER_ID, OWNER, now_utc=now, execute=True,
+                      gather_cold=lambda c, t: [email('e1', 10, 'Mail', 'soccer words')],
+                      fetch_original=lambda g: None, reader=_ok_reader(calls), parent_actions_fn=lambda *a, **k: [])
+    assert rep['ok'] and not calls and 'usage' not in rep
+
+
+# --- 11. the render fails closed -------------------------------------------
+
+def test_a_render_without_the_read_only_guard_does_not_run(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, 'digest_policy_gate', None)          # makes the import fail
+
+    def boom(*a, **k):
+        raise AssertionError('rendered against the live database')
+    monkeypatch.setattr(od, 'render_oneshot_html', boom)
+    with pytest.raises(RuntimeError, match='read-only'):
+        vr.render_letter(FakeDb(), USER_ID, {}, datetime(2026, 10, 28, 5, 0))
+
+
+# --- 12. the admin run and the tick keep to the quiet hours ----------------
+
+def test_a_manual_run_needs_the_flag_and_the_quiet_clock_unless_forced(monkeypatch):
+    import digest_qa
+    monkeypatch.delenv('VERIFIED_READER_SHADOW', raising=False)
+    assert 'flag is off' in vrd.manual_run_refusal()
+    assert vrd.manual_run_refusal(force_hours=True) is None
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
+    monkeypatch.setattr(od, 'bakeoff_quiet_now', lambda now=None: True)
+    monkeypatch.setattr(digest_qa, 'quiet_window_state', lambda now=None: (False, 'inside the 7am wave'))
+    assert 'quiet hours' in vrd.manual_run_refusal(_utc_at(12))
+    assert vrd.manual_run_refusal(_utc_at(12), force_hours=True) is None
+    monkeypatch.setattr(digest_qa, 'quiet_window_state', lambda now=None: (True, ''))
+    assert vrd.manual_run_refusal(_utc_at(3)) is None
+    monkeypatch.setattr(od, 'bakeoff_quiet_now', lambda now=None: False)
+    assert 'quiet hours' in vrd.manual_run_refusal(_utc_at(3))
+
+
+def test_run_now_refuses_outside_the_quiet_hours_before_touching_anything(db_env, monkeypatch):
+    monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
+    monkeypatch.setattr(vr, 'run_step', lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran')))
+    out = vrd.run_now(FakeDb(), OWNER)
+    assert out['ok'] is False and 'flag is off' in out['error']
+
+
+def test_no_new_family_starts_after_the_tick_budget_or_the_quiet_window(tick_env, monkeypatch):
+    other = 'dad@example.com'
+    monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER, other}))
+    monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', f'{OWNER},{other}')
+    started = []
+    monkeypatch.setattr(vrd, '_tick_one', lambda od_, db, email_, now: started.append((email_, now)) or 'done')
+    clock = iter([0.0, 0.0, 1000.0])
+    monkeypatch.setattr(vrd, '_mono', lambda: next(clock))
+    monkeypatch.setattr(vrd, 'TICK_BUDGET_SECONDS', 600)
+    out = vrd.run_scheduled(_utc_at(4), FakeDb())               # families run in address order
+    assert out['results'][other] == 'done' and out['results'][OWNER] == 'out_of_time'
+    assert [e for e, _ in started] == [other]
+
+
+def test_the_windows_are_re_read_at_the_time_the_tick_has_reached(tick_env, monkeypatch):
+    other = 'dad@example.com'
+    monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER, other}))
+    monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', f'{OWNER},{other}')
+    seen = []
+    monkeypatch.setattr(vrd, '_tick_one', lambda od_, db, email_, now: seen.append(now) or 'done')
+    clock = iter([0.0, 5.0, 500.0])
+    monkeypatch.setattr(vrd, '_mono', lambda: next(clock))
+    base = _utc_at(5) + timedelta(minutes=50)
+    vrd.run_scheduled(base, FakeDb())
+    assert seen[0] == base + timedelta(seconds=5) and seen[1] == base + timedelta(seconds=500)
+    # and a family's own clock past 06:00 by then is outside the window
+    assert vrd.in_local_window({'timezone': 'America/New_York'}, seen[0])
+    assert not vrd.in_local_window({'timezone': 'America/New_York'}, base + timedelta(minutes=11))

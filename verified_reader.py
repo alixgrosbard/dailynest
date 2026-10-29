@@ -78,6 +78,7 @@ MAX_MSG_FAILS = 3           # a message that fails this often is flagged
 GATHER_CAP = 300
 HORIZON_DAYS = 60           # how far ahead the renderer shows events
 KEEP_RUNS = 20
+DECISIONS_KEEP = 2000        # per-message decisions kept (newest by day)
 
 FACT_FIELDS = ('start', 'end', 'time', 'place', 'deadline', 'repeat')
 # Facts that name a day, a clock or a place: only fresh, un-quoted words of
@@ -107,8 +108,8 @@ Rules:
 3. Deadline type copies the words: "by / due / no later than X" is "by"; "before X" is "before" (keep X as written,
    never subtract a day); "on X" is "on".
 4. Read each thread oldest to newest, and all mail by its Sent time. When a newer message changes, moves, cancels or
-   confirms something, the item takes the newer facts, keeps its I-label, and lists the change in "moved". A newer
-   message that leaves a fact out does not erase it. A change can arrive in a different thread from the original.
+   confirms something, the item takes the newer facts and keeps its I-label. A newer message that leaves a fact out
+   does not erase it. A change can arrive in a different thread from the original.
 5. Resolve tomorrow / this Friday / next week / a bare weekday from the Sent date of the message that says it, using
    the calendar strip. A Sent date, a reminder's own date, or a reply header ("On Tue, Oct 20 ... wrote") is never an
    event date.
@@ -120,7 +121,8 @@ Rules:
 9. Goal, hope, plan to, tentatively, TBD, pending, tryouts-not-yet-decided: certainty "planned". Quote the word.
 10. The same real-world thing as an existing item (reworded, rescheduled, reminded) uses that item's I-label, never
     a new N-label. Different kids or occasions are different items.
-11. Return every open item exactly once: "unchanged" when nothing new applies. "close" only when a message says done,
+11. Return ONLY items that are new or change (update, same_as, close, cancel). An open item you do not mention is
+    unchanged: never list it. "close" only when a message says done,
     received, paid, full, or over, or its day has passed with nothing left to do; "cancel" only on a message saying
     cancelled; quote it. Silence never closes. Her own sent reply that answers an ask (e.g. RSVP yes/no) closes that
     to-do (quote her words).
@@ -149,8 +151,7 @@ Rules:
 Answer with ONE JSON object only, no prose, in this shape:
 {"messages":[{"m":"M3","decision":"items","items":["I2","N1"]},{"m":"M4","decision":"no_kid_content","reason":"..."}],
  "items":[
-  {"ref":"I2","action":"unchanged"},
-  {"ref":"I5","action":"update", ...full current item fields below..., "moved":[{"field":"start","from":"2026-11-06","to":"2026-11-30","q_from":{"m":"M1","q":"..."},"q_to":{"m":"M9","q":"..."}}]},
+  {"ref":"I5","action":"update", "title":"...", ...only the facts that changed below..., "evidence":{"start":{"m":"M9","q":"..."}}},
   {"ref":"I7","action":"close"|"cancel","evidence":{"status":{"m":"M8","q":"..."}}},
   {"ref":"N1","action":"new"|"same_as","same_as":"I4"(only for same_as),
    "kind":"event"|"todo","title":"short title","kid":{KID_ENUM},
@@ -160,8 +161,8 @@ Answer with ONE JSON object only, no prose, in this shape:
    "event_of":"I6"|"N2"|null,"certainty":"confirmed"|"planned","note":"one short helpful line"|null,
    "evidence":{"start":{"m":"M3","q":"exact words"},"end":{...},"time":{...},"place":{...},"deadline":{...},"kid":{...},"repeat":{...}}}
  ]}
-For "update", give the item's full current fields and evidence for every fact (copy the old evidence for facts that
-did not change).
+For "update", give the title and ONLY the facts that changed, each with its evidence; a fact you leave out keeps its
+stored value.
 """
 
 COLD_NOTE = ('THIS IS AN OLDER-MAIL READ-BACK. The messages below are older mail, read once to build the list. '
@@ -302,6 +303,8 @@ class Ctx:
                 for w in re.findall(r'[a-z0-9]{3,}', norm(n)):
                     words.add(w)
         self.family_words = words
+        self.gather_end = None          # set by the default gather when it read only part of the gap
+        self.gather_unresolved = False  # the mail was too dense to read in slices
 
     def kid_aliases(self, name):
         """The kid's name and nicknames, normalized."""
@@ -338,7 +341,9 @@ def _is_ours(em):
         return addr.endswith('@dailynest.io')
 
 
-_ON_WROTE_RE = re.compile(r'^\s*>*\s*on .{0,120}wrote:', re.I | re.M)
+# Gmail wraps a long attribution over two lines ("On Mon, Oct 12 ... <a@b.com>\nwrote:"),
+# so the match runs across line breaks.
+_ON_WROTE_RE = re.compile(r'^[ \t>]*on\s.{0,200}?wrote:', re.I | re.M | re.S)
 
 
 def _cap_quoted_tail(prose, cap=QUOTED_TAIL_CAP):
@@ -465,10 +470,30 @@ def new_store(user_id='', email=''):
             'last_daily': None, 'runs': []}
 
 
+def _encrypt(text):
+    from token_manager import encrypt_token
+    return encrypt_token(text)
+
+
+def _decrypt(text):
+    from token_manager import decrypt_token
+    return decrypt_token(text)
+
+
+def _unpack(raw):
+    """The stored text for one app_state value: decrypted, or (a value
+    written before the store was encrypted) read as the JSON it is."""
+    if raw is None:
+        return None
+    if str(raw).lstrip().startswith('{'):
+        return raw
+    return _decrypt(raw)
+
+
 def _valid_store(raw):
     try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
+        data = json.loads(_unpack(raw))
+    except Exception:
         return None
     if isinstance(data, dict) and isinstance(data.get('items'), dict):
         return data
@@ -495,27 +520,24 @@ def load_store(user_id, email=''):
 
 
 def save_store(store):
-    """Store the family's list, keeping the previous good copy beside it."""
+    """Store the family's list, encrypted whole with the key the mail tokens
+    use, keeping the previous good copy (also encrypted) beside it. When it
+    cannot be encrypted nothing is written: the list holds quotes from her
+    mail, so it is never stored in the clear."""
     import app_state
     uid = store.get('user_id')
     if not uid:
         raise ValueError('store has no user id')
-    body = json.dumps(store, sort_keys=True, default=str)
+    body = _encrypt(json.dumps(store, sort_keys=True, default=str))
     key = STORE_KEY.format(uid=uid)
     current = app_state.get(key)
-    if current is not None and _valid_store(current) is not None:
-        app_state.set(STORE_PREV_KEY.format(uid=uid), current)
+    if current is not None:
+        good = _valid_store(current)
+        if good is not None:
+            app_state.set(STORE_PREV_KEY.format(uid=uid),
+                          current if not str(current).lstrip().startswith('{')
+                          else _encrypt(json.dumps(good, sort_keys=True, default=str)))
     app_state.set(key, body)
-
-
-def _encrypt(text):
-    from token_manager import encrypt_token
-    return encrypt_token(text)
-
-
-def _decrypt(text):
-    from token_manager import decrypt_token
-    return decrypt_token(text)
 
 
 def cache_put(user_id, m):
@@ -824,14 +846,46 @@ MOVE_WORDS = re.compile(
 _PROPOSAL_RE = re.compile(
     r"\b(could we|can we|should we|shall we|how about|what about|would (?:it|you|that)|"
     r"do you want|are you free|is it ok|would it be ok|works for you)\b", re.I)
-_WROTE_LINE = re.compile(r'^\s*>*\s*on .{0,120}wrote:', re.I)
 _FIELD_LINE = re.compile(r'^\s*>*\s*(from|sent|date|to|subject|cc):', re.I)
-_CUT_RE = re.compile(r'^(?:\s*>*\s*on .{0,120}wrote:|\s*-{2,}\s*original message\s*-{2,})', re.I | re.M)
+_ORIGINAL_MSG_RE = re.compile(r'^\s*-{2,}\s*original message\s*-{2,}', re.I | re.M)
+_UNDERSCORE_RULE_RE = re.compile(r'^[ \t]*_{4,}[ \t]*$', re.M)
 _FWD_MARK_RE = re.compile(r'forwarded message|begin forwarded message')
 _FWD_DATE_RE = re.compile(r'\b(?:date|sent):\s*(.{6,60}?)\s+(?:subject|to|from|cc|reply-to):')
 _FWD_FORMATS = ('%a, %b %d, %Y %I:%M %p', '%A, %B %d, %Y %I:%M %p', '%a, %b %d, %Y, %I:%M %p',
                 '%b %d, %Y %I:%M %p', '%B %d, %Y %I:%M %p', '%a, %d %b %Y %H:%M:%S %z',
                 '%a %b %d %Y %I:%M %p', '%m/%d/%Y %I:%M %p')
+
+
+def _quoted_cut(body):
+    """Offset in `body` where quoted reply text starts, or None. A cut is
+    the first of: an "On <date> ... wrote:" attribution (even when Gmail
+    wrapped it over two lines), "-----Original Message-----", a line of
+    four or more underscores, or an Outlook header block (three or more
+    consecutive From:/Sent:/To:/Subject:/Date:/Cc: lines). A header block
+    that follows a "Forwarded message" marker is a forward, which is a valid
+    source, so it is not a cut."""
+    cuts = []
+    for rx in (_ON_WROTE_RE, _ORIGINAL_MSG_RE, _UNDERSCORE_RULE_RE):
+        for hit in rx.finditer(body):
+            if rx is not _ON_WROTE_RE and _FWD_MARK_RE.search(
+                    norm(body[max(0, hit.start() - 300):hit.start()])):
+                continue
+            cuts.append(hit.start())
+            break
+    run, run_start, offset = 0, 0, 0
+    for line in body.splitlines(True):
+        if _FIELD_LINE.search(line):
+            if run == 0:
+                run_start = offset
+            run += 1
+            if run >= 3:
+                if not _FWD_MARK_RE.search(norm(body[max(0, run_start - 300):run_start])):
+                    cuts.append(run_start)
+                    break
+        elif line.strip():
+            run = 0
+        offset += len(line)
+    return min(cuts) if cuts else None
 
 
 def quote_ok(q, m):
@@ -844,11 +898,9 @@ def quote_ok(q, m):
         return False, 'no quote or message'
     if nq not in norm(msg_text(m)):
         return False, 'quote not in message'
-    lines = msg_text(m).splitlines()
+    lines = _ON_WROTE_RE.sub(' ', msg_text(m)).splitlines()
     keep = []
     for i, line in enumerate(lines):
-        if _WROTE_LINE.search(line):
-            continue
         if _FIELD_LINE.search(line):
             near = lines[max(0, i - 3): i + 4]
             if sum(1 for x in near if _FIELD_LINE.search(x)) >= 3:   # an email header block
@@ -861,10 +913,11 @@ def quote_ok(q, m):
 
 def in_quoted_block(q, m):
     """True when every occurrence of the quote sits in quoted reply text
-    (a "> ..." line, or anything after "On <date> ... wrote:")."""
+    (a "> ..." line, or anything after an "On <date> ... wrote:" line, an
+    Outlook header block or an underscore rule)."""
     body = msg_text(m)
-    cut = _CUT_RE.search(body)
-    head = body[:cut.start()] if cut else body
+    cut = _quoted_cut(body)
+    head = body[:cut] if cut is not None else body
     fresh = '\n'.join(l for l in head.splitlines() if not l.lstrip().startswith('>'))
     return norm(q) not in norm(fresh)
 
@@ -963,14 +1016,83 @@ def _utc(dt):
     return dt.astimezone(timezone.utc).isoformat()
 
 
+_BARE_CLOCK_RE = re.compile(
+    r'(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])(?!\s*[ap]\.?\s*m\b)'
+    r'(?!\s*(?:-|\u2013|\u2014|to|until)\s*\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\b)', re.I)
+# Whole weekday tokens, from a fixed table: nothing the model wrote is ever
+# put into a pattern.
+_WEEKDAY_TOKEN = {
+    'mon': r'\b(?:mon|monday)s?\b', 'tue': r'\b(?:tue|tues|tuesday)s?\b',
+    'wed': r'\b(?:wed|weds|wednesday)s?\b', 'thu': r'\b(?:thu|thur|thurs|thursday)s?\b',
+    'fri': r'\b(?:fri|friday)s?\b', 'sat': r'\b(?:sat|saturday)s?\b',
+    'sun': r'\b(?:sun|sunday)s?\b'}
+# A cue that makes the date right after it a deadline ("RSVP by Oct 14",
+# "due Friday"): at most two words may sit between the cue and the date.
+_DEADLINE_LEAD_RE = re.compile(
+    r'\b(?:by|due|rsvp|deadline|no later than)\b(?:\W+\w+){0,2}\W*$', re.I)
+
+
+def _repeat_weekdays(raw):
+    """The schedule's weekdays as 3-letter keys of the fixed table, in order,
+    no repeats. Empty (a refusal) for a missing list, a non-list, or any
+    entry that is not a weekday."""
+    if not isinstance(raw, list) or not raw:
+        return []
+    out = []
+    for w in raw:
+        key = str(w).strip().lower()[:3] if isinstance(w, str) else ''
+        if key not in _WEEKDAY_TOKEN:
+            return []
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def _only_as_deadline(qr, value, anchor):
+    """True when every place the quote writes `value` is governed by a
+    deadline cue ("RSVP by Oct 14" is a to-do's deadline, never the event's
+    day). A date the quote writes in a range or by a relative word that
+    cannot be placed is left alone."""
+    spans = []
+    for hit in date_reader.find_dates(qr, anchor=anchor):
+        if hit.get('date'):
+            spans.append((hit['start'], hit['start'] + len(hit['raw']), hit['date'][:10]))
+    for rx in sl._REL_PHRASES + (sl._BARE_WEEKDAY_RE,):
+        for hit in rx.finditer(qr):
+            if any(a < hit.end() and hit.start() < b for a, b, _d in spans):
+                continue
+            got = sl.quote_dates(hit.group(0), anchor)
+            if len(got) == 1:
+                spans.append((hit.start(), hit.end(), next(iter(got))))
+    spans.sort()
+    mine = [(a, b) for a, b, d in spans if d == value]
+    if not mine:
+        return False
+    prev_end = 0
+    governed = 0
+    for a, b, d in spans:
+        if d == value:
+            seg = re.split(r'[.!?;\n]', qr[prev_end:a])[-1]
+            if _DEADLINE_LEAD_RE.search(seg[-60:]):
+                governed += 1
+        prev_end = b
+    return governed == len(mine)
+
+
 def check_fact(fld, value, ev, msgs, mmap, ctx):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
     and the value is not empty. Pure: nothing is changed."""
     if value in (None, '', [], {}):
         return True, 'empty', None
-    if not isinstance(ev, dict) or not ev.get('m') or not ev.get('q'):
+    if not isinstance(ev, dict) or not isinstance(ev.get('m'), str) or not ev.get('m') \
+            or not isinstance(ev.get('q'), str) or not ev.get('q'):
         return False, 'no evidence', None
+    if fld == 'repeat':
+        if not isinstance(value, dict):
+            return False, 'repeat is not a schedule', None
+    elif not isinstance(value, str):
+        return False, f'{fld} is not text', None
     mid = mmap.get(ev['m'])
     m = msgs.get(mid)
     ok, why = quote_ok(ev['q'], m)
@@ -1002,11 +1124,13 @@ def check_fact(fld, value, ev, msgs, mmap, ctx):
                 return False, f'weekday {wm.group(1)} does not match {value}', None
         if fld == 'deadline' and not CUE.search(q):
             return False, 'deadline quote has no deadline word', None
+        if fld in ('start', 'end') and _only_as_deadline(qr, value, anchor):
+            return False, f'date {value} is a deadline in the quote, not the event day', None
     elif fld == 'time':
         mins = minutes(value)
-        bare = {(int(h) % 12) * 60 + int(mm) for h, mm in re.findall(r'\b(\d{1,2}):(\d{2})\b', qr)}
-        bare |= {(int(h) % 12) * 60 + int(mm or 0)
-                 for h, mm in re.findall(r'\b(\d{1,2})(?::(\d{2}))?\s*[-–]\s*\d', qr)}
+        # A bare H:MM is read both ways round the clock only when the quote
+        # states no AM/PM for it; "3:30 PM" never proves 3:30 AM.
+        bare = {(int(h) % 12) * 60 + int(mm) for h, mm in _BARE_CLOCK_RE.findall(qr)}
         if mins is None or (mins not in sl._clock_minutes(qr) and (mins % 720) not in bare):
             return False, f'time {value} not in quote', None
     elif fld == 'place':
@@ -1016,20 +1140,20 @@ def check_fact(fld, value, ev, msgs, mmap, ctx):
         if not words or hit / len(words) < 0.6:
             return False, 'place not in message', None
     elif fld == 'repeat':
-        if not isinstance(value, dict):
-            return False, 'repeat is not a schedule', None
-        wds = [str(w).lower()[:3] for w in (value.get('weekdays') or [])]
+        wds = _repeat_weekdays(value.get('weekdays'))
+        if not wds:
+            return False, 'repeat has no weekdays', None
         qd = sl.quote_dates(qr, anchor)
-        if wds and not all(re.search(r'\b' + w, q, re.I) for w in wds):
+        if not all(re.search(_WEEKDAY_TOKEN[w], q, re.I) for w in wds):
             # A weekly series quoted only as "Sept 20 - Nov 22": the start
             # date's own weekday is the proof.
             fd = value.get('from')
             ud = value.get('until')
             proven = False
-            if fd and len(wds) == 1:
+            if isinstance(fd, str) and len(wds) == 1:
                 try:
                     proven = date.fromisoformat(fd).strftime('%a').lower() == wds[0] and (
-                        fd in qd or (ud and ud in qd and
+                        fd in qd or (isinstance(ud, str) and ud in qd and
                                      date.fromisoformat(ud).strftime('%a').lower() == wds[0]))
                 except Exception:
                     proven = False
@@ -1037,6 +1161,7 @@ def check_fact(fld, value, ev, msgs, mmap, ctx):
                 return False, 'repeat weekdays not in quote', None
         # A bound the quote does not state is dropped, not guessed.
         value = dict(value)
+        value['weekdays'] = [w.capitalize() for w in wds]
         for bound in ('from', 'until'):
             if value.get(bound) and value[bound] not in qd:
                 value[bound] = None
@@ -1153,6 +1278,55 @@ def _title_tokens(title, ctx):
     return set(re.findall(r'[a-z]{4,}', norm(title))) - stop
 
 
+_TITLE_FILLER = {'with', 'from', 'this', 'that', 'your', 'about', 'after', 'their', 'have', 'will',
+                 'what', 'when', 'where', 'please'}
+
+
+def _title_words(title, ctx):
+    """The title's distinctive words; when every word is generic ("Practice",
+    "Birthday party") the plain words minus kid names and filler."""
+    toks = _title_tokens(title, ctx)
+    if toks:
+        return toks
+    stop = {norm(n) for n in ctx.names} | {norm(n) + 's' for n in ctx.names} | _TITLE_FILLER
+    return set(re.findall(r'[a-z]{4,}', norm(title))) - stop
+
+
+def _stem(word):
+    return word[:-1] if word.endswith('s') else word
+
+
+def _shares_title_word(title, text, ctx):
+    want = {_stem(w) for w in _title_words(title, ctx)}
+    have = {_stem(w) for w in re.findall(r'[a-z]{4,}', norm(text))}
+    return bool(want & have)
+
+
+def _in_item_thread(item, m, corpus):
+    """True when the message is one the item already points at, or sits in
+    the same email thread as one of them."""
+    mid, thread = m.get('id'), m.get('thread_id')
+    for sid in list(item.get('sources') or []) + list(item.get('mentions') or []):
+        if sid == mid:
+            return True
+        other = corpus.get(sid)
+        if other and thread and other.get('thread_id') == thread:
+            return True
+    return False
+
+
+def tied_to_item(item, m, q, ctx, corpus):
+    """Is this message's quoted sentence (or its subject) about this item?
+    It is when the sentence or subject shares a distinctive title word, or
+    the message is already one of the item's emails or in their thread."""
+    if not m:
+        return False
+    sentence = sentence_around(q, m) or str(q or '')
+    if _shares_title_word(item.get('title') or '', f"{sentence} {m.get('subject', '')}", ctx):
+        return True
+    return _in_item_thread(item, m, corpus)
+
+
 def _weekday_of(iso):
     try:
         return date.fromisoformat(iso).weekday()
@@ -1188,6 +1362,87 @@ def _add_mention(item, mid):
         del ms[:-MAX_SOURCES]
 
 
+_ITEM_TEXT_KEYS = ('ref', 'action', 'title', 'kind', 'certainty', 'note', 'same_as', 'event_of',
+                   'start', 'end', 'time', 'place')
+
+
+def _clean_item(a, log):
+    """One item of the reader's answer with its shapes checked, or None
+    (with a `rejected` entry) when it cannot be used. The answer is model
+    text: a label that is a list, a kid that is a number or evidence that is
+    a string must cost that one item, never the run."""
+    if not isinstance(a, dict):
+        log['rejected'].append(('?', 'item is not an object'))
+        return None
+    ref = a.get('ref')
+    if not isinstance(ref, str) or not ref:
+        log['rejected'].append(('?', 'item has no text label'))
+        return None
+    for key in _ITEM_TEXT_KEYS:
+        v = a.get(key)
+        if v is not None and not isinstance(v, str):
+            log['rejected'].append((ref, f'{key} is not text'))
+            return None
+    kid = a.get('kid')
+    if kid is not None and not isinstance(kid, str):
+        log['rejected'].append((ref, 'kid is not text'))
+        return None
+    dl = a.get('deadline')
+    if dl is not None and not (isinstance(dl, dict) and all(
+            dl.get(k) is None or isinstance(dl.get(k), str) for k in ('date', 'type'))):
+        log['rejected'].append((ref, 'deadline is not a date and a type'))
+        return None
+    rep = a.get('repeat')
+    if rep is not None and not (isinstance(rep, dict) and all(
+            rep.get(k) is None or isinstance(rep.get(k), str) for k in ('from', 'until'))):
+        log['rejected'].append((ref, 'repeat is not a schedule'))
+        return None
+    out = dict(a)
+    if out.get('kind') not in ('event', 'todo'):
+        out['kind'] = None
+    if out.get('certainty') not in ('confirmed', 'planned'):
+        out['certainty'] = None
+    ev = a.get('evidence')
+    if ev is not None and not isinstance(ev, dict):
+        log['rejected'].append((ref, 'evidence is not an object'))
+        return None
+    clean_ev = {}
+    for fld, e in (ev or {}).items():
+        if e is None:
+            continue
+        if isinstance(e, dict) and isinstance(e.get('m'), str) and isinstance(e.get('q'), str):
+            clean_ev[str(fld)] = e
+        else:
+            log['rejected'].append((ref, f'evidence for {fld} is malformed; treated as none'))
+    out['evidence'] = clean_ev
+    return out
+
+
+def _clean_message_decision(d):
+    if not isinstance(d, dict) or not isinstance(d.get('m'), str):
+        return None
+    out = dict(d)
+    out['decision'] = d.get('decision') if isinstance(d.get('decision'), str) else None
+    items = d.get('items')
+    out['items'] = [x for x in items if isinstance(x, str)] if isinstance(items, list) else []
+    out['reason'] = d.get('reason') if isinstance(d.get('reason'), str) else ''
+    return out
+
+
+def _clean_answer(answer, log):
+    if not isinstance(answer, dict):
+        return {'items': [], 'messages': []}
+    raw_items, raw_msgs = answer.get('items'), answer.get('messages')
+    if raw_items is not None and not isinstance(raw_items, list):
+        log['rejected'].append(('?', 'items is not a list'))
+        raw_items = []
+    if raw_msgs is not None and not isinstance(raw_msgs, list):
+        raw_msgs = []
+    items = [c for c in (_clean_item(a, log) for a in (raw_items or [])) if c is not None]
+    msgs = [c for c in (_clean_message_decision(d) for d in (raw_msgs or [])) if c is not None]
+    return {'items': items, 'messages': msgs}
+
+
 def apply_answer(store, maps, answer, corpus, as_of, ctx):
     """Check every fact in the reader's answer and write the result into the
     store. Returns a log. Nothing the reader says is trusted: a fact that
@@ -1203,12 +1458,9 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx):
     nlabel = {}
     seen_refs = set()
     touched = set()                    # ids of items created or updated this run
-    if not isinstance(answer, dict):
-        answer = {}
-    for a in answer.get('items') or []:
-        if not isinstance(a, dict):
-            continue
-        ref, act = str(a.get('ref') or ''), str(a.get('action') or '')
+    answer = _clean_answer(answer, log)
+    for a in answer['items']:
+        ref, act = a['ref'], str(a.get('action') or '')
         seen_refs.add(ref)
         if act == 'unchanged':
             continue
@@ -1309,6 +1561,26 @@ def _same_as_ok(target, a, ctx):
     return not (w1 is not None and w2 is not None and w1 != w2)
 
 
+_CLOSE_STATUS_RE = re.compile(
+    r"\b(?:done|completed?|received|submitted|paid|registered|confirmed|"
+    r"payment (?:received|made|processed|complete)|registration (?:is )?(?:complete|confirmed|received)|"
+    r"you(?:'re| are) (?:all set|registered|confirmed|signed up|enrolled)|all set|full|closed|sold out|"
+    r"filled|signed up|enrolled|booked|reserved|rsvp'?d|"
+    r"thank(?:s| you) for (?:your |the )?(?:rsvp|registration|payment|response|reply|form|submitting|"
+    r"signing|sending|order)|no longer needed|already (?:did|done|sent|paid|signed|returned)|"
+    r"is over|has ended|unsubscribe\w*|remove me|not interested)\b", re.I)
+# Her own sent reply is the action: it needs a reply-shaped word, and the tie
+# to the item below.
+_OWNER_REPLY_RE = re.compile(
+    r"\b(?:yes|yep|yeah|sure|we(?:'ll| will)|i(?:'ll| will)|will|can|count (?:us|me) in|attend\w*|"
+    r"coming|going|there|sorry|unable|decline\w*|regret|can't|cannot|sent|attached|signed|submitted|"
+    r"paid|done|confirm\w*|register\w*|booked|thank(?:s| you)|unsubscribe\w*|remove me|"
+    r"not interested)\b", re.I)
+_CANCEL_STATUS_RE = re.compile(
+    r"\b(?:cancel\w*|postpon\w*|called off|no longer (?:happening|being held|taking place)|"
+    r"(?:will )?not (?:be )?(?:held|happening|taking place))\b", re.I)
+
+
 def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     items = store['items']
     iid = imap.get(ref)
@@ -1316,17 +1588,31 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     if item is None:
         log['rejected'].append((ref, f'{act} of an unknown item'))
         return
-    ev = (a.get('evidence') or {}).get('status') or {}
-    m = corpus.get(mmap.get(ev.get('m')))
-    ok, why = quote_ok(ev.get('q'), m)
+    ev = (a.get('evidence') or {}).get('status')
+    ev = ev if isinstance(ev, dict) else {}
+    q = ev.get('q') if isinstance(ev.get('q'), str) else ''
+    label = ev.get('m') if isinstance(ev.get('m'), str) else ''
+    m = corpus.get(mmap.get(label))
+    ok, why = quote_ok(q, m)
     if ok and m.get('ours'):
         ok, why = False, 'our own letter is never evidence'
-    if ok and in_quoted_block(ev['q'], m):
+    if ok and in_quoted_block(q, m):
         ok, why = False, 'quote is only inside quoted text'
-    if ok and quote_in_question(ev['q'], m) and (act == 'cancel' or not is_owner_sender(m.get('from'), ctx)):
+    owner = bool(ok and is_owner_sender(m.get('from'), ctx))
+    if ok and quote_in_question(q, m) and (act == 'cancel' or not owner):
         # Her own reply may close a to-do even when it is worded as an offer
         # ("I can chat at 12 if that works"); nobody's question cancels anything.
         ok, why = False, 'a question cannot close or cancel anything'
+    if ok:
+        # The quote must SAY the thing happened, and be about THIS item.
+        if act == 'cancel':
+            said = _CANCEL_STATUS_RE.search(q)
+        else:
+            said = _CLOSE_STATUS_RE.search(q) or (owner and _OWNER_REPLY_RE.search(q))
+        if not said:
+            ok, why = False, 'the quote does not say it is ' + ('canceled' if act == 'cancel' else 'done')
+        elif not tied_to_item(item, m, q, ctx, corpus):
+            ok, why = False, 'the quote is not about this item'
     if ok:
         times = [f.get('msg_time') for f in (item.get('facts') or {}).values() if f]
         if times and _utc(m['when']) < min(times):
@@ -1341,10 +1627,10 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
         item['status'] = 'done' if act == 'close' else 'cancelled'
         item['closed_on'] = today
         item['closed_by'] = 'email'
-        item['close_quote'] = {'msg_id': m['id'], 'quote': ev['q'], 'msg_time': _utc(m['when'])}
-        item.setdefault('history', []).append({'on': today, 'action': act, 'q': ev['q'][:160]})
+        item['close_quote'] = {'msg_id': m['id'], 'quote': q, 'msg_time': _utc(m['when'])}
+        item.setdefault('history', []).append({'on': today, 'action': act, 'q': q[:160]})
     _add_source(item, m['id'], 'close' if act == 'close' else 'cancel')
-    log['closed'].append((item['title'], act, ev.get('q')))
+    log['closed'].append((item['title'], act, q))
 
 
 def _exact_duplicate(items, rec):
@@ -1404,7 +1690,6 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
     values = {'start': a.get('start'), 'end': a.get('end'), 'time': a.get('time'),
               'place': a.get('place'), 'deadline': (dl or {}).get('date'),
               'repeat': a.get('repeat') or None}
-    moved_fields = {str(mv.get('field')) for mv in (a.get('moved') or []) if isinstance(mv, dict)}
     old_facts = (old or {}).get('facts') or {}
     facts = {}
     certainty = a.get('certainty') or (old or {}).get('certainty') or 'confirmed'
@@ -1436,9 +1721,17 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
                 log['rejected'].append((title, f'{fld} change cites an OLDER email; kept old'))
                 facts[fld] = old_rec
                 continue
-            stated = (fld in moved_fields or MOVE_WORDS.search(rec['quote'])
-                      or fld == 'repeat')
-            if fld in ('start', 'end', 'time', 'place', 'deadline') and not stated:
+            # A move counts as stated only when the quote itself says so (the
+            # reader's own "moved" claim is not evidence), and a changed fact
+            # must come from words about THIS item.
+            src_msg = corpus.get(rec['msg_id']) or {}
+            tied = tied_to_item(old, src_msg, rec['quote'], ctx, corpus)
+            stated = bool(MOVE_WORDS.search(rec['quote']))
+            if fld == 'repeat' and not tied:
+                log['rejected'].append((title, 'repeat change is not tied to this item; kept old'))
+                facts[fld] = old_rec
+                continue
+            if fld in ('start', 'end', 'time', 'place', 'deadline') and not (stated and tied):
                 log['unsure_moves'].append((title, fld, old_rec.get('value'), val))
                 certainty = 'planned'
                 note = (note + ' ' if note else '') + f'A later email may have changed the {fld}; not confirmed.'
@@ -1504,8 +1797,6 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log):
 def _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx, today, log):
     decisions = store.setdefault('decisions', {})
     for d in answer.get('messages') or []:
-        if not isinstance(d, dict):
-            continue
         mid = mmap.get(d.get('m'))
         m = corpus.get(mid)
         if not mid or not m:
@@ -1531,17 +1822,33 @@ def _record_decisions(store, answer, mmap, imap, nlabel, seen_refs, corpus, ctx,
         else:
             continue
         log['decided'].append(mid)
+    prune_decisions(store)
+
+
+def prune_decisions(store, keep=DECISIONS_KEEP):
+    """Keep the newest `keep` per-message decisions (by the day they were
+    made); the rest are only history. Returns how many were dropped."""
+    decisions = store.get('decisions') or {}
+    if len(decisions) <= keep:
+        return 0
+    ranked = sorted(decisions, key=lambda k: ((decisions[k] or {}).get('on') or '', k))
+    drop = ranked[:len(decisions) - keep]
+    for k in drop:
+        decisions.pop(k, None)
+    return len(drop)
 
 
 # ---------------------------------------------------------------------------
 # The cursor: only moves past messages the reader gave a decision on
 # ---------------------------------------------------------------------------
 
-def advance_cursor(store, corpus, new_ids, decided):
+def advance_cursor(store, corpus, new_ids, decided, count_failures=True):
     """Walk the new mail oldest to newest and move the cursor past every
     message that got a decision. The first undecided message stops the walk
     (it counts a failure); one that has failed MAX_MSG_FAILS times is
-    flagged and passed, never retried forever. Returns
+    flagged and passed, never retried forever. `count_failures=False` is for
+    an answer that was cut off: the walk still stops at the first undecided
+    message, but nobody is blamed for it. Returns
     {'cursor', 'passed', 'stopped_at', 'flagged'}."""
     fails = store.setdefault('fails', {})
     decided = set(decided)
@@ -1553,6 +1860,9 @@ def advance_cursor(store, corpus, new_ids, decided):
             fails.pop(mid, None)
             passed += 1
             continue
+        if not count_failures:
+            stopped = mid
+            break
         fails[mid] = fails.get(mid, 0) + 1
         if fails[mid] >= MAX_MSG_FAILS:
             flagged.append(mid)
@@ -1807,12 +2117,14 @@ def render_letter(db, user_id, parsed, now_local):
     no-persist, no-send render (strict shadow). Returns
     (html, text, subject, write_attempts)."""
     import oneshot_digest as od
-    guarded = db
     try:
         from digest_policy_gate import _ReadOnlyDb
-        guarded = _ReadOnlyDb(db)
-    except Exception:
-        pass
+    except Exception as e:
+        # Never fall back to the real database: a render that cannot be
+        # fenced does not run.
+        raise RuntimeError('the read-only database guard is unavailable; '
+                           'refusing to render against the live database') from e
+    guarded = _ReadOnlyDb(db)
     html, text, subject = od.render_oneshot_html(
         guarded, user_id, parsed, now=now_local, strict_shadow=True)
     return html, text, subject, list(getattr(guarded, 'attempts', []) or [])
@@ -1937,8 +2249,39 @@ def parse_answer(text):
 # The inbox copy: gather, fetch originals, plan the cold read
 # ---------------------------------------------------------------------------
 
-def _default_gather_new(ctx, store, now_utc, children=None):
+GATHER_ATTEMPTS = 10            # fetches one gather may make while it narrows a capped window
+
+
+def _gmail_without_vision(user_id):
+    """A Gmail client for the gather that never calls a vision model: the
+    one model call of a tick is the reader's. PDF text, calendar invites and
+    Word/Excel text still come through; a picture is left unread."""
     import oneshot_digest as od
+    from auth import get_user_credentials
+    from gmail_client import GmailClient
+    creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(f'Could not load OAuth credentials for user {user_id}. Please re-authenticate.')
+    gmail = GmailClient(credentials=creds)
+    od._bind_mailbox_user(gmail, user_id)
+    gmail._no_vision_ocr = True
+    return gmail
+
+
+def _naive_local(dt):
+    """`_fetch_window_emails` takes its clock as a naive local datetime."""
+    return datetime.fromtimestamp(dt.timestamp())
+
+
+def _default_gather_new(ctx, store, now_utc, children=None):
+    """New mail since the cursor. Gmail lists newest first and the window
+    keeps only GATHER_CAP messages, so a window with more than that has lost
+    its OLDEST mail. When that happens the window is narrowed from the cursor
+    forward (the older half first; an empty older slice is skipped over) until
+    a slice fits. `ctx.gather_end` then says how far this read reaches: the
+    caller treats nothing after it as new and moves the cursor no further."""
+    import oneshot_digest as od
+    ctx.gather_end, ctx.gather_unresolved = None, False
     cursor = store.get('cursor')
     days = 2
     if cursor:
@@ -1946,22 +2289,43 @@ def _default_gather_new(ctx, store, now_utc, children=None):
         if c.tzinfo is None:
             c = c.replace(tzinfo=timezone.utc)
         days = min(COLD_DAYS, max(2, math.ceil((now_utc - c).total_seconds() / 86400.0) + 1))
-    emails = od._fetch_window_emails(
-        ctx.user_id, days, cap=GATHER_CAP,
-        exclude_email=lambda email: od._is_roundup_email(email, ctx.email))
+    gmail = _gmail_without_vision(ctx.user_id)
+    lo, hi = now_utc - timedelta(days=days), now_utc
+    emails = []
+    for _attempt in range(GATHER_ATTEMPTS):
+        kwargs = dict(cap=GATHER_CAP, gmail_client=gmail,
+                      exclude_email=lambda email: od._is_roundup_email(email, ctx.email))
+        if hi < now_utc:
+            kwargs.update(before_days=0, now=_naive_local(hi))
+        emails = od._fetch_window_emails(
+            ctx.user_id, (hi - lo).total_seconds() / 86400.0, **kwargs)
+        ctx.gather_unresolved = False
+        if len(emails) >= GATHER_CAP:
+            ctx.gather_unresolved = True
+            hi = lo + (hi - lo) / 2                    # too much: the older half first
+        elif not emails and hi < now_utc:
+            lo, hi = hi - timedelta(seconds=1), now_utc   # nothing there: move forward
+        else:
+            break
+    if hi < now_utc:
+        ctx.gather_end = hi
     return _augment(emails, ctx)
 
 
 def _default_gather_cold(ctx, today_iso):
     import oneshot_digest as od
-    emails = od.gather_may1_emails(ctx.user_id, as_of=today_iso)
+    emails = od.gather_lookback_emails(
+        ctx.user_id, as_of=today_iso, days=COLD_DAYS, extra_query=od.ENROLLMENT_GMAIL_QUERY,
+        matcher=od._is_enrollment_mail, label='verified-cold',
+        gmail_client=_gmail_without_vision(ctx.user_id))
     return _augment(emails, ctx)
 
 
 def _augment(emails, ctx):
     try:
         import oneshot_digest as od
-        return od._augment_gathered_emails(emails, children=ctx.children, one_brain=True)
+        return od._augment_gathered_emails(emails, children=ctx.children, one_brain=True,
+                                           invite_cards=False)
     except Exception as e:
         _log(f'augment skipped (non-fatal): {type(e).__name__}')
         return emails
@@ -2047,10 +2411,13 @@ def plan_cold_batches(msgs, ctx, budget=None, max_emails=None):
     max_emails = max_emails or COLD_MAX_EMAILS
     pool = [m for m in msgs.values() if not m.get('ours')]
     dropped = 0
+    dropped_from = None
     if len(pool) > max_emails:
         ranked = sorted(pool, key=lambda m: (-_relevance(m, ctx), m['when']))
         keep = {m['id'] for m in ranked[:max_emails]}
         dropped = len(pool) - len(keep)
+        left_out = [m for m in pool if m['id'] not in keep]
+        dropped_from = _utc(min(m['when'] for m in left_out))
         pool = [m for m in pool if m['id'] in keep]
     threads = {}
     for m in pool:
@@ -2067,7 +2434,9 @@ def plan_cold_batches(msgs, ctx, budget=None, max_emails=None):
         size += sz
     if cur:
         batches.append(cur)
-    return batches, {'messages': len(pool), 'dropped_for_cap': dropped, 'batches': len(batches)}
+    batch_from = [_utc(min(msgs[i]['when'] for i in b)) for b in batches]
+    return batches, {'messages': len(pool), 'dropped_for_cap': dropped, 'batches': len(batches),
+                     'dropped_from': dropped_from, 'batch_from': batch_from}
 
 
 # ---------------------------------------------------------------------------
@@ -2088,7 +2457,7 @@ def store_summary(store):
 
 def _apply_report(report, log):
     for key in ('new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup',
-                'omitted_open', 'undecided_new_msgs', 'unsure_moves', 'weak_skips',
+                'undecided_new_msgs', 'unsure_moves', 'weak_skips',
                 'resurfaced', 'kid_blanked', 'corrected'):
         report[key] = len(log.get(key) or [])
     report['blanked'] = [list(map(str, b)) for b in (log.get('blanked') or [])][:60]
@@ -2109,7 +2478,9 @@ def _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, user_
     try:
         answer = parse_answer(res.get('text'))
     except Exception as e:
-        report['error'] = f'the reader answer was unreadable: {type(e).__name__}: {str(e)[:120]}'
+        # Only the kind of failure is kept: the text of a parse error can quote the answer.
+        report['error'] = f'the reader answer was unreadable: {type(e).__name__}'
+        report['unreadable_answer'] = True
         return None
     if res.get('stop_reason') == 'max_tokens':
         report['truncated_answer'] = True
@@ -2118,33 +2489,52 @@ def _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, user_
     return log
 
 
+def _earliest(*isos):
+    got = [i for i in isos if i]
+    return min(got) if got else None
+
+
 def _cold_step(db, store, ctx, as_of, now_utc, report, *, gather_cold, fetch_original, reader):
     cold = store.setdefault('cold', {'status': 'pending'})
-    plan_msgs = None
     if cold.get('status') == 'pending':
+        # Planning is its own tick: the Gmail read-back is the heavy part, and
+        # a tick makes at most one model call, which the first batch will use.
         emails = (gather_cold or _default_gather_cold)(ctx, as_of.date().isoformat())
         msgs, skipped = usable_messages(emails, ctx)
-        plan_msgs = msgs
         batches, info = plan_cold_batches(msgs, ctx)
         cached = 0
         for m in msgs.values():
             if any(m['id'] in b for b in batches) and cache_put(ctx.user_id, m):
                 store.setdefault('cached', {})[m['id']] = as_of.date().isoformat()
                 cached += 1
+        # Mail this read will not look at must not be walked past by the cursor.
+        recent_cut = as_of - timedelta(days=30)
+        recent_n = sum(1 for m in msgs.values() if m['when'] >= recent_cut) + skipped.get('ours', 0)
+        recent_capped = recent_n >= _recent_cap()
         cold.clear()
         cold.update({'status': 'running', 'planned_at': _utc(as_of), 'batches': batches,
-                     'next': 0, 'attempts': {}, 'plan': dict(info, skipped=skipped, cached=cached)})
+                     'next': 0, 'attempts': {}, 'batch_from': info.get('batch_from') or [],
+                     'unread_from': _earliest(info.get('dropped_from'),
+                                              _utc(recent_cut) if recent_capped else None),
+                     'plan': {k: v for k, v in dict(info, skipped=skipped, cached=cached).items()
+                              if k not in ('batch_from', 'dropped_from')}})
         report['cold_plan'] = cold['plan']
         if cached < sum(len(b) for b in batches):
             report.setdefault('warnings', []).append(
                 'some originals could not be cached; their batch will read what was cached')
+            for n, b in enumerate(batches):
+                if any(not cache_get(ctx.user_id, i, ctx.tz) for i in b):
+                    cold['unread_from'] = _earliest(cold['unread_from'], (cold['batch_from'] or [None] * (n + 1))[n])
         if not batches:
             cold['status'] = 'done'
-            store['cursor'] = cold['planned_at']
+            store['cursor'] = _cold_cursor(cold)
             save_store(store)
             report['note'] = 'nothing to read back'
             return
         save_store(store)
+        report['cold_batch'] = f'0 of {len(batches)}'
+        report['note'] = 'planned the read-back; the first batch is read on the next step'
+        return
     idx = int(cold.get('next', 0))
     batches = cold.get('batches') or []
     report['cold_batch'] = f'{idx + 1} of {len(batches)}'
@@ -2153,13 +2543,14 @@ def _cold_step(db, store, ctx, as_of, now_utc, report, *, gather_cold, fetch_ori
     save_store(store)                           # an attempt that dies still counts
     if attempts[str(idx)] > MAX_MSG_FAILS:
         cold.setdefault('skipped_batches', []).append(idx)
+        _note_unread_batch(cold, idx)
         report['warnings'] = report.get('warnings', []) + [f'cold batch {idx + 1} skipped after repeated failures']
         _finish_cold_batch(store, cold, idx, as_of)
         save_store(store)
         return
     corpus = {}
     for mid in batches[idx]:
-        m = (plan_msgs or {}).get(mid) or cache_get(ctx.user_id, mid, ctx.tz)
+        m = cache_get(ctx.user_id, mid, ctx.tz)
         if m is not None:
             corpus[mid] = m
     report['cold_messages'] = {'planned': len(batches[idx]), 'readable': len(corpus)}
@@ -2167,6 +2558,7 @@ def _cold_step(db, store, ctx, as_of, now_utc, report, *, gather_cold, fetch_ori
         report.setdefault('warnings', []).append(
             f'{len(batches[idx]) - len(corpus)} cached originals could not be read back; '
             'they are left out of this batch')
+        _note_unread_batch(cold, idx)
     fetch_sources(store, corpus, ctx, as_of, fetch_original)
     parent_lines = []
     text, maps = build_bundle_fit(store, corpus, [i for i in batches[idx] if i in corpus], as_of, ctx,
@@ -2183,6 +2575,10 @@ def _cold_step(db, store, ctx, as_of, now_utc, report, *, gather_cold, fetch_ori
     if log is None:
         save_store(store)
         return
+    if maps.get('deferred_new'):
+        # The bundle was too big: the newest mail of this batch was left out.
+        report['deferred_new'] = len(maps['deferred_new'])
+        _note_unread_batch(cold, idx)
     report['undecided_cold'] = [corpus[m]['subject'][:80] for m in maps['new']
                                 if m not in set(log['decided']) and m in corpus][:20]
     record_message_meta(store, corpus)
@@ -2191,13 +2587,53 @@ def _cold_step(db, store, ctx, as_of, now_utc, report, *, gather_cold, fetch_ori
     save_store(store)
 
 
+def _recent_cap():
+    try:
+        import oneshot_digest as od
+        return int(od.DEEP_SCAN_RECENT_CAP)
+    except Exception:
+        return 200
+
+
+def _note_unread_batch(cold, idx):
+    """A batch that was skipped or only partly read leaves its oldest mail
+    unread: the cursor must not end up past it."""
+    starts = cold.get('batch_from') or []
+    if idx < len(starts):
+        cold['unread_from'] = _earliest(cold.get('unread_from'), starts[idx])
+
+
+def _cold_cursor(cold):
+    """Where the cursor lands when the read-back ends: the day it was planned,
+    unless some older mail was never read, in which case one second before it
+    (so the daily read picks that mail up)."""
+    planned = cold.get('planned_at')
+    unread = cold.get('unread_from')
+    if not unread:
+        return planned
+    try:
+        back = datetime.fromisoformat(unread) - timedelta(seconds=1)
+        return _earliest(planned, back.astimezone(timezone.utc).isoformat())
+    except Exception:
+        return planned
+
+
 def _finish_cold_batch(store, cold, idx, as_of):
     cold['next'] = idx + 1
     if cold['next'] >= len(cold.get('batches') or []):
         cold['status'] = 'done'
-        store['cursor'] = cold.get('planned_at')
+        store['cursor'] = _cold_cursor(cold)
         expire_over_items(store, as_of.date())
         prune_cache(store, as_of)
+
+
+def _reach(store, end):
+    """A slice that was read in full (nothing in it left undecided) has seen
+    every message up to its end, so the cursor may stand there."""
+    cur = store.get('cursor')
+    here = _utc(end)
+    if not cur or here > cur:
+        store['cursor'] = here
 
 
 def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fetch_original,
@@ -2214,14 +2650,26 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
     except Exception as e:
         _log(f'parent actions unreadable (non-fatal): {type(e).__name__}')
     report['parent_closed'] = mark_parent_decisions(store, actions, local_date)
+    ctx.gather_end, ctx.gather_unresolved = None, False
     emails = (gather_new or _default_gather_new)(ctx, store, now_utc)
+    if ctx.gather_unresolved:
+        # Even a thin slice held more mail than one read can take: reading the
+        # newest of it would walk the cursor past mail nobody saw.
+        report['error'] = 'too much mail in one window to read safely; nothing was read'
+        return
     gathered, skipped = usable_messages(emails, ctx)
     cursor = datetime.fromisoformat(store['cursor']) if store.get('cursor') else None
     if cursor is not None and cursor.tzinfo is None:
         cursor = cursor.replace(tzinfo=timezone.utc)
+    seen = store.get('decisions') or {}
+    end = ctx.gather_end
     new = {k: m for k, m in gathered.items()
-           if cursor is None or m['when'].astimezone(timezone.utc) > cursor}
+           if (cursor is None or m['when'].astimezone(timezone.utc) > cursor)
+           and (end is None or m['when'].astimezone(timezone.utc) <= end)
+           and k not in seen}
     corpus = dict(gathered)
+    if end is not None:
+        report['gather'] = {'read_until': _utc(end), 'more_mail_waiting': True}
     report['emails'] = {'gathered': len(gathered), 'new': len(new), 'skipped': skipped}
     src = fetch_sources(store, corpus, ctx, as_of, fetch_original)
     report['sources'] = {k: (v if not isinstance(v, list) else len(v)) for k, v in src.items()}
@@ -2235,16 +2683,22 @@ def _daily_step(db, store, ctx, as_of, now_utc, report, *, force, gather_new, fe
             report['deferred_new'] = len(maps['deferred_new'])
         log = _read_and_apply(store, maps, corpus, ctx, as_of, text, reader, report, ctx.user_id)
         if log is None:
-            # An unreadable answer counts a failure against each new message;
-            # one that fails MAX_MSG_FAILS times is flagged and passed.
-            adv = advance_cursor(store, corpus, maps['new'], set())
-            report['cursor'] = adv
+            # An answer that cannot be read says nothing about any message: no
+            # failure is counted against them and the cursor stays where it is
+            # (the day's own attempt count bounds the retries).
             save_store(store)
             return
-        adv = advance_cursor(store, corpus, maps['new'], log['decided'])
+        # An answer cut off at the token limit parsed, but the messages it never
+        # reached were not decided by anyone: stop there without blaming them.
+        adv = advance_cursor(store, corpus, maps['new'], log['decided'],
+                             count_failures=not report.get('truncated_answer'))
         report['cursor'] = adv
+        if end is not None and adv['stopped_at'] is None:
+            _reach(store, end)
     else:
         report['reader'] = 'skipped: no new mail'
+        if end is not None:
+            _reach(store, end)
     record_message_meta(store, corpus)
     remember_cached(store, corpus, as_of)
     report['cache_pruned'] = prune_cache(store, as_of)
@@ -2332,11 +2786,87 @@ def _run_tag(user_email):
     return sl._run_tag(user_email)
 
 
+_REASON_CODES = (
+    (r'^no evidence', 'no_evidence'), (r'^quote not in message', 'quote_not_in_message'),
+    (r'^quote sits in a reply', 'quote_in_reply_header'), (r'^quote is only inside', 'quote_only_quoted'),
+    (r'^her own sent words', 'own_words'), (r'^a question or proposal', 'question'),
+    (r'^our own letter', 'our_letter'), (r'^weekday ', 'weekday_mismatch'),
+    (r'^deadline quote has no', 'no_deadline_word'), (r'is a deadline in the quote', 'deadline_not_event_day'),
+    (r'^place not in message', 'place_not_in_message'), (r'^repeat', 'repeat_not_proven'),
+    (r'^time .* not in quote', 'time_not_in_quote'), (r'^date .* not read from quote', 'date_not_in_quote'),
+    (r'is not text$', 'not_text'))
+
+
+def reason_code(why):
+    """A fixed word for why a fact failed its check. The reason text itself
+    can carry the fact's value or the quote, so the saved report keeps only
+    this code."""
+    low = str(why or '')
+    for pattern, code in _REASON_CODES:
+        if re.search(pattern, low):
+            return code
+    return 'other'
+
+
+_REPORT_KEEP = (
+    'user', 'user_id', 'execute', 'model', 'at', 'ok', 'stage', 'local_date', 'seconds', 'reader_seconds',
+    'stop_reason', 'usage', 'prompt_chars', 'messages_shown', 'deferred_new', 'rows', 'expired',
+    'parent_closed', 'emails', 'sources', 'cold_batch', 'cold_plan', 'cold_messages', 'cache_pruned',
+    'truncated_answer', 'unreadable_answer', 'note', 'dry_run', 'skipped', 'reader', 'gather',
+    'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',
+    'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'store', 'store_after')
+
+
+def scrub_report(report):
+    """The run report as it is SAVED: counts, ids and fixed codes only.
+    Never a quote, subject, sender, title or the value of a blanked fact."""
+    out = {k: report[k] for k in _REPORT_KEEP if k in report}
+    if report.get('error'):
+        out['error'] = str(report['error'])[:160]
+    out['blanked'] = [{'field': b[1], 'why': reason_code(b[3])}
+                      for b in (report.get('blanked') or []) if isinstance(b, (list, tuple)) and len(b) >= 4]
+    out['rejected'] = len(report.get('rejected') or [])
+    cur = report.get('cursor')
+    if isinstance(cur, dict):
+        out['cursor'] = {k: cur.get(k) for k in ('cursor', 'passed', 'stopped_at')}
+        out['cursor']['flagged'] = len(cur.get('flagged') or [])
+    cons = report.get('conservation')
+    if isinstance(cons, dict):
+        out['conservation'] = {'rows': cons.get('rows'), 'printed': cons.get('printed'),
+                               'deferred': len(cons.get('deferred') or []),
+                               'unaccounted': len(cons.get('unaccounted') or []), 'ok': cons.get('ok')}
+    out['write_attempts'] = len(report.get('write_attempts') or [])
+    out['warnings'] = len(report.get('warnings') or []) if isinstance(report.get('warnings'), list) else 0
+    out['undecided_cold'] = len(report.get('undecided_cold') or [])
+    return out
+
+
+def scrub_store(store):
+    """The item store as it is SAVED beside the report: item ids with their
+    kind, status, dates and which facts exist; counts for the rest. No
+    titles, quotes, subjects or senders."""
+    items = {}
+    for iid, it in (store.get('items') or {}).items():
+        items[iid] = {
+            'kind': it.get('kind'), 'status': it.get('status'), 'certainty': it.get('certainty'),
+            'first_seen': it.get('first_seen'), 'closed_on': it.get('closed_on'),
+            'facts': sorted(k for k, f in (it.get('facts') or {}).items() if f),
+            'sources': list(it.get('sources') or []), 'moves': len(it.get('moves') or [])}
+    cold = store.get('cold') or {}
+    return {'version': store.get('version'), 'cursor': store.get('cursor'), 'last_daily': store.get('last_daily'),
+            'cold': {'status': cold.get('status'), 'next': cold.get('next', 0),
+                     'batches': len(cold.get('batches') or []),
+                     'skipped_batches': list(cold.get('skipped_batches') or [])},
+            'items': items, 'flagged_msgs': {k: (v or {}).get('fails') for k, v in
+                                             (store.get('flagged_msgs') or {}).items()},
+            'cached': len(store.get('cached') or {}), 'runs': list(store.get('runs') or [])}
+
+
 def save_artifacts(user_email, report, store=None, now=None):
     """Store the letter's HTML (listed under /admin/oneshot-shadows) and one
     JSON next to it (`<stamp>_<family>.verified.json`: the run report and a
-    snapshot of the item store). Returns {'html': where, 'json': where}.
-    Never raises."""
+    snapshot of the item store, both scrubbed to counts and ids). Returns
+    {'html': where, 'json': where}. Never raises."""
     out = {}
     report = dict(report)
     html = report.pop('_html', None)
@@ -2349,15 +2879,13 @@ def save_artifacts(user_email, report, store=None, now=None):
             out['html'] = od.save_shadow_artifact(
                 user_email, '[verified reader] ' + subject, html)
         stamp = (now or datetime.now()).strftime('%Y-%m-%dT%H%M%S')
-        snapshot = None
-        if store is not None:
-            snapshot = {k: v for k, v in store.items() if k not in ('senders', 'decisions', 'fails')}
+        snapshot = scrub_store(store) if store is not None else None
         key = f'{od.SHADOW_REPORT_NAMESPACE}/{stamp}_{_run_tag(user_email)}.verified.json'
         out['json'] = report_store.put(
-            key, json.dumps({'report': report, 'store': snapshot}, sort_keys=True, default=str),
+            key, json.dumps({'report': scrub_report(report), 'store': snapshot}, sort_keys=True, default=str),
             'application/json', fallback_dir=od.shadow_artifact_dir())
     except Exception as e:
-        _log(f'artifacts not saved (non-fatal): {type(e).__name__}: {e}')
+        _log(f'artifacts not saved (non-fatal): {type(e).__name__}')
     return out
 
 

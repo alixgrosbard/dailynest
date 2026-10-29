@@ -25274,8 +25274,9 @@ def admin_verified_reader():
            /admin/verified-reader?key=...&user=EMAIL&execute=1
                run ONE step now on a background thread (a cold batch, or
                the day's read): dry by default. &force=1 re-reads a day
-               already read. Emails nobody. Needs the admin key and an
-               allowlisted family; it does not need the flag.
+               already read. Emails nobody. Needs the admin key, an
+               allowlisted family, the flag on and the overnight quiet
+               clock open; &force_hours=1 overrides the flag and the clock.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -25304,10 +25305,16 @@ def admin_verified_reader():
             for n in info.get('letters', [])]
         return jsonify(info)
     force = request.args.get('force', '') == '1'
+    force_hours = request.args.get('force_hours', '') == '1'
+    refusal = vrd.manual_run_refusal(force_hours=force_hours)
+    if refusal:
+        info['execute'] = False
+        info['refused'] = refusal
+        return jsonify(info), 409
 
     def _run():
         try:
-            out = vrd.run_now(Database(), email, force=force)
+            out = vrd.run_now(Database(), email, force=force, force_hours=force_hours)
             print(f'[verified-reader] admin run for {email}: ok={out.get("ok")} '
                   f'stage={out.get("stage")} error={out.get("error")}')
         except Exception as e:  # noqa: BLE001

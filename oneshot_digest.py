@@ -6270,7 +6270,8 @@ def _link_augment_budget_seconds():
     return v if v > 0 else 0.0
 
 
-def _augment_gathered_emails(emails, children=None, one_brain=False):
+def _augment_gathered_emails(emails, children=None, one_brain=False,
+                             invite_cards=True):
     """link_fetcher in Gather. Camp bytes often already ride in from
     gmail_client._get_email_details; newsletter follow is the scanner-side
     gap this path would otherwise miss. Fail-soft.
@@ -6314,10 +6315,11 @@ def _augment_gathered_emails(emails, children=None, one_brain=False):
             except Exception as e:
                 print(f'[oneshot] camp-link augment skipped: {e}')
         try:
-            import invite_card
-            body = invite_card.augment_body_with_invite_card(
-                body, sender=sender,
-                raw_html=em.get('raw_html') or em.get('html') or '')
+            if invite_cards:
+                import invite_card
+                body = invite_card.augment_body_with_invite_card(
+                    body, sender=sender,
+                    raw_html=em.get('raw_html') or em.get('html') or '')
         except Exception as e:
             print(f'[oneshot] invite-card augment skipped: {e}')
         em = dict(em)
@@ -19574,7 +19576,7 @@ def _merge_window_emails(recent, older):
 def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
                            extra_query=ENROLLMENT_GMAIL_QUERY,
                            matcher=None, label='may1',
-                           checkpoint_context=None):
+                           checkpoint_context=None, gmail_client=None):
     """Two-tier gather back to May 1 (120-day floor, NOT 30 days — the
     "30-day backfill" phrasing elsewhere in this repo is stale and has
     misled readers, founder question 2026-08-30):
@@ -19630,14 +19632,17 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
             emails, as_of=as_of, matcher=keep_older)
     if days is None:
         days = lookback_days_to_may1(as_of)
+    # Only a caller that brought its own client passes it down; every other
+    # call is exactly what it was.
+    client_kw = {'gmail_client': gmail_client} if gmail_client is not None else {}
     recent = _fetch_window_emails(
         user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP,
-        checkpoint_context=checkpoint_context)
+        checkpoint_context=checkpoint_context, **client_kw)
     older = _fetch_window_emails(
         user_id, days, cap=DEEP_SCAN_OLDER_CAP,
         extra_query=extra_query,
         before_days=DEEP_SCAN_RECENT_DAYS,
-        checkpoint_context=checkpoint_context)
+        checkpoint_context=checkpoint_context, **client_kw)
     out = _merge_window_emails(recent, older)
     print(f'[oneshot] {label} gather uid={user_id} days={days} '
           f'recent={len(recent)} older={len(older)} kept={len(out)} '
