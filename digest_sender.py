@@ -1790,7 +1790,13 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
             # All-day: dates=YYYYMMDD/YYYYMMDD (end is exclusive, so +1 day)
             s = start_clean.replace('-', '')
             if end:
-                e = end.strip()[:10].replace('-', '')
+                # A stored end date is the LAST day (a Nov 2-6 camp ends on
+                # Nov 6), but Google reads the second date as exclusive, so
+                # passing it straight through dropped the last day. An end on
+                # or before the start is a single day.
+                dt = datetime.strptime(start_clean, '%Y-%m-%d')
+                last = datetime.strptime(end.strip()[:10], '%Y-%m-%d')
+                e = (max(last, dt) + timedelta(days=1)).strftime('%Y%m%d')
             else:
                 # Single-day: end = start + 1 day
                 dt = datetime.strptime(start_clean, '%Y-%m-%d')
