@@ -369,3 +369,24 @@ def test_the_third_review_scenarios_pass_on_the_real_reader(exam):
     # each scenario brings its wrong-but-tempting answer, and the reader refuses it
     variants = [cid for cid, d in exam['by_case'].items() if cid.split('/')[0] in ids and d.get('variant')]
     assert len(variants) == 4, variants
+
+
+# ---------------------------------------------------------------------------
+# Astra's fifth review: a deadline, an answer and a receipt are judged on the
+# whole sentence or reply they were cropped from
+# ---------------------------------------------------------------------------
+
+def test_the_full_context_scenario_passes_on_the_real_reader(exam):
+    sid = 'full_context_deadline_answer_and_receipt'
+    assert sid in {s['id'] for s in SCENARIOS}
+    got = {cid: d for cid, d in exam['by_case'].items() if cid.split('/')[0] == sid}
+    assert len(got) == 11, sorted(got)         # six correct days and five wrong-answer variants
+    for cid, d in got.items():
+        assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
+    # each wrong answer is met by the reader's own refusal, not by luck
+    why = {cid.split('/')[-1]: str((d.get('reader_log') or {})) for cid, d in got.items() if d.get('variant')}
+    assert 'not this item' in why['cropped_rsvp_takes_the_prek_trips_deadline']
+    assert all('does not say it is done' in why[k] for k in (
+        'long_reply_condition_after_the_first_thousand_characters',
+        'a_third_persons_attendance_is_taken_for_her_answer', 'a_question_asking_leave_to_check_is_ignored'))
+    assert 'different child' in why['receipt_naming_two_children_closes_the_other_childs_form']

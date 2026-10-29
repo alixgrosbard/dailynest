@@ -1,0 +1,994 @@
+{
+  "id": "full_context_deadline_answer_and_receipt",
+  "title": "A deadline, an answer and a receipt are judged on the whole sentence or reply they were cropped from",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "f-1",
+          "thread": "f-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum trip and forms",
+          "body": "Ava's class is going to the Natural History Museum on Friday, Nov 6. Please RSVP for the museum trip. Ava's class and Ben's class must each return the museum permission form by Nov 6."
+        },
+        {
+          "id": "f-2",
+          "thread": "f-2",
+          "sent": "2026-10-26T09:00",
+          "from": "Maya's mom <maya.mom@party.example>",
+          "subject": "Maya's birthday party",
+          "body": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym. Please RSVP by Nov 9."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum trip",
+          "kid": "Ava",
+          "date_any_of": [
+            "none",
+            "to_confirm"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ],
+          "because": {
+            "email": "f-1",
+            "sentence": "Please RSVP for the museum trip"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          },
+          "time_has": "2:00 PM"
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:f-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2",
+                "N3",
+                "N4"
+              ]
+            },
+            {
+              "m": "email:f-2",
+              "decision": "items",
+              "items": [
+                "N5",
+                "N6"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "museum",
+              "action": "new",
+              "kind": "event",
+              "title": "Natural History Museum trip",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-06",
+              "evidence": {
+                "start": {
+                  "m": "email:f-1",
+                  "q": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+                },
+                "kid": {
+                  "m": "email:f-1",
+                  "q": "Ava's class"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "musrsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP for the museum trip",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "event_of": "N1",
+              "evidence": {
+                "kid": {
+                  "m": "email:f-1",
+                  "q": "Ava's class"
+                }
+              }
+            },
+            {
+              "ref": "N3",
+              "key": "avaform",
+              "action": "new",
+              "kind": "todo",
+              "title": "Return Ava's museum permission form",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-06",
+                "type": "by"
+              },
+              "evidence": {
+                "deadline": {
+                  "m": "email:f-1",
+                  "q": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+                },
+                "kid": {
+                  "m": "email:f-1",
+                  "q": "Ava's class"
+                }
+              }
+            },
+            {
+              "ref": "N4",
+              "key": "benform",
+              "action": "new",
+              "kind": "todo",
+              "title": "Return Ben's museum permission form",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-06",
+                "type": "by"
+              },
+              "evidence": {
+                "deadline": {
+                  "m": "email:f-1",
+                  "q": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+                },
+                "kid": {
+                  "m": "email:f-1",
+                  "q": "Ben's class"
+                }
+              }
+            },
+            {
+              "ref": "N5",
+              "key": "party",
+              "action": "new",
+              "kind": "event",
+              "title": "Maya's birthday party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-14",
+              "time": "2:00 PM",
+              "place": "Little Gym",
+              "evidence": {
+                "start": {
+                  "m": "email:f-2",
+                  "q": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "time": {
+                  "m": "email:f-2",
+                  "q": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "place": {
+                  "m": "email:f-2",
+                  "q": "at the Little Gym"
+                },
+                "kid": {
+                  "m": "email:f-2",
+                  "q": "Ava is invited"
+                }
+              }
+            },
+            {
+              "ref": "N6",
+              "key": "prsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP to Maya's party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-09",
+                "type": "by"
+              },
+              "event_of": "N5",
+              "evidence": {
+                "deadline": {
+                  "m": "email:f-2",
+                  "q": "Please RSVP by Nov 9"
+                },
+                "kid": {
+                  "m": "email:f-2",
+                  "q": "Ava is invited"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "emails": [
+        {
+          "id": "f-3",
+          "thread": "f-3",
+          "sent": "2026-10-27T15:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Pre-K news",
+          "body": "The Pre-K museum trip is Friday, Nov 13.\nPlease RSVP by Nov 9."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum trip",
+          "kid": "Ava",
+          "date_any_of": [
+            "none",
+            "to_confirm"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ],
+          "because": {
+            "email": "f-1",
+            "sentence": "Please RSVP for the museum trip"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          },
+          "time_has": "2:00 PM"
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:f-3",
+              "decision": "no_kid_content",
+              "reason": "a trip for the Pre-K class, not Ava or Ben"
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "cropped_rsvp_takes_the_prek_trips_deadline",
+            "why": "The model gives Ava's undated trip RSVP the Pre-K trip's Nov 9 deadline and quotes only \"Please RSVP by Nov 9.\", the sentence after the Pre-K trip's date.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:f-3",
+                  "decision": "items",
+                  "items": [
+                    "item:musrsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:musrsvp",
+                  "action": "update",
+                  "deadline": {
+                    "date": "2026-11-09",
+                    "type": "by"
+                  },
+                  "evidence": {
+                    "deadline": {
+                      "m": "email:f-3",
+                      "q": "Please RSVP by Nov 9."
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "emails": [
+        {
+          "id": "f-4",
+          "thread": "w-t",
+          "sent": "2026-10-28T19:00",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes, we will come. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. The kids are so excited and keep asking about the cake and the games. But only if our plans work out."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum trip",
+          "kid": "Ava",
+          "date_any_of": [
+            "none",
+            "to_confirm"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ],
+          "because": {
+            "email": "f-1",
+            "sentence": "Please RSVP for the museum trip"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          },
+          "time_has": "2:00 PM"
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:f-4",
+              "decision": "no_kid_content",
+              "reason": "her yes depends on their plans, nothing settled"
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "long_reply_condition_after_the_first_thousand_characters",
+            "why": "The model reads the long reply as her yes: the condition comes after the first thousand characters.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:f-4",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:f-4",
+                      "q": "Yes, we will come"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-30T05:00",
+      "emails": [
+        {
+          "id": "f-5",
+          "thread": "w-t",
+          "sent": "2026-10-29T19:00",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "The teacher cannot attend Maya's party."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum trip",
+          "kid": "Ava",
+          "date_any_of": [
+            "none",
+            "to_confirm"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ],
+          "because": {
+            "email": "f-1",
+            "sentence": "Please RSVP for the museum trip"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          },
+          "time_has": "2:00 PM"
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:f-5",
+              "decision": "no_kid_content",
+              "reason": "about the teacher, not the family"
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "a_third_persons_attendance_is_taken_for_her_answer",
+            "why": "The model closes the RSVP on a sentence about the teacher's attendance.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:f-5",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:f-5",
+                      "q": "The teacher cannot attend"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-31T05:00",
+      "emails": [
+        {
+          "id": "f-6",
+          "thread": "w-t",
+          "sent": "2026-10-30T19:00",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes, we will come. Can I check with my husband first?"
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum trip",
+          "kid": "Ava",
+          "date_any_of": [
+            "none",
+            "to_confirm"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ],
+          "because": {
+            "email": "f-1",
+            "sentence": "Please RSVP for the museum trip"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          },
+          "time_has": "2:00 PM"
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:f-6",
+              "decision": "no_kid_content",
+              "reason": "she still has to check with her husband"
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "a_question_asking_leave_to_check_is_ignored",
+            "why": "The model closes the RSVP on \"Yes, we will come\" and ignores the question after it.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:f-6",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:f-6",
+                      "q": "Yes, we will come"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-11-01T05:00",
+      "emails": [
+        {
+          "id": "f-7",
+          "thread": "f-7",
+          "sent": "2026-10-31T10:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "We received Ben's museum permission form; Ava needs to submit hers."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum trip",
+          "kid": "Ava",
+          "date_any_of": [
+            "none",
+            "to_confirm"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ],
+          "because": {
+            "email": "f-1",
+            "sentence": "Please RSVP for the museum trip"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          },
+          "time_has": "2:00 PM"
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "f-2",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "expect_absent": [
+        {
+          "title_has": "return ben's museum permission form",
+          "because": {
+            "email": "f-7",
+            "sentence": "We received Ben's museum permission form"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:f-7",
+              "decision": "items",
+              "items": [
+                "item:benform"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "item:benform",
+              "action": "close",
+              "evidence": {
+                "status": {
+                  "m": "email:f-7",
+                  "q": "We received Ben's museum permission form"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "receipt_naming_two_children_closes_the_other_childs_form",
+            "why": "The model closes Ava's form on a sentence that says Ben's came in and Ava's has not.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:f-7",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:f-7",
+                      "q": "We received Ben's museum permission form"
+                    }
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "museum",
+                "title_has": "natural history",
+                "date": "2026-11-06",
+                "kid": "Ava",
+                "because": {
+                  "email": "f-1",
+                  "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 6"
+                }
+              },
+              {
+                "item": "musrsvp",
+                "title_has": "rsvp for the museum trip",
+                "kid": "Ava",
+                "date_any_of": [
+                  "none",
+                  "to_confirm"
+                ],
+                "date_never": [
+                  "2026-11-09"
+                ],
+                "because": {
+                  "email": "f-1",
+                  "sentence": "Please RSVP for the museum trip"
+                }
+              },
+              {
+                "item": "avaform",
+                "title_has": "return ava's museum permission form",
+                "date": "2026-11-06",
+                "kid": "Ava",
+                "because": {
+                  "email": "f-1",
+                  "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+                }
+              },
+              {
+                "item": "benform",
+                "title_has": "return ben's museum permission form",
+                "date": "2026-11-06",
+                "kid": "Ben",
+                "because": {
+                  "email": "f-1",
+                  "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+                }
+              },
+              {
+                "item": "party",
+                "title_has": "birthday party",
+                "date": "2026-11-14",
+                "kid": "Ava",
+                "because": {
+                  "email": "f-2",
+                  "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "time_has": "2:00 PM"
+              },
+              {
+                "item": "prsvp",
+                "title_has": "rsvp to maya",
+                "date": "2026-11-09",
+                "kid": "Ava",
+                "because": {
+                  "email": "f-2",
+                  "sentence": "Please RSVP by Nov 9"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -2921,10 +2921,11 @@ def _render_rows(store, today=TODAY):
 
 # --- 1. the deadline is the date a deadline cue governs ---------------------
 
-def _deadline(value, quote, title="RSVP to Maya's party", subject='Maya party'):
+def _deadline(value, quote, title="RSVP to Maya's party", subject='Maya party', new_item=True):
     m = msg('d1', at(20), subject=subject, body=quote + '.')
     corpus, mmap = world(m)
-    return vr.check_fact('deadline', value, {'m': 'M1', 'q': quote}, corpus, mmap, ctx(), title=title)
+    return vr.check_fact('deadline', value, {'m': 'M1', 'q': quote}, corpus, mmap, ctx(), title=title,
+                         new_item=new_item)
 
 
 def test_the_party_day_is_never_the_rsvp_deadline():
@@ -4132,8 +4133,11 @@ def test_another_trips_date_in_the_clause_refuses_the_deadline():
     assert _trip_deadline('2026-11-10', 'Please RSVP for the museum trip by Nov 10', None)[0]
     # a multi-day event: any of its days is its own
     assert _trip_deadline('2026-11-10', 'RSVP for the museum trip on Nov 8 by Nov 10', {'2026-11-07', '2026-11-08'})[0]
-    # a phrase with the party in it and the RSVP in the next phrase stays as it was
+    # a NEW, unambiguous invitation (one event day in the whole message, in a sentence about
+    # this item's own event) keeps its deadline though its event is not linked yet ...
     assert _deadline('2026-10-14', 'Party Nov 8, RSVP by Oct 14')[0]
+    # ... an EXISTING item whose own day is unknown never borrows it
+    assert not _deadline('2026-10-14', 'Party Nov 8, RSVP by Oct 14', new_item=False)[0]
 
 
 def test_calendar_dates_are_occurrence_marks():
@@ -4415,3 +4419,174 @@ def test_a_weekly_hide_survives_a_whole_day_end_to_end(db_env):
     assert rep2.get('ok'), rep2.get('error')
     assert vr.load_store(USER_ID, OWNER)['items']['it0001']['skip_dates'] == []
     assert 'Nov 2' in vr._visible_text(rep2['_html'])
+
+
+# ---------------------------------------------------------------------------
+# Astra's fifth review of PR 706 (head 0b562f27, 3:05 p.m.): the stricter
+# default. Each case below failed on 0b562f27; each has a neighbour that must
+# keep passing.
+# ---------------------------------------------------------------------------
+
+# --- 1. a deadline is read in the sentence it was cropped from -----------------
+
+def _update_rsvp_in(store, body, quote, subject='School news', date='2026-11-10'):
+    m = msg('d1', at(20), subject=subject, body=body)
+    corpus, mmap = world(m)
+    upd = {'ref': 'I1', 'action': 'update', 'deadline': {'date': date, 'type': 'by'},
+           'evidence': {'deadline': {'m': 'M1', 'q': quote}}}
+    run_answer(store, corpus, mmap, {'items': [upd], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I1']}]},
+               imap={'I1': 'it0002'})
+    return store['items']['it0002']
+
+
+def test_a_cropped_deadline_quote_never_borrows_a_later_trips_deadline():
+    cropped = (
+        ('Museum trip on Nov 14. Please RSVP by Nov 10.', 'Please RSVP by Nov 10.', 'School news'),
+        ('Please RSVP for the museum trip on Nov 14 by Nov 10.', 'by Nov 10', 'School news'),
+        ('Please RSVP by Nov 10.', 'Please RSVP by Nov 10', 'Museum trip Nov 14'),          # the subject names the day
+        ('The museum trip is Nov 7, 2027.\nPlease RSVP by Nov 10.', 'Please RSVP by Nov 10', 'School news'),   # other year
+        ('The Pre-K museum trip is Nov 14: please RSVP by Nov 10.', 'please RSVP by Nov 10', 'School news'),
+    )
+    for body, quote, subject in cropped:
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, subject)
+        assert not it['facts'].get('deadline'), (body, quote)
+        parsed, meta, rows, html, text = _render_rows(store)
+        assert 'Nov 10' not in html and '20261110' not in html.replace('&amp;', '&'), (body, quote)
+        assert 'Museum trip' in html or 'museum trip' in html.lower()
+        assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok'], (body, quote)
+    # the link is just as unproved when the item's own day is not known
+    m = msg('d1', at(20), subject='School news', body='Museum trip on Nov 14. Please RSVP by Nov 10.')
+    corpus, mmap = world(m)
+    ok, _why, _ = vr.check_fact('deadline', '2026-11-10', {'m': 'M1', 'q': 'Please RSVP by Nov 10.'}, corpus, mmap,
+                                ctx(), title='RSVP for the museum trip', event_days=None)
+    assert not ok
+    # neighbours: the Nov 7 trip's own deadline is still its own, cropped or not
+    for body, quote in (('Museum trip on Nov 7. Please RSVP by Nov 5.', 'Please RSVP by Nov 5.'),
+                        ('Please RSVP for the museum trip on Nov 7 by Nov 5.', 'by Nov 5'),
+                        ('Museum trip on Nov 7, 2026. Please RSVP by Nov 5.', 'Please RSVP by Nov 5'),
+                        ('Please RSVP by Nov 5.', 'Please RSVP by Nov 5')):
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, date='2026-11-05')
+        assert it['facts']['deadline']['value'] == '2026-11-05', (body, quote)
+    # a paragraph break ends the context: a different paragraph's day is not this deadline's
+    store = _trip_store()
+    it = _update_rsvp_in(store, 'Museum trip on Nov 14.\n\nPlease RSVP by Nov 5.', 'Please RSVP by Nov 5',
+                         date='2026-11-05')
+    assert it['facts']['deadline']['value'] == '2026-11-05'
+
+
+def test_a_new_unambiguous_invitation_keeps_its_deadline_but_an_old_item_never_borrows_it():
+    body = "Maya's party is Saturday Nov 14 at the Little Gym. Please RSVP by Nov 9."
+    m = msg('d1', at(20), subject='Party', body=body)
+    corpus, mmap = world(m)
+
+    def deadline(new_item, event_days=None):
+        return vr.check_fact('deadline', '2026-11-09', {'m': 'M1', 'q': 'Please RSVP by Nov 9.'}, corpus, mmap, ctx(),
+                             title="RSVP to Maya's party", event_days=event_days, new_item=new_item)[0]
+    assert deadline(True)
+    assert not deadline(False)
+    # two event days in one message is not unambiguous
+    m2 = msg('d2', at(20), subject='Party', body=body + " The picnic is Nov 21.")
+    corpus2, mmap2 = world(m2)
+    assert not vr.check_fact('deadline', '2026-11-09', {'m': 'M1', 'q': 'Please RSVP by Nov 9.'}, corpus2, mmap2, ctx(),
+                             title="RSVP to Maya's party", new_item=True)[0]
+    # the item's own verified day is always enough
+    assert deadline(False, {'2026-11-14'})
+
+
+def test_only_a_verified_event_supports_a_deadline_whatever_the_item_order():
+    body = 'Museum trip on Nov 14, please RSVP by Nov 10.'
+    event = {'ref': 'N1', 'action': 'new', 'kind': 'event', 'title': 'Museum trip', 'kid': 'Jack',
+             'start': '2026-11-14', 'certainty': 'confirmed', 'evidence': {}}          # no evidence: the start is blanked
+    verified = dict(event, evidence={'start': {'m': 'M1', 'q': 'Museum trip on Nov 14'},
+                                     'kid': {'m': 'M1', 'q': 'Museum trip on Nov 14'}})
+    task = {'ref': 'N2', 'action': 'new', 'kind': 'todo', 'title': 'RSVP for the museum trip', 'kid': 'Jack',
+            'certainty': 'confirmed', 'deadline': {'date': '2026-11-10', 'type': 'by'}, 'event_of': 'N1',
+            'evidence': {'deadline': {'m': 'M1', 'q': body.rstrip('.')}, 'kid': {'m': 'M1', 'q': 'Museum trip'}}}
+
+    def run(items):
+        store = vr.new_store(USER_ID, OWNER)
+        corpus, mmap = world(msg('d1', at(20), subject='Jack field trip', body=body))
+        run_answer(store, corpus, mmap, {'items': items, 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1', 'N2']}]})
+        return {it['title']: it for it in store['items'].values()}
+    for order in ((event, task), (task, event)):
+        got = run(list(order))
+        assert not got['Museum trip']['facts'].get('start')
+        assert not got['RSVP for the museum trip']['facts'].get('deadline'), [x['ref'] for x in order]
+    # neighbour: a verified event lends the day, in either order
+    for order in ((verified, task), (task, verified)):
+        got = run(list(order))
+        assert got['Museum trip']['facts']['start']['value'] == '2026-11-14'
+        assert got['RSVP for the museum trip']['facts']['deadline']['value'] == '2026-11-10'
+
+
+# --- 2. a receipt is bound to the child its own words name ----------------------
+
+def test_a_receipt_naming_both_children_closes_only_the_one_its_quote_names():
+    body = "We received Jack's museum permission form; Lucie needs to submit hers."
+    crop = "We received Jack's museum permission form"
+    assert _receipt_trial('Lucie', body, quote=crop)['it0001'] == 'open'
+    assert _receipt_trial('Lucie', body, quote=crop, siblings=('Jack',)) == {'it0001': 'open', 'it0002': 'open'}
+    assert _receipt_trial('Jack', body, quote=crop, siblings=('Lucie',)) == {'it0001': 'done', 'it0002': 'open'}
+    # a quote that names both children while one still owes the form closes neither
+    both = "We received Jack's museum permission form but Lucie has not sent hers"
+    for kid in ('Jack', 'Lucie'):
+        assert _receipt_trial(kid, both + '.', quote=both)['it0001'] == 'open', kid
+    # the same sentence cropped to nothing that names a child still cannot pick one
+    assert _receipt_trial('Lucie', body, quote='We received', siblings=('Jack',)) == {'it0001': 'open', 'it0002': 'open'}
+    # neighbours: a statement about the pair as a group is a receipt for each
+    group = 'The museum permission forms for Jack and Lucie have been received.'
+    assert _receipt_trial('Lucie', group, siblings=('Jack',))['it0001'] == 'done'
+    assert _receipt_trial('Jack', group, siblings=('Lucie',))['it0001'] == 'done'
+    # a one-child receipt next to another sentence about the other child
+    assert _receipt_trial('Jack', "Jack's museum permission form has been received. Lucie's is still missing.",
+                          quote="Jack's museum permission form has been received", siblings=('Lucie',)) \
+        == {'it0001': 'done', 'it0002': 'open'}
+
+
+# --- 3. the whole reply decides, and only the family's own attendance counts ---
+
+def test_a_reply_is_read_to_its_end_or_it_closes_nothing():
+    filler = ' '.join(['The kids are so excited and keep asking about the cake and the games.'] * 40)
+    assert len(filler) > 2000
+    for tail, expect in (('But only if our plans work out.', 'open'), ('See you there!', 'done'),
+                         ('Thank you for having us.', 'done')):
+        body = f'Yes, we will come. {filler} {tail}'
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote='Yes, we will come') == expect, tail
+    # a reply too long to read in full is never complete, whatever the part that was read says
+    huge = 'Yes, we will come. ' + ('Looking forward to it. ' * 1200)
+    assert len(huge) > vr.REPLY_HEAD_CHARS
+    assert _closing_trial(RSVP_T, huge, OWNER, RSVP_SUBJECT, thread='ta', quote='Yes, we will come') == 'open'
+    assert vr.reply_head_complete(msg('r1', at(20), body='Yes.')) and not vr.reply_head_complete(msg('r2', at(20), body=huge))
+
+
+def test_a_question_that_asks_leave_to_check_keeps_the_answer_open():
+    for body in ('Yes, we will come. Can I check with my husband first?',
+                 'Yes, we will come.\nCould I ask the sitter and get back to you?',
+                 "Yes! Can we let you know Friday?",
+                 'Yes, we will come. Do you mind if I confirm with my work schedule first?'):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote='Yes') == 'open', body
+    # neighbours: a question about the party is not a condition on the answer
+    for body in ("Yes, we'll be there. Is there parking?", "Yes, we'll be there! Can we bring a friend?",
+                 "Yes, we'll be there.\nMaybe we can carpool?", 'Yes! What should we bring?',
+                 "Yes, we'll be there. Does the party end at 4?"):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote='Yes') == 'done', body
+
+
+def test_somebody_elses_attendance_is_not_the_familys_answer():
+    for body, quote in (('The teacher cannot attend Maya\'s party.', 'The teacher cannot attend'),
+                        ('Sarah will come.', 'Sarah will come'),
+                        ('Yes, Sarah will come.', 'Yes'),
+                        ("Grandma can't make it to the party.", "Grandma can't make it"),
+                        ('My mother is not coming to the party.', 'My mother is not coming'),
+                        ("Maya's mom says they will be there.", 'they will be there')):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'open', body
+    # neighbours: the household, a registered child or no stated subject at all
+    for body, quote in (("We can't attend Maya's party.", "We can't attend"), ('We will come.', 'We will come'),
+                        ("I'll be there.", "I'll be there"), ('Cannot make it, sorry.', 'Cannot make it'),
+                        ('Jack will be there!', 'Jack will be there'),
+                        ('My husband and I will come.', 'My husband and I will come'),
+                        ('Yes, I received your invitation and we will be there.', 'we will be there'),
+                        ("Sorry, Lucie can't come.", "Lucie can't come")):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'done', body
