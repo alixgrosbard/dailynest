@@ -28,13 +28,25 @@ Further rules (Astra's review of PR 707):
     of the to-do, no other event noun the to-do lacks, an affirmative
     instruction (never "you do not need to RSVP"), and not another
     registered child's;
+  * a sentence that withdraws, corrects or supersedes an instruction ("ignore
+    the previous instruction", "correction:") never supplies a deadline, and
+    any other date for the same obligation makes the email ambiguous;
+  * the clause must be provably about this to-do's OCCURRENCE: its part of day,
+    clock time, session / group, ordinal, weekday and any explicit day must
+    agree with the to-do and its paired event; two occurrences in the email
+    and no way to tie the to-do to one is ambiguous;
+  * a correction row states whether the to-do's own event row exists and stays
+    listed (an unanswered RSVP leaves the to-do list after its deadline by
+    design; the event keeps showing). With no surviving event row it is held;
   * a truncated email, one with attachments, a newer saved row that disagrees,
     or a failed read is never "correct";
   * the scan is READ-ONLY. Writes happen only by applying a specific reviewed
     report, one compare-and-set UPDATE per row (deadline, task text, source
     email and open/hidden state must all still be what the scan saw), and
-    undo is the same. The undo journal entry is written BEFORE the row and a
-    retry recognises an already-applied row without touching it;
+    undo is the same. The undo journal entry is written BEFORE the row; the
+    UPDATE and an ownership record (app_state, same database) commit in ONE
+    transaction, so "this run wrote it" is proven by the record, never by the
+    value matching. A parent typing the same day is not ours and undo leaves it;
   * only the ORIGINAL source email is read. Later emails (an extension, a
     cancellation) are NOT checked, and every row and the report say so;
   * a report whose families were not all checked is 'incomplete', never 'done'.
@@ -45,6 +57,7 @@ never logged.
 """
 
 import datetime as _dt
+import json
 import re
 import secrets
 
@@ -55,6 +68,9 @@ import date_reader
 REPORT_KEY = 'todo_deadline_cleanup:run:{run_id}'
 UNDO_KEY = 'todo_deadline_cleanup:undo:{run_id}'
 LOCK_KEY = 'todo_deadline_cleanup:lock'
+# One small record per committed write, kept in app_state (same database as
+# action_items) and written in the SAME transaction as the deadline UPDATE.
+OWNER_KEY = 'todo_deadline_cleanup:own:{run_id}:{user_id}:{item_id}'
 
 MAX_GMAIL_READS = 500
 HORIZON_DAYS = 90
@@ -144,6 +160,20 @@ _NEGATED_RE = re.compile(
     r"won'?t\s+need|will\s+not\s+need|no\s+longer|optional|unnecessary|"
     r"cannot|can'?t|never|unless|already\s+(?:rsvp|replied|registered|signed|responded)|"
     r"(?:have|has|had)\s*n'?o?t\s+yet)\b", re.I)
+
+# A sentence that takes back, corrects or replaces an instruction is not the
+# current instruction, even when it carries a date: "Ignore the previous
+# instruction to RSVP by Nov 3", "Correction: RSVP by Nov 5". It never supplies
+# a deadline, and any other date the email gives for the same obligation makes
+# the whole email ambiguous.
+_WITHDRAWN_RE = re.compile(
+    r"\b(?:ignore|disregard|scratch\s+that|cancel(?:l?ed|l?ing|l?ation)?|"
+    r"supersed\w*|correction|corrected|instead\s+of|postponed|rescheduled|"
+    r"(?:previous|earlier|prior|original)\s+(?:instruction|message|email|"
+    r"notice|invitation|deadline)s?|"
+    r"(?:was|were|is|are)\s+(?:incorrect|wrong|a\s+mistake|an\s+error|in\s+error)|"
+    r"(?:has|have)\s+(?:now\s+)?changed|"
+    r"(?:new|revised|updated|extended)\s+(?:rsvp\s+)?deadline)\b", re.I)
 
 # Words that name a KIND of event. A clause naming one the to-do does not
 # ("museum fundraiser" for a "museum trip" to-do) is about something else.
@@ -352,6 +382,11 @@ def is_negated(sentence):
     return bool(_NEGATED_RE.search(sentence or ''))
 
 
+def is_withdrawn(sentence):
+    """A sentence that withdraws, corrects or supersedes an instruction."""
+    return bool(_WITHDRAWN_RE.search(sentence or ''))
+
+
 def own_event_check(clause, task, event_title, kid_names=()):
     """None when the clause is about THIS to-do's own event, else the reason
     it is not: 'sentence_does_not_name_this_event' (some distinctive word of
@@ -390,18 +425,233 @@ def names_obligation(sentence, task, event_title, kid_names=()):
     return own_event_check(sentence, task, event_title, kid_names) is None
 
 
+# ---- which OCCURRENCE: prove the binding, do not guess it -------------------
+#
+# Two trips ("morning" and "afternoon"), two sessions, two Saturdays: a clause
+# that dates one of them must not date the to-do for the other. The binding is
+# proven from structure: the qualifiers (part of day, clock time, session /
+# group / grade, ordinal, weekday, an explicit day) the clause carries must
+# AGREE with the ones the to-do and its paired event carry. A clause with a
+# qualifier the to-do cannot be tied to is not proof when the email describes
+# more than one occurrence.
+
+_CLOCK_RE = re.compile(
+    r"\b(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap])\.?\s?m\b\.?|\bnoon\b",
+    re.I)
+_CLOCK_RANGE_RE = re.compile(
+    r"\b(?P<a>\d{1,2}(?::\d{2})?)\s*(?P<aap>[ap]\.?\s?m\b\.?)?\s*"
+    r"(?:-|\u2013|\u2014|to|until|till)\s*"
+    r"(?P<b>\d{1,2}(?::\d{2})?)\s*(?P<bap>[ap]\.?\s?m\b\.?)", re.I)
+_PART_WORDS = {'morning': {'morning'}, 'afternoon': {'afternoon'},
+               'evening': {'evening'}, 'night': {'evening'}, 'noon': {'afternoon'}}
+_PART_RE = re.compile(r"\b(morning|afternoon|evening|night|noon)s?\b", re.I)
+_BARE_AMPM_RE = re.compile(r"(?<![\d:])\b(a\.?m\.?|p\.?m\.?)(?=\s|[,.;:)]|$)", re.I)
+_WEEKDAY_FULL_RE = re.compile(
+    r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b", re.I)
+_WEEKDAY_ORDER = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+                  'saturday', 'sunday')
+_ORDINALS = {'first': 1, '1st': 1, 'second': 2, '2nd': 2, 'third': 3, '3rd': 3,
+             'fourth': 4, '4th': 4, 'fifth': 5, '5th': 5}
+_GROUP_NOUNS = r"(?:session|group|section|team|class|level|period|wave|bus|shift|slot|round|division|cohort|grade)"
+_ORDINAL_RE = re.compile(
+    r"\b(?P<o>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+"
+    r"(?:\w+\s+){0,2}?(?:" + '|'.join(sorted(EVENT_NOUNS)) + r"|" + _GROUP_NOUNS +
+    r"|day|time|showing)\b(?!\s*grade)", re.I)
+_GROUP_RE = re.compile(r"\b(?i:(?P<n>" + _GROUP_NOUNS + r"))\s*#?\s*(?P<v>[A-Za-z]|\d{1,2})\b")
+_GRADE_ORD_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)[\s\-]+grade", re.I)
+
+# A deadline phrase may carry its own clock or part of day ("by Oct 17 at 5pm",
+# "by tomorrow evening"); that is the deadline's hour, not an occurrence.
+_TRAIL_RE = re.compile(
+    r"^(?:\s*,?\s*(?:at\s+)?\d{1,2}(?::\d{2})?\s*[ap]\.?\s?m\b\.?|"
+    r"\s*,?\s*(?:at\s+|by\s+)?(?:noon|midnight|morning|afternoon|evening|tonight)\b|"
+    r"\s+end\s+of\s+(?:the\s+)?day\b|\s+eod\b)", re.I)
+
+QUALIFIER_KINDS = ('part', 'clock', 'ordinal', 'group', 'weekday')
+# Kinds that name ONE of several siblings by their nature ("second trip",
+# "Group B"): present on the clause only, they cannot be tied to this to-do.
+SIBLING_KINDS = ('ordinal', 'group')
+
+
+def _clock_key(h, m, ap):
+    h = int(h) % 12
+    if ap.lower() == 'p':
+        h += 12
+    return h * 60 + int(m or 0)
+
+
+def _part_of(minutes):
+    if minutes < 12 * 60:
+        return 'morning'
+    if minutes < 17 * 60:
+        return 'afternoon'
+    return 'evening'
+
+
+def occurrence_marks(text):
+    """{kind: set} of the occurrence qualifiers a text carries. A time range
+    counts for its START only ("9 AM - 3 PM" is one trip, not two)."""
+    marks = {k: set() for k in QUALIFIER_KINDS}
+    t = text or ''
+
+    def add_clock(minutes):
+        marks['clock'].add(minutes)
+        marks['part'].add(_part_of(minutes))
+
+    def range_sub(m):
+        a, aap, b, bap = m.group('a'), m.group('aap'), m.group('b'), m.group('bap')
+        ap = (aap or bap)[0].lower()
+        ah, am = (a.split(':') + ['0'])[:2]
+        bh = int(b.split(':')[0])
+        if not aap and int(ah) > bh and ap == 'p':
+            ap = 'a'     # "11-1 pm" starts in the morning
+        add_clock(_clock_key(ah, am, ap))
+        return ' '
+    t = _CLOCK_RANGE_RE.sub(range_sub, t)
+    for m in _CLOCK_RE.finditer(t):
+        if m.group(0).lower() == 'noon':
+            add_clock(12 * 60)
+        else:
+            add_clock(_clock_key(m.group('h'), m.group('m'), m.group('ap')))
+    t_noclock = _CLOCK_RE.sub(' ', t)
+    for m in _PART_RE.finditer(t_noclock):
+        marks['part'] |= _PART_WORDS[m.group(1).lower()]
+    for m in _BARE_AMPM_RE.finditer(t_noclock):
+        marks['part'] |= ({'morning'} if m.group(1).lower().startswith('a')
+                          else {'afternoon', 'evening'})
+    for m in _WEEKDAY_FULL_RE.finditer(t):
+        marks['weekday'].add(_WEEKDAY_ORDER.index(m.group(1).lower()))
+    for m in _ORDINAL_RE.finditer(t):
+        marks['ordinal'].add(_ORDINALS[m.group('o').lower()])
+    for m in _GROUP_RE.finditer(t):
+        v = m.group('v')
+        if v.isdigit() or v.isupper():
+            marks['group'].add(f"{m.group('n').lower()} {v.lower()}")
+    for m in _GRADE_ORD_RE.finditer(t):
+        marks['group'].add(f'grade {m.group(1)}')
+    return marks
+
+
+def _merge_marks(*many):
+    out = {k: set() for k in QUALIFIER_KINDS}
+    for m in many:
+        for k in QUALIFIER_KINDS:
+            out[k] |= m.get(k, set())
+    return out
+
+
+def _marks_from_start(event_start, event_day):
+    """Occurrence qualifiers a stored event carries: its weekday, and its
+    clock time unless that is midnight (a date with no time of day)."""
+    marks = {k: set() for k in QUALIFIER_KINDS}
+    if event_day is not None:
+        marks['weekday'].add(event_day.weekday())
+    s = str(event_start or '')
+    m = re.match(r'^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})', s)
+    if m:
+        minutes = int(m.group(1)) * 60 + int(m.group(2))
+        if minutes:
+            marks['clock'].add(minutes)
+            marks['part'].add(_part_of(minutes))
+    return marks
+
+
+def strip_deadline_phrases(text, sent_date):
+    """`text` without each "<cue> <date>" phrase (and the hour or part of day
+    riding on it), so a deadline's own weekday, date or clock is never read
+    as a statement about WHICH occurrence."""
+    sent_date = _to_date(sent_date)
+    spans = []
+    for cm in _CUE_RE.finditer(text or ''):
+        tail = text[cm.end():cm.end() + 60].split(';', 1)[0]
+        end = None
+        hits = date_reader.find_dates(tail, anchor=sent_date) if sent_date else []
+        if hits:
+            h = hits[0]
+            if _PREFIX_OK_RE.match(tail[:h['start']]):
+                end = cm.end() + h['start'] + len(h['raw'])
+        else:
+            rm = _REL_PHRASE_RE.match(tail)
+            if rm:
+                end = cm.end() + rm.end('p')
+        if end is not None:
+            tm = _TRAIL_RE.match(text[end:])
+            if tm:
+                end += tm.end()
+            spans.append((cm.start(), end))
+    out = text or ''
+    for a, b in sorted(spans, reverse=True):
+        out = out[:a] + ' ' + out[b:]
+    return out
+
+
+def _event_sentences(sentences, want):
+    """Sentences that name this event (a distinctive word of the to-do or its
+    event), plus the one before and after each: the stretch of the email that
+    describes the occurrence(s)."""
+    keep = set()
+    for i, s in enumerate(sentences):
+        if want & _tokens(s, set()):
+            keep.update(j for j in (i - 1, i, i + 1) if 0 <= j < len(sentences))
+    return [sentences[i] for i in sorted(keep)]
+
+
+def occurrence_check(clause, task, event_title, event_day, event_start,
+                     sent_date, sentences, kid_names=()):
+    """None when the clause is provably about THIS to-do's occurrence, else
+    'other_occurrence' (it names a day, time, session or ordinal the to-do /
+    its event contradicts) or 'unbound_occurrence' (it carries a qualifier the
+    to-do cannot be tied to, and the email describes more than one
+    occurrence)."""
+    core = strip_deadline_phrases(clause, sent_date)
+    # An explicit day written in the clause outside its deadline phrase is the
+    # occurrence's own day.
+    if event_day is not None:
+        for h in date_reader.find_dates(core, anchor=_to_date(sent_date)):
+            if h['date'][5:10] != event_day.isoformat()[5:10]:
+                return 'other_occurrence'
+    cm = occurrence_marks(core)
+    own = _merge_marks(occurrence_marks(task), occurrence_marks(event_title),
+                       _marks_from_start(event_start, event_day))
+    kids = _kid_set(kid_names)
+    want = (_tokens(task, kids) | _tokens(event_title, kids))
+    near = None
+    for kind in QUALIFIER_KINDS:
+        if not cm[kind]:
+            continue
+        if own[kind]:
+            if not (cm[kind] & own[kind]):
+                return 'other_occurrence'
+            continue
+        if kind in SIBLING_KINDS:
+            return 'unbound_occurrence'
+        if near is None:
+            near = _merge_marks(*(occurrence_marks(strip_deadline_phrases(s, sent_date))
+                                  for s in _event_sentences(sentences, want)))
+        if len(near[kind] | cm[kind]) > 1:
+            return 'unbound_occurrence'
+    return None
+
+
 # Which "why not" to show when nothing qualified (first one present wins).
-_REASON_ORDER = ('not_a_statement', 'negated_or_optional', 'names_other_child',
+_REASON_ORDER = ('not_a_statement', 'negated_or_optional', 'withdrawn_or_superseded',
+                 'other_occurrence', 'unbound_occurrence', 'names_other_child',
                  'names_other_event', 'sentence_does_not_name_this_event')
 
 
 def decide(task, current_deadline, event_date, email_text, sent_date,
-           event_title='', kid_names=()):
+           event_title='', kid_names=(), event_start=''):
     """What the source email proves about one to-do's deadline.
 
     Returns {'action': 'correct', 'new': 'YYYY-MM-DD', 'quote': sentence}
     or {'action': 'no_deadline_stated' | 'ambiguous' | 'already_right' |
-    'skip', 'reason': ...}. Pure."""
+    'skip', 'reason': ...}. Pure.
+
+    A sentence that withdraws, corrects or supersedes an instruction never
+    supplies a deadline, and any other date the email gives for the same
+    obligation makes the whole email ambiguous ('conflicting_dates_in_source'
+    or 'withdrawn_or_superseded'). A clause must also be provably about this
+    to-do's own occurrence (see occurrence_check)."""
     cur = _to_date(current_deadline)
     ev = _to_date(event_date)
     sent = _to_date(sent_date)
@@ -414,23 +664,39 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
     task_groups = ask_groups(task)
 
     days = {}        # date -> first quoting sentence
+    withdrawn = {}   # date|None -> first withdrawing sentence about this obligation
     why = {}         # reason -> first quoting sentence (nothing qualified)
-    for sentence in split_sentences(body):
+    sentences = split_sentences(body)
+    for sentence in sentences:
         negated = is_negated(sentence)
+        retracted = is_withdrawn(sentence)
         for clause in clauses_of(sentence):
             if not has_ask_word(clause):
                 continue
             if task_groups and not (task_groups & ask_groups(clause)):
                 continue
             cued = deadline_days_in_sentence(clause, sent)
-            if not cued:
+            if not cued and not retracted:
                 continue
             problem = own_event_check(clause, task, event_title, kid_names)
             if problem:
-                why.setdefault(problem, sentence)
+                if cued:
+                    why.setdefault(problem, sentence)
                 continue
             if negated:
-                why.setdefault('negated_or_optional', sentence)
+                if cued:
+                    why.setdefault('negated_or_optional', sentence)
+                continue
+            if retracted:
+                # Taking an instruction back about THIS obligation poisons the
+                # email whichever occurrence the clause thinks it means.
+                for day, _cue in (cued or [(None, '')]):
+                    withdrawn.setdefault(day, sentence)
+                continue
+            problem = occurrence_check(clause, task, event_title, ev, event_start,
+                                       sent, sentences, kid_names)
+            if problem:
+                why.setdefault(problem, sentence)
                 continue
             if not is_authoritative(sentence):
                 why.setdefault('not_a_statement', sentence)
@@ -438,6 +704,14 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
             for day, _cue in cued:
                 days.setdefault(day, sentence)
 
+    if withdrawn:
+        seen = {d for d in list(days) + list(withdrawn) if d is not None}
+        quote = next(iter(withdrawn.values()))
+        if len(seen) > 1:
+            return {'action': 'ambiguous', 'reason': 'conflicting_dates_in_source',
+                    'days': sorted(d.isoformat() for d in seen), 'quote': quote}
+        return {'action': 'ambiguous', 'reason': 'withdrawn_or_superseded',
+                'quote': quote}
     if not days:
         for reason in _REASON_ORDER:
             if reason in why:
@@ -687,6 +961,7 @@ def find_candidates(conn, user_id, today, kid_names=(), horizon_days=HORIZON_DAY
                 'source_email_id': str(a['source_email_id']).strip(),
                 'event_id': matches[0]['event_id'],
                 'event_title': matches[0]['title'],
+                'event_start': str(matches[0]['start_time'] or ''),
                 'event_date': day, 'pre': None, 'conflicts': [],
                 'superseded': [],
                 'identity': {'task': a['task'],
@@ -724,7 +999,48 @@ LIMITS = (
     'A corrected to-do stays in letters through its corrected deadline and '
     'then leaves them the next day (the existing rule that a past-deadline '
     'to-do is not listed), so each correction shortens how long it shows.',
+    'An unanswered RSVP is NOT kept on the to-do list after its deadline '
+    '(founder decision 2026-10-29): the event itself keeps showing as an '
+    'ordinary event. Each correction row states whether its event row exists '
+    'and stays listed; with none, the row is held for a person.',
 )
+
+def event_survival(db, user_id, event_id, new_day):
+    """Does the to-do's OWN event row still exist and stay listed once the
+    to-do's deadline moves to `new_day`? A corrected RSVP leaves the open-task
+    list after its deadline (founder decision 2026-10-29: the party then shows
+    as an ordinary event), so the event row is what keeps the occasion in the
+    letter. survives = the row exists, is not dismissed or hidden, and its day
+    is on or after the new deadline. Read-only; any error is 'not survives'."""
+    out = {'event_id': event_id, 'exists': False, 'listed_through': None,
+           'survives': False, 'why': ''}
+    try:
+        with db._connection() as conn:
+            cols = _columns(conn, 'pending_events')
+            extra = [c for c in ('dismissed_at', 'hidden_at') if c in cols]
+            sel = ', '.join(['start_time'] + extra)
+            r = conn.execute(
+                f"SELECT {sel} FROM pending_events WHERE event_id = ? AND user_id = ?",
+                (event_id, user_id)).fetchone()
+    except Exception as e:  # noqa: BLE001 - fail closed
+        out['why'] = f'event_unreadable:{type(e).__name__}'
+        return out
+    if r is None:
+        out['why'] = 'event_row_missing'
+        return out
+    out['exists'] = True
+    day = _to_date(str(r[0] or '')[:10])
+    if any(v for v in list(r)[1:]):
+        out['why'] = 'event_dismissed_or_hidden'
+    elif day is None:
+        out['why'] = 'event_undated'
+    elif day < new_day:
+        out['why'] = 'event_before_new_deadline'
+    else:
+        out['listed_through'] = day.isoformat()
+        out['survives'] = True
+    return out
+
 
 # ---- the scan (read-only) ---------------------------------------------------
 
@@ -851,6 +1167,7 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
             gid = c['source_email_id']
             row = {'user_email': user_email, 'user_id': user_id, 'tz': tz_name,
                    'item_id': c['item_id'], 'task': c['task'],
+                   'event_id': c['event_id'],
                    'old_deadline': c['deadline'], 'event_title': c['event_title'],
                    'event_date': c['event_date'], 'gmail_id': gid,
                    'new_deadline': None, 'quote': '',
@@ -887,7 +1204,8 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                 else:
                     d = decide(c['task'], c['deadline'], c['event_date'],
                                payload.get('body') or '', sent,
-                               event_title=c['event_title'], kid_names=kids)
+                               event_title=c['event_title'], kid_names=kids,
+                               event_start=c.get('event_start', ''))
                     row.update(decision=d['action'], reason=d.get('reason', ''),
                                quote=d.get('quote', ''))
                     if d['action'] == 'correct':
@@ -909,10 +1227,21 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                                        reason='possibly_superseded',
                                        proposed_deadline=d['new'])
                         else:
-                            row['new_deadline'] = d['new']
-                            row['listed_through'] = d['new']
-                            row['listing_shortened_days'] = (
-                                _to_date(c['event_date']) - new_day).days
+                            es = event_survival(db, user_id, c['event_id'], new_day)
+                            row['event_survives'] = es
+                            if not es['survives']:
+                                # The to-do leaves the list after its deadline
+                                # BY DESIGN (the party shows as an event). If
+                                # there is no event row to carry it, nothing
+                                # would show: a person decides.
+                                row.update(decision='needs_review',
+                                           reason='no_event_row_survives',
+                                           proposed_deadline=d['new'])
+                            else:
+                                row['new_deadline'] = d['new']
+                                row['listed_through'] = d['new']
+                                row['listing_shortened_days'] = (
+                                    _to_date(c['event_date']) - new_day).days
             tally(row['decision'])
             state['rows'].append(row)
             if len(state['rows']) % 10 == 0:
@@ -981,13 +1310,21 @@ def report_for_view(store, run_id, now):
 
 # ---- apply / undo: one compare-and-set UPDATE per row -------------------------
 #
-# Order of events for ONE row, so any interruption is recoverable:
-#   1. the undo journal entry is written FIRST (state 'intent');
-#   2. ONE compare-and-set UPDATE changes the deadline;
+# Who wrote a value? A matching value alone proves nothing (a parent can type
+# the same day), so every write leaves a durable OWNERSHIP RECORD in app_state
+# (same database as action_items) committed in the SAME transaction as the
+# deadline UPDATE: the UPDATE's compare-and-set and the record land together
+# or not at all. Order of events for ONE row, so any interruption is recoverable:
+#   1. the undo journal entry (state 'intent', with a random write token) is
+#      written FIRST;
+#   2. ONE transaction: the compare-and-set UPDATE, then (only if exactly one
+#      row changed) the ownership record carrying the token; commit together;
 #   3. the journal entry is marked 'applied' and the report row 'applied'.
-# A retry that finds the row already holding the new value (the process died
-# between 2 and 3) marks it applied and leaves the journal's old value alone;
-# an entry whose row holds its new value is never deleted.
+# A retry that finds the row already holding the new value calls it 'recovered'
+# ONLY when the committed ownership record for this run, item and token exists;
+# otherwise it is changed_since_scan and is never touched. Undo is one
+# transaction too: it restores only while the ownership record still exists
+# (the UPDATE requires it) and deletes the record as it restores.
 
 _GUARD = ("COALESCE(done,0) = 0 AND dismissed_at IS NULL AND hidden_at IS NULL")
 _IDENTITY_COLS = ('task', 'source_email_id') + IDENTITY_OPTIONAL
@@ -1006,24 +1343,77 @@ def _identity_clause(identity):
     return ' AND '.join(sql), tuple(params)
 
 
-def _cas_deadline(db, user_id, item_id, expect, new, identity):
+def _owner_value(token, old, new):
+    return json.dumps({'token': token, 'old': old, 'new': new}, sort_keys=True)
+
+
+_OWNER_UPSERT = (
+    "INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+    "updated_at = excluded.updated_at")
+
+
+def _cas_deadline(db, user_id, item_id, expect, new, identity, *,
+                  own_write=None, require_own=None):
     """Move `deadline` from `expect` to `new` only if the row is still exactly
     what the scan saw (same task text, source email and other identity
     columns), unfinished, not dismissed and not hidden, all in ONE statement,
     so a parent's edit that lands first is never overwritten. True only when
-    exactly one row changed. A blank new value is refused outright."""
+    exactly one row changed. A blank new value is refused outright.
+
+    `own_write=(key, value)`: write that ownership record in the SAME
+    transaction, after the UPDATE succeeded (a failure of either rolls both
+    back). `require_own=(key, value)`: the UPDATE only fires while that exact
+    record exists, and the record is deleted in the same transaction."""
     if _to_date(new) is None:
         return False
     id_sql, id_params = _identity_clause(identity)
     if id_sql is None:
         return False
+    sql = ("UPDATE action_items SET deadline = ? "
+           "WHERE user_id = ? AND item_id = ? AND deadline = ? AND "
+           + id_sql + " AND " + _GUARD)
+    params = [new, user_id, item_id, expect, *id_params]
+    if require_own:
+        sql += (" AND EXISTS (SELECT 1 FROM app_state "
+                "WHERE key = ? AND value = ?)")
+        params += list(require_own)
     with db._connection() as conn:
-        cur = conn.execute(
-            "UPDATE action_items SET deadline = ? "
-            "WHERE user_id = ? AND item_id = ? AND deadline = ? AND "
-            + id_sql + " AND " + _GUARD,
-            (new, user_id, item_id, expect, *id_params))
-        return cur.rowcount == 1
+        cur = conn.execute(sql, tuple(params))
+        if cur.rowcount != 1:
+            return False
+        if own_write:
+            conn.execute(_OWNER_UPSERT, tuple(own_write))
+        if require_own:
+            conn.execute("DELETE FROM app_state WHERE key = ? AND value = ?",
+                         tuple(require_own))
+        return True
+
+
+def _read_owner(db, key):
+    with db._connection() as conn:
+        r = conn.execute("SELECT value FROM app_state WHERE key = ?",
+                         (key,)).fetchone()
+    return None if r is None else r[0]
+
+
+def _owned_by_entry(db, run_id, user_id, item_id, entry):
+    """(key, raw value) when the committed ownership record for this run and
+    item matches the journal entry's token, old and new value; else None."""
+    if not entry or not entry.get('token'):
+        return None
+    key = OWNER_KEY.format(run_id=run_id, user_id=user_id, item_id=item_id)
+    raw = _read_owner(db, key)
+    if raw is None:
+        return None
+    try:
+        rec = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if rec.get('token') == entry['token'] and rec.get('old') == entry.get('old') \
+            and rec.get('new') == entry.get('new'):
+        return key, raw
+    return None
 
 
 def _current_row(db, user_id, item_id, identity):
@@ -1081,7 +1471,7 @@ def _log_intent(store, run_id, entry):
     for the same change is kept as it is (never downgraded)."""
     existing = _journal_entry(store, run_id, entry['user_id'], entry['item_id'])
     if existing and existing.get('old') == entry['old'] \
-            and existing.get('new') == entry['new']:
+            and existing.get('new') == entry['new'] and existing.get('token'):
         return existing
     log_ = [e for e in _journal(store, run_id)
             if not (e['user_id'] == entry['user_id'] and e['item_id'] == entry['item_id'])]
@@ -1099,12 +1489,12 @@ def _set_state(store, run_id, user_id, item_id, state):
     store.set_json(key, log_)
 
 
-def _drop_unapplied_intent(store, run_id, db, user_id, item_id, new, identity):
+def _drop_unapplied_intent(store, run_id, db, user_id, item_id, entry):
     """Remove an 'intent' entry whose write did not happen. NEVER removes one
-    whose row currently holds the entry's new value: that write happened, so
-    it is marked applied instead. Returns 'dropped' | 'applied'."""
-    cur = _current_row(db, user_id, item_id, identity)
-    if cur is not None and str(cur['deadline'] or '') == str(new):
+    whose committed ownership record exists: that write happened, so it is
+    marked applied instead. A row that merely holds the same value is not
+    proof (a parent can type it). Returns 'dropped' | 'applied'."""
+    if _owned_by_entry(db, run_id, user_id, item_id, entry):
         _set_state(store, run_id, user_id, item_id, 'applied')
         return 'applied'
     key = UNDO_KEY.format(run_id=run_id)
@@ -1135,11 +1525,13 @@ def _apply(db, store, run_id, user_id, row, info=None):
     entry = _journal_entry(store, run_id, user_id, item_id)
 
     if str(cur['deadline'] or '') == str(new):
-        # Already holds the new value. Ours only if the journal says we put
-        # it there and nothing else about the row has moved.
+        # Already holds the new value. Ours only if the committed ownership
+        # record says this run put it there and nothing else about the row
+        # has moved; a matching value alone is someone else's edit.
         field = _changed_field(cur, identity)
         if entry and entry.get('old') == old and entry.get('new') == new \
-                and not field:
+                and not field \
+                and _owned_by_entry(db, run_id, user_id, item_id, entry):
             _set_state(store, run_id, user_id, item_id, 'applied')
             return 'recovered'
         info['changed'] = field or 'deadline'
@@ -1153,17 +1545,19 @@ def _apply(db, store, run_id, user_id, row, info=None):
         info['changed'] = field
         return 'changed_since_scan'
 
-    _log_intent(store, run_id, {'user_id': user_id, 'item_id': item_id,
-                                'old': old, 'new': new, 'identity': identity,
-                                'state': 'intent'})
-    if _cas_deadline(db, user_id, item_id, old, new, identity):
+    entry = _log_intent(store, run_id, {
+        'user_id': user_id, 'item_id': item_id, 'old': old, 'new': new,
+        'identity': identity, 'state': 'intent', 'token': secrets.token_hex(8)})
+    own = (OWNER_KEY.format(run_id=run_id, user_id=user_id, item_id=item_id),
+           _owner_value(entry['token'], old, new))
+    if _cas_deadline(db, user_id, item_id, old, new, identity, own_write=own):
         try:
             _set_state(store, run_id, user_id, item_id, 'applied')
         except Exception:  # noqa: BLE001 - the 'intent' entry still undoes it
             pass
         return True
-    if _drop_unapplied_intent(store, run_id, db, user_id, item_id, new,
-                              identity) == 'applied':
+    if _drop_unapplied_intent(store, run_id, db, user_id, item_id,
+                              entry) == 'applied':
         return 'recovered'
     info['changed'] = 'row_changed_during_write'
     return 'changed_since_scan'
@@ -1204,6 +1598,13 @@ def apply_report(db, store, run_id, *, in_flight, now_fn=None, today_fn=None,
         if new_day is None or not stays_listed_for_next_letter(
                 new_day, today_fn(r.get('tz'))):
             res['result'] = 'now_past'
+            out['skipped'] += 1
+            out['rows'].append(res)
+            continue
+        if not event_survival(db, r['user_id'], r.get('event_id') or
+                              (r.get('event_survives') or {}).get('event_id'),
+                              new_day)['survives']:
+            res['result'] = 'no_event_row_survives'
             out['skipped'] += 1
             out['rows'].append(res)
             continue
@@ -1270,27 +1671,35 @@ def undo_run(db, store, run_id, execute, *, in_flight=None, now_fn=None,
                              else 'never_applied' if e.get('state') == 'intent'
                              else 'already_at_old_value')
             out['skipped'] += 1
-        elif not execute:
-            row['result'] = ('would_restore' if holds_new and not field
-                             else 'skipped_changed_since')
-            if row['result'] != 'would_restore':
-                out['skipped'] += 1
+        elif field or not holds_new:
+            row['result'] = 'skipped_changed_since'
+            out['skipped'] += 1
         else:
-            reason = _write_gate(db, now_fn, in_flight)
-            if reason:
-                out['stopped'] = reason
-                break
-            if _cas_deadline(db, e['user_id'], e['item_id'], e['new'], e['old'],
-                             identity):
-                row['result'] = 'restored'
-                out['restored'] += 1
-                try:
-                    _set_state(store, run_id, e['user_id'], e['item_id'], 'undone')
-                except Exception:  # noqa: BLE001 - CAS makes a second undo a no-op
-                    pass
-            else:
-                row['result'] = 'skipped_changed_since'
+            owned = _owned_by_entry(db, run_id, e['user_id'], e['item_id'], e)
+            if not owned:
+                # The row holds the value, but no committed write of this run
+                # put it there: it is the parent's (or someone's) own edit.
+                row['result'] = 'skipped_not_written_by_this_run'
                 out['skipped'] += 1
+            elif not execute:
+                row['result'] = 'would_restore'
+            else:
+                reason = _write_gate(db, now_fn, in_flight)
+                if reason:
+                    out['stopped'] = reason
+                    break
+                if _cas_deadline(db, e['user_id'], e['item_id'], e['new'],
+                                 e['old'], identity, require_own=owned):
+                    row['result'] = 'restored'
+                    out['restored'] += 1
+                    try:
+                        _set_state(store, run_id, e['user_id'], e['item_id'],
+                                   'undone')
+                    except Exception:  # noqa: BLE001 - CAS makes a second undo a no-op
+                        pass
+                else:
+                    row['result'] = 'skipped_changed_since'
+                    out['skipped'] += 1
         out['rows'].append(row)
     log(f'[todo-deadline-cleanup] undo run={run_id} execute={bool(execute)} '
         f'restored={out["restored"]} skipped={out["skipped"]} '

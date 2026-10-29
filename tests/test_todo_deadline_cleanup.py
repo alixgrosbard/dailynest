@@ -250,6 +250,7 @@ def world(tmp_path):
     CREATE TABLE pending_events (event_id TEXT PRIMARY KEY, user_id TEXT, title TEXT,
       start_time TEXT, dismissed_at TEXT, hidden_at TEXT, source_email_id TEXT,
       created_at TEXT);
+    CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
     """)
     ev = [('e1', 'u1', "Charlie's Halloween Party", '2026-10-31 15:00', None, None,
            None, '2026-10-01 08:00:00')]
@@ -896,6 +897,115 @@ def test_a_different_childs_instruction_is_not_this_childs():
     assert d['action'] == 'correct'
 
 
+# -- Astra round 3: a withdrawn instruction and the wrong occurrence
+
+def _museum(body, task='RSVP to the museum trip', title='Museum trip', start='',
+            ev='2026-11-20'):
+    return t.decide(task, ev, ev, body, SENT, event_title=title,
+                    kid_names=('Charlie Smith',), event_start=start)
+
+
+def test_a_withdrawn_or_corrected_instruction_never_supplies_a_deadline():
+    for body in ('Ignore the previous instruction to RSVP to the museum trip by November 3.',
+                 'Please disregard the earlier message: RSVP to the museum trip by Nov 3.',
+                 'Scratch that, RSVP to the museum trip by Nov 3 is not what we meant.',
+                 'The deadline to RSVP to the museum trip by Nov 3 was incorrect.',
+                 'Correction: RSVP to the museum trip by Nov 3.',
+                 'RSVP to the museum trip by Nov 3 has been cancelled.',
+                 'Please RSVP to the museum trip by Nov 3, instead of Nov 5.',
+                 'The RSVP for the museum trip by Nov 3 has changed.'):
+        d = _museum(body)
+        assert d['action'] == 'ambiguous', body
+        assert d['reason'] == 'withdrawn_or_superseded', (body, d)
+    # nearby control: the same instruction, not withdrawn
+    d = _museum('Please RSVP to the museum trip by November 3.')
+    assert d['action'] == 'correct' and d['new'] == '2026-11-03'
+
+
+def test_a_later_different_date_after_a_withdrawal_makes_the_email_conflicting():
+    for body in (
+            'Ignore the previous instruction to RSVP to the museum trip by Nov 3. '
+            'Please RSVP to the museum trip by Nov 5.',
+            'Please RSVP to the museum trip by Nov 3. '
+            'Correction: please RSVP to the museum trip by Nov 5.'):
+        d = _museum(body)
+        assert d['action'] == 'ambiguous', body
+        assert d['reason'] == 'conflicting_dates_in_source', (body, d)
+        assert d['days'] == ['2026-11-03', '2026-11-05']
+    # a withdrawal about some OTHER event does not poison this one
+    d = _museum('Ignore the earlier note about the school picnic RSVP by Oct 20. '
+                'Please RSVP to the museum trip by Nov 3.')
+    assert d['action'] == 'correct' and d['new'] == '2026-11-03'
+
+
+def test_a_different_occurrence_does_not_date_this_todo():
+    afternoon = 'Please RSVP for the afternoon museum trip by Nov 4.'
+    # the to-do's event is the morning one (by its title, or by its start time)
+    for kw in ({'title': 'Museum trip (morning)'}, {'start': '2026-11-20 09:00'}):
+        d = _museum(afternoon, **kw)
+        assert d['action'] == 'ambiguous' and d['reason'] == 'other_occurrence', kw
+    # a to-do that itself says "morning" does not take the afternoon clause either
+    assert _museum(afternoon, task='RSVP to the morning museum trip')['action'] == 'ambiguous'
+    # nearby controls: the matching occurrence is accepted
+    d = _museum(afternoon, start='2026-11-20 14:00')
+    assert d['action'] == 'correct' and d['new'] == '2026-11-04'
+    d = _museum('Please RSVP for the morning museum trip by Nov 4.',
+                title='Museum trip (morning)')
+    assert d['action'] == 'correct'
+    # a clock time, a session, a weekday and an explicit day bind the same way
+    for body, kw in (
+            ('Please RSVP for the 1:00 PM museum trip by Nov 4.', {'start': '2026-11-20 09:00'}),
+            ('Please RSVP for the Group B museum trip by Nov 4.', {'title': 'Museum trip Group A'}),
+            ('Please RSVP for the Saturday museum trip by Nov 4.', {}),   # Nov 20 is a Friday
+            ('Please RSVP for the Nov 22 museum trip by Nov 4.', {})):
+        d = _museum(body, **kw)
+        assert d['action'] == 'ambiguous' and d['reason'] == 'other_occurrence', body
+    for body, kw in (
+            ('Please RSVP for the 9 AM museum trip by Nov 4.', {'start': '2026-11-20 09:00'}),
+            ('Please RSVP for the Group B museum trip by Nov 4.', {'title': 'Museum trip Group B'}),
+            ('Please RSVP for the Friday museum trip by Nov 4.', {}),
+            ('Please RSVP for the Nov 20 museum trip by Nov 4.', {})):
+        assert _museum(body, **kw)['action'] == 'correct', body
+
+
+def test_the_deadlines_own_weekday_or_hour_is_not_an_occurrence():
+    d = _museum('Please RSVP for the museum trip by Friday Nov 6 at 5pm.',
+                start='2026-11-20 09:00')
+    assert d['action'] == 'correct' and d['new'] == '2026-11-06'
+    d = _museum('Please RSVP for the museum trip by Monday evening.', start='2026-11-20 09:00')
+    assert d['action'] == 'correct'
+
+
+def test_two_occurrences_in_the_email_and_no_way_to_tie_the_todo_to_one():
+    both = ('The museum trip runs in two sessions, morning and afternoon. ')
+    # the to-do names no occurrence, the email describes two: not provable
+    d = _museum(both + 'Please RSVP for the afternoon museum trip by Nov 4.')
+    assert d['action'] == 'ambiguous' and d['reason'] == 'unbound_occurrence'
+    # a sibling qualifier on the clause alone cannot be tied either
+    for body in ('Please RSVP for the second museum trip by Nov 4.',
+                 'Please RSVP for the Group B museum trip by Nov 4.'):
+        d = _museum(body)
+        assert d['action'] == 'ambiguous' and d['reason'] == 'unbound_occurrence', body
+    # nearby controls: the to-do names its occurrence, or the email has one
+    d = _museum(both + 'Please RSVP for the morning museum trip by Nov 4.',
+                task='RSVP to the morning museum trip')
+    assert d['action'] == 'correct' and d['new'] == '2026-11-04'
+    d = _museum('The museum trip leaves in the morning. '
+                'Please RSVP for the museum trip by Nov 4.')
+    assert d['action'] == 'correct'
+    d = _museum('Please RSVP for the afternoon museum trip by Nov 4.')
+    assert d['action'] == 'correct'
+
+
+def test_a_time_range_is_one_occurrence_not_two():
+    d = _museum('The museum trip is 9 AM - 3 PM. Please RSVP for the museum trip '
+                'by Nov 4.', start='2026-11-20 09:00')
+    assert d['action'] == 'correct' and d['new'] == '2026-11-04'
+    d = _museum('The museum trip is 9 AM - 3 PM. Please RSVP for the 3 PM museum '
+                'trip by Nov 4.')
+    assert d['action'] == 'ambiguous' and d['reason'] == 'unbound_occurrence'
+
+
 # -- blocker 3: interruptions never lose the undo record
 
 class FaultyStore(FakeStore):
@@ -1030,18 +1140,108 @@ def test_a_cas_lost_to_a_parent_edit_drops_only_its_unapplied_intent(world):
     assert not (store.get_json('todo_deadline_cleanup:undo:r1') or [])
 
 
-def test_a_lost_cas_whose_row_holds_the_new_value_keeps_the_journal(world):
+def test_a_parent_typing_the_same_date_between_check_and_write_is_not_ours(world):
+    """Astra: the new value being present is not proof this repair wrote it.
+    A parent sets exactly the proposed day between the pre-check and the
+    write: this repair changes no row, claims nothing, and undo leaves the
+    parent's value alone."""
     store = FakeStore()
     db = _scan_into(world, store)
-    # someone else wrote exactly the new value between the read and the write
     real = _edit_before_nth_connection(
         db, world, "UPDATE action_items SET deadline='2026-10-17' WHERE item_id='a1'", 2)
     out = _apply(db, store)
     db._connection = real
-    assert out['recovered'] == 1
+    assert out['applied'] == 0 and out['recovered'] == 0
+    assert out['rows'][0]['result'] == 'changed_since_scan'
+    assert _deadline(world, 'a1') == '2026-10-17'
+    assert not (store.get_json('todo_deadline_cleanup:undo:r1') or [])
+    assert _owner_records(world) == []
+    # a retry still does not claim it
+    again = _apply(db, store)
+    assert again['recovered'] == 0 and again['rows'][0]['result'] == 'changed_since_scan'
+    # and an undo (even with a journal entry that says otherwise) leaves it
+    store.set_json('todo_deadline_cleanup:undo:r1', [
+        {'user_id': 'u1', 'item_id': 'a1', 'old': ORIGINAL, 'new': '2026-10-17',
+         'identity': _identity(), 'state': 'applied', 'token': 'forged'}])
+    for execute in (False, True):
+        out = t.undo_run(db, store, 'r1', execute=execute, in_flight=lambda d: (0, ''),
+                         now_fn=lambda: NOW, log=lambda *_: None)
+        assert out['restored'] == 0
+        assert out['rows'][0]['result'] == 'skipped_not_written_by_this_run'
+        assert _deadline(world, 'a1') == '2026-10-17'
+
+
+def _owner_records(world):
+    c = sqlite3.connect(world)
+    try:
+        return c.execute("SELECT key, value FROM app_state WHERE key LIKE "
+                         "'todo_deadline_cleanup:own:%'").fetchall()
+    finally:
+        c.close()
+
+
+def _identity():
+    return {'task': "RSVP to Charlie's Halloween party", 'source_email_id': GOOD}
+
+
+def test_the_write_and_its_ownership_record_commit_together(world):
+    store = FakeStore()
+    db = _scan_into(world, store)
+    assert _apply(db, store)['applied'] == 1
+    recs = _owner_records(world)
+    assert len(recs) == 1 and recs[0][0] == 'todo_deadline_cleanup:own:r1:u1:a1'
+    import json
+    rec = json.loads(recs[0][1])
     j = store.get_json('todo_deadline_cleanup:undo:r1')
-    assert len(j) == 1 and j[0]['old'] == ORIGINAL and j[0]['state'] == 'applied'
+    assert rec['token'] == j[0]['token'] and rec['old'] == ORIGINAL
+    assert rec['new'] == '2026-10-17'
+
+
+def test_if_the_ownership_record_cannot_be_written_the_deadline_is_not_either(world):
+    store = FakeStore()
+    db = _scan_into(world, store)
+    _sql(world, "ALTER TABLE app_state RENAME TO app_state_gone")
+    out = _apply(db, store)
+    assert out['applied'] == 0 and out['stopped'].startswith('journal_failed')
+    assert _deadline(world, 'a1') == ORIGINAL          # the UPDATE rolled back too
+    _sql(world, "ALTER TABLE app_state_gone RENAME TO app_state")
+    out = _apply(db, store)                             # the retry reuses the intent
+    assert out['applied'] == 1 and _deadline(world, 'a1') == '2026-10-17'
+    assert len(store.get_json('todo_deadline_cleanup:undo:r1')) == 1
     _undo_and_check(world, db, store)
+
+
+def test_a_committed_write_is_recovered_only_by_its_own_record(world):
+    """Report save fails after the write committed: the record makes the retry
+    'recovered'. Take the record away and the same state is not ours."""
+    store = FaultyStore(match='run:', nth=99)
+    db = _scan_into(world, store)
+    store.hits, store.nth, store.upto = 0, 1, 2
+    out = _apply(db, store)
+    assert out['stopped'].startswith('report_save_failed')
+    assert len(_owner_records(world)) == 1
+    _sql(world, "DELETE FROM app_state")                # no proof it was ours
+    again = _apply(db, store)
+    assert again['recovered'] == 0
+    assert again['rows'][0]['result'] == 'changed_since_scan'
+    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+                     now_fn=lambda: NOW, log=lambda *_: None)
+    assert out['restored'] == 0
+    assert out['rows'][0]['result'] == 'skipped_not_written_by_this_run'
+    assert _deadline(world, 'a1') == '2026-10-17'
+
+
+def test_undo_consumes_the_ownership_record_in_the_same_transaction(world):
+    store = FakeStore()
+    db = _scan_into(world, store)
+    assert _apply(db, store)['applied'] == 1
+    _undo_and_check(world, db, store)
+    assert _owner_records(world) == []
+    # the parent then types the same day again: a second undo cannot touch it
+    _sql(world, "UPDATE action_items SET deadline='2026-10-17' WHERE item_id='a1'")
+    out = t.undo_run(db, store, 'r1', execute=True, in_flight=lambda d: (0, ''),
+                     now_fn=lambda: NOW, log=lambda *_: None)
+    assert out['restored'] == 0 and _deadline(world, 'a1') == '2026-10-17'
 
 
 # -- blocker 4: the reviewed evidence must still be the row that was reviewed
@@ -1106,6 +1306,101 @@ def test_a_newer_saved_row_from_another_email_is_possibly_superseded(world):
     _, _, state = _scan(world, run_id='r3')
     assert state['rows'][0]['decision'] == 'correct'
 
+
+
+# ---- the event keeps showing after the to-do leaves the list ---------------
+
+def test_a_correction_row_says_its_event_row_exists_and_stays_listed(world):
+    _, _, state = _scan(world)
+    row = state['rows'][0]
+    assert row['decision'] == 'correct' and row['event_id'] == 'e1'
+    es = row['event_survives']
+    assert es['survives'] is True and es['exists'] is True
+    assert es['listed_through'] == '2026-10-31'
+    assert any('NOT kept on the to-do list' in s for s in state['limits'])
+
+
+def test_no_surviving_event_row_holds_the_correction_unwritten(world):
+    """The event vanishes between the candidate query and the check: the
+    to-do would leave the list after its deadline and nothing would show."""
+    def fetch(db_, uid, email, gid):
+        _sql(world, "UPDATE pending_events SET hidden_at='2026-10-13' WHERE event_id='e1'")
+        return dict(PAYLOAD), 200
+    db, store, state = _scan(world, fetch=fetch)
+    row = state['rows'][0]
+    assert row['decision'] == 'needs_review' and row['reason'] == 'no_event_row_survives'
+    assert row['new_deadline'] is None and row['proposed_deadline'] == '2026-10-17'
+    assert row['event_survives']['survives'] is False
+    assert row['event_survives']['why'] == 'event_dismissed_or_hidden'
+    out = _apply(db, store)
+    assert out['applied'] == 0 and out['rows'] == []
+    assert _deadline(world, 'a1') == ORIGINAL
+
+
+def test_apply_rechecks_that_the_event_row_is_still_there(world):
+    db, store, state = _scan(world)
+    assert state['rows'][0]['decision'] == 'correct'
+    for sql, why in (("DELETE FROM pending_events WHERE event_id='e1'", 'gone'),
+                     ("UPDATE pending_events SET dismissed_at='2026-10-13' WHERE event_id='e1'",
+                      'dismissed'),
+                     ("UPDATE pending_events SET start_time='2026-10-16 15:00' WHERE event_id='e1'",
+                      'moved before the new deadline')):
+        _sql(world, "INSERT OR REPLACE INTO pending_events VALUES ('e1','u1',"
+                    "\"Charlie's Halloween Party\",'2026-10-31 15:00',NULL,NULL,NULL,"
+                    "'2026-10-01 08:00:00')")
+        _sql(world, sql)
+        out = _apply(db, store)
+        assert out['applied'] == 0, why
+        assert out['rows'][0]['result'] == 'no_event_row_survives', why
+        assert _deadline(world, 'a1') == ORIGINAL
+
+
+def test_event_survival_helper(world):
+    db = FakeDB(world)
+    day = dt.date(2026, 10, 17)
+    ok = t.event_survival(db, 'u1', 'e1', day)
+    assert ok['survives'] and ok['listed_through'] == '2026-10-31'
+    assert t.event_survival(db, 'u1', 'nope', day)['why'] == 'event_row_missing'
+    assert t.event_survival(db, 'u2', 'e1', day)['why'] == 'event_row_missing'
+    assert t.event_survival(db, 'u1', 'e1', dt.date(2026, 11, 2))['why'] == \
+        'event_before_new_deadline'
+
+
+def test_the_scan_binds_the_event_start_time_to_the_clause(world):
+    """Through the runner: the stored party starts 3 PM, the email dates the
+    morning party."""
+    body = 'Please RSVP for the Halloween party in the morning by October 17.'
+    _, _, state = _scan(world, fetch=_fetcher({**PAYLOAD, 'body': body}))
+    row = state['rows'][0]
+    assert row['decision'] == 'ambiguous' and row['reason'] == 'other_occurrence'
+
+
+# ---- ownership against the real Database (app_state in the same database) ---
+
+def test_ownership_record_lives_in_the_same_database_as_the_deadline(tmp_path):
+    from database import Database
+    db = Database(str(tmp_path / 'own.db'))
+    with db._connection() as c:
+        c.execute("INSERT INTO pending_events (event_id,user_id,title,start_time) "
+                  "VALUES ('e1','u1',\"Charlie's Halloween Party\",'2026-10-31 15:00')")
+        c.execute("INSERT INTO action_items (item_id,user_id,task,deadline,source_email_id) "
+                  "VALUES ('a1','u1',\"RSVP to Charlie's Halloween party\",'2026-10-31 23:59',?)",
+                  (GOOD,))
+    store = FakeStore()
+    users = [{'id': 'u1', 'email': 'f@example.com', 'timezone': 'America/New_York'}]
+    kw = dict(in_flight=lambda d: (0, ''), now_fn=lambda: NOW, log=lambda *_: None)
+    t.run_cleanup(db, users, run_id='r1', store=store, fetch_email=_fetcher(),
+                  today_fn=lambda tz=None: TODAY, **kw)
+    out = t.apply_report(db, store, 'r1', today_fn=lambda tz=None: TODAY, **kw)
+    assert out['applied'] == 1
+    key = 'todo_deadline_cleanup:own:r1:u1:a1'
+    assert db.get_app_state(key) is not None
+    undo = t.undo_run(db, store, 'r1', execute=True, **{k: v for k, v in kw.items() if k != 'log'})
+    assert undo['restored'] == 1
+    assert db.get_app_state(key) is None
+    with db._connection() as c:
+        assert c.execute("SELECT deadline FROM action_items WHERE item_id='a1'").fetchone()[0] \
+            == '2026-10-31 23:59'
 
 
 # ---- the route ---------------------------------------------------------------
