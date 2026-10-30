@@ -3543,8 +3543,6 @@ def _stamp_parsed_clocks(parsed):
     return out
 
 
-_RSVP_ACTION_RE = re.compile(
-    r'\b(?:rsvp|reply to|respond to|please rsvp)\b', re.I)
 _STOP_TOKENS = frozenset({
     'the', 'a', 'an', 'to', 'for', 'of', 'and', 'or', 'in', 'on', 'at',
     'ecfs', 'please', 'dear', 'this', 'that', 'with', 'from',
@@ -3647,46 +3645,6 @@ def _relabel_unique_grade_child(parsed, children):
             if current_grade and _title_mentions_grade(title, current_grade):
                 continue
             row['child'] = unique
-    return parsed
-
-
-def _stamp_implied_action_deadlines(parsed):
-    """Copy the matching event's day onto an RSVP/reply with no deadline.
-
-    Never invents a date — only copies a day already on a sibling event.
-    Ambiguous overlap (two events, same token score) leaves the to-do
-    undated.
-    """
-    parsed = parsed or {}
-    events = []
-    for e in parsed.get('events') or []:
-        if not isinstance(e, dict):
-            continue
-        day = str(e.get('date') or '')[:10]
-        if re.match(r'^\d{4}-\d{2}-\d{2}$', day):
-            events.append(e)
-    for a in parsed.get('action_items') or []:
-        if not isinstance(a, dict) or a.get('deadline'):
-            continue
-        task = a.get('task') or ''
-        if not _RSVP_ACTION_RE.search(task):
-            continue
-        ttoks = _significant_tokens(task)
-        if not ttoks:
-            continue
-        scored = []
-        for e in events:
-            etoks = _significant_tokens(
-                (e.get('title') or '') + ' ' + (e.get('description') or ''))
-            n = len(ttoks & etoks)
-            if n:
-                scored.append((n, e))
-        if not scored:
-            continue
-        scored.sort(key=lambda x: -x[0])
-        if len(scored) > 1 and scored[0][0] == scored[1][0]:
-            continue
-        a['deadline'] = str(scored[0][1].get('date') or '')[:10]
     return parsed
 
 
@@ -4006,15 +3964,15 @@ _RSVP_SENTENCE_RE = re.compile(
     r'([^.!?\n]{0,160}\b(?:please\s+)?rsvp\b[^.!?\n]{0,160})',
     re.I,
 )
-# Recoverer only. `_RSVP_ACTION_RE` also matches "reply to" / "respond to",
-# which would mint a to-do from every "please reply to this email" footer.
+# Recoverer only: it matches the word RSVP and nothing looser, so a "please
+# reply to this email" footer never mints a to-do.
 _RSVP_WORD_RE = re.compile(r'\brsvp\b', re.I)
 
 
 def recover_rsvp_asks(parsed, emails, children):
     """Mint an RSVP to-do the brief skipped. Subject or body must say
-    RSVP. Never invents a deadline. Skips frozen junk. Skips if a to-do
-    already shares two tokens with this ask."""
+    RSVP. Never invents a deadline: the row stays undated. Skips frozen
+    junk. Skips if a to-do already shares two tokens with this ask."""
     parsed = parsed or {}
     actions = list(parsed.get('action_items') or [])
     existing = [_significant_tokens(a.get('task')) for a in actions
@@ -4377,7 +4335,9 @@ def _normalize_parsed(data, children, one_brain=False):
             parsed['_ignored_source_email_nums'] = ignored
         return parsed
     _relabel_unique_grade_child(parsed, children)
-    _stamp_implied_action_deadlines(parsed)
+    # An RSVP with no stated due date stays undated (PR 704's rule, the older
+    # mode included). It used to borrow its event's day, which printed a due
+    # date nobody asked for.
     return _promote_blob_titles(parsed, include_store_floor=False)
 
 
