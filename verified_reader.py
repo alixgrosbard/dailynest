@@ -3098,6 +3098,38 @@ def _children_done_together(q, m):
     return not (_SEPARATE_CLAUSE_RE.search(stmt) or _STILL_PENDING_RE.search(stmt))
 
 
+_COMPLETED_VERB_RE = re.compile(
+    r"\b(?:received|submitted|completed|confirmed|paid|signed|registered|returned|turned in|handed in|processed|"
+    r"approved|accepted|on file|in hand|got|came in|arrived|is in|are in|been in|all set|done|finished|filed)\b", re.I)
+_BOUNDARY_RE = re.compile(r"\s*(?:[;:,]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|"
+                          r"\bhowever\b|\bexcept\b|&)\s*", re.I)
+
+
+def _child_bound_to_completion(stmt, child, ctx):
+    """True when, in the sentence `stmt`, the child's own words carry a
+    completed verb ("received", "submitted", "paid"...). The sentence is cut
+    at clause boundaries, except that children listed together ("Jack and
+    Lucie", "Jack, Lucie & Max") stay one phrase and share the verb they
+    share. Every clause that names the child must hold a completed verb and
+    nothing still owing; a child named with another action ("sent Lucie a
+    blank copy") is not done, and neither is one the sentence does not name."""
+    aliases = ctx.kid_aliases(child) if child else []
+    kid_names = [a for n in ctx.names for a in ctx.kid_aliases(n)]
+    if not aliases or not kid_names:
+        return False
+    alt = '|'.join(re.escape(a) for a in sorted(set(kid_names), key=len, reverse=True))
+    name = rf"(?:\b(?:{alt})\b(?:'s)?)"
+    text = str(stmt or '')
+    # children listed together become one phrase before the sentence is cut
+    text = re.sub(rf"{name}(?:\s*(?:,|&|\band\b)\s*{name})+",
+                  lambda mm: re.sub(r"\s*(?:,|&|\band\b)\s*", ' + ', mm.group(0), flags=re.I), text, flags=re.I)
+    own = r'\b(?:' + '|'.join(re.escape(a) for a in sorted(set(aliases), key=len, reverse=True)) + r')\b'
+    clauses = [c for c in _BOUNDARY_RE.split(text) if c and re.search(own, c, re.I)]
+    if not clauses:
+        return False
+    return all(_COMPLETED_VERB_RE.search(c) and not _STILL_PENDING_RE.search(c) for c in clauses)
+
+
 def participant_ok(item, store, q, m, ctx):
     """A completion or receipt closes the item of the child it names. The
     child is read from the COMPLETE message, nearest words first: the quote,
@@ -3121,8 +3153,17 @@ def participant_ok(item, store, q, m, ctx):
     named = kids_named(q, ctx)
     if not named:
         named = kids_named(sentence_around(q, m) or '', ctx)
-    if len(named) > 1 and not _children_done_together(q, m):
-        return False
+    if len(named) > 1:
+        # several children named: the WHOLE sentence must be one receipt, and every child this
+        # item answers for must be bound to a completed verb in it (a child named with a
+        # different action, "sent Lucie a blank copy", is not done)
+        stmt = sentence_around(q, m) if m else ''
+        stmt = stmt if stmt and norm(q) in norm(stmt) else f'{q} {stmt}'
+        if not _children_done_together(q, m):
+            return False
+        owed = {kid} if kid in named else (named if not kid else set())
+        if not all(_child_bound_to_completion(stmt, c, ctx) for c in owed):
+            return False
     if not named:
         for layer in (reply_head(m), m.get('subject', '')):
             named = kids_named(layer, ctx)

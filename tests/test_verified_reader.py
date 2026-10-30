@@ -4654,3 +4654,28 @@ def test_a_deadline_never_goes_to_an_item_whose_event_the_message_dates_otherwis
         store = _trip_store()
         it = _update_rsvp_in(store, body, quote)
         assert it['facts']['deadline']['value'] == '2026-11-10', (body, quote)
+
+
+def test_a_receipt_binds_each_child_to_the_action_actually_completed():
+    # Astra, Oct 29 7:25 pm: the whole sentence is the evidence, and Lucie is named with a different action
+    mixed = (
+        'We received the museum permission form for Jack and sent Lucie a blank copy.',
+        'We received the museum permission form for Jack, and Lucie still needs to turn hers in.',
+        'We received the museum permission form for Jack. Lucie has not turned hers in.',
+        'We received Jack\'s museum permission form and mailed Lucie a new one.',
+    )
+    for body in mixed:
+        assert _receipt_trial('Lucie', body, siblings=('Jack',))['it0001'] == 'open', body
+    # a family-wide item is not closed by a receipt that leaves one named child owing it
+    assert _receipt_trial('', mixed[0], siblings=('Jack', 'Lucie'))['it0001'] == 'open'
+    # neighbours: a genuine group receipt closes both, however the children are listed
+    for body in ('We received the museum permission form for Jack and Lucie.',
+                 'The museum permission forms for Jack and Lucie have been received.',
+                 'We received Jack\'s and Lucie\'s museum permission forms.',
+                 'We received the museum permission form for Jack & Lucie.',
+                 'We received the museum permission form for Jack, Lucie and Max.'):
+        got = _receipt_trial('Lucie', body, siblings=('Jack',))
+        assert got['it0001'] == 'done', body
+    # the child bound to the completed verb closes, the other stays open
+    got = _receipt_trial('Jack', mixed[0], siblings=('Lucie',))
+    assert got == {'it0001': 'done', 'it0002': 'open'}
