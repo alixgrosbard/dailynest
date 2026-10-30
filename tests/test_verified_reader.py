@@ -4679,3 +4679,30 @@ def test_a_receipt_binds_each_child_to_the_action_actually_completed():
     # the child bound to the completed verb closes, the other stays open
     got = _receipt_trial('Jack', mixed[0], siblings=('Lucie',))
     assert got == {'it0001': 'done', 'it0002': 'open'}
+
+
+def test_a_qualifying_question_or_another_persons_answer_keeps_the_rsvp_open():
+    cases = (
+        # the complete reply defers or conditions a firm answer
+        ('Yes, we will come. Could we give you a firm answer after we hear from the sitter?', 'Yes, we will come'),
+        ('Yes, we will come. Could we give you a firm answer after we hear from the sitter?', 'Yes'),
+        ('Yes! Can I confirm the headcount with you on Friday?', 'Yes'),
+        ("We'll be there. Would it be okay if I let you know about the plus-one tomorrow?", "We'll be there"),
+        ('Yes. Can we check with my husband and get back to you?', 'Yes'),
+        # the answer is somebody else's
+        ("Yes. The teacher will come to Maya's party.", 'Yes'),
+        ('Yes. The teacher said yes.', 'Yes'),
+        ('The teacher said yes.', 'The teacher said yes'),
+        ("Yes! Sarah's mom says they will be there.", 'Yes'),
+        ('Yes. Our nanny will attend with the kids.', 'Yes'),
+    )
+    for body, quote in cases:
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'open', (body, quote)
+    # neighbours: a bare yes, logistics questions, and a household answer beside another person's clause close it
+    for body, quote in (('Yes', 'Yes'), ('Yes!', 'Yes'), ('Yes. Is there parking?', 'Yes'),
+                        ('Yes, we will come. Can we bring a salad?', 'Yes, we will come'),
+                        ("Yes, we'll be there. The teacher will come too.", "Yes, we'll be there"),
+                        ("Yes, we'll be there. Do you need a headcount?", "Yes, we'll be there"),
+                        ('Yes. Thanks for inviting us.', 'Yes'),
+                        ("No, we can't make it. Is there parking?", "No, we can't make it")):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'done', (body, quote)

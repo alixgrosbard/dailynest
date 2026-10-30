@@ -2900,6 +2900,17 @@ _QUALIFYING_QUESTION_RE = re.compile(
     r"\b(?:can|could|may|might) (?:i|we)\b[^?]*?\b(?:first|think about it|get back|decide later)\b", re.I)
 
 
+# A question about the ANSWER itself (its firmness, timing or confirmation) or about
+# what must happen before it can be given. A question about the party ("Is there
+# parking?", "Can we bring a salad?") is logistics and takes nothing back.
+_ANSWER_TOPIC_RE = re.compile(
+    r"\b(?:(?:firm|final|definite|definitive|exact|official)\s+(?:answer|reply|response|yes|no|count|number)|"
+    r"(?:answer|reply|respond|response|confirm|confirmation|decide|decision|commit|commitment|rsvp)\w*|"
+    r"let (?:you|us|me) know|get back to|hear (?:from|back)|"
+    r"(?:after|once|until|when|before) (?:we|i) (?:hear|check|know|talk|find out|see|ask|decide|figure)|"
+    r"check(?:ing)? (?:with|on)|ask(?:ing)? (?:my|the|our)|talk(?:ing)? (?:to|with)|find(?:ing)? out)\b", re.I)
+
+
 def _reply_takes_back(q, m, conditional=True):
     """Does ANY sentence of the whole reply the quote sits in condition or
     defer the attendance decision? "Yes, we will come. But only if our plans
@@ -2921,8 +2932,8 @@ def _reply_takes_back(q, m, conditional=True):
         sent = sent.strip()
         if not sent:
             continue
-        if sent.endswith('?'):
-            if _QUALIFYING_QUESTION_RE.search(sent):
+        if '?' in sent:
+            if _QUALIFYING_QUESTION_RE.search(sent) or _ANSWER_TOPIC_RE.search(sent):
                 return True
             continue
         if _HEDGE_RE.search(sent) or _PROMISE_TO_ANSWER_RE.search(sent):
@@ -2932,6 +2943,58 @@ def _reply_takes_back(q, m, conditional=True):
                                 and _ATTENDANCE_WORDS_RE.search(sent))):
             return True
     return False
+
+
+_THIRD_PARTY_ANSWER_RE = re.compile(
+    r"\b(?:said|says|saying|told|tells|replied|replies|responded|answered|agreed|confirmed|confirms)\b", re.I)
+_ANSWER_WORD_RE = re.compile(
+    r"\b(?:yes|yep|yeah|no|nope|will|would|can|come|coming|attend\w*|going|there|join\w*|make it|count)\b|'ll\b", re.I)
+_HOUSEHOLD_ANSWER_RE = re.compile(
+    r"\b(?:we|i|us|our|my|me)\b|\bnames?\b|'ll\b|'re\b|'m\b", re.I)
+
+
+def _answer_actor_problem(text, names=()):
+    """Somebody else ANSWERED ("The teacher said yes", "Sarah's mom says they
+    will be there"): the subject words before the verb of saying, with the
+    household's own words and registered names set aside, when that clause
+    carries an answer word. '' when no clause attributes an answer to anyone
+    but the household."""
+    allowed = _ACTOR_FILLER | {norm(n) for n in names} | {norm(n) + "'s" for n in names}
+    for clause in re.split(r"[.;:!?\n]|\s-\s", str(text or '')):
+        for hit in _THIRD_PARTY_ANSWER_RE.finditer(clause):
+            if not _ANSWER_WORD_RE.search(clause[hit.end():]):
+                continue
+            words = re.findall(r"[a-z]+(?:'s)?", clause[:hit.start()].lower())
+            for at_, w in reversed(list(enumerate(words))):
+                if w in _CLAUSE_JOINERS:
+                    words = words[at_ + 1:]
+                    break
+            pre = [w for w in words[-4:] if w not in allowed]
+            if pre:
+                return ' '.join(pre)
+    return ''
+
+
+def _reply_other_actor(q, m, names=()):
+    """Resolve the COMPLETE fresh reply, not the sentence the quote was cropped
+    from: when any clause of it gives attendance or an answer for somebody who
+    is not the household (the teacher, a friend, a nanny) and no clause gives
+    the household's own answer, the reply is not the family's RSVP. A reply
+    that gives both ("Yes, we'll be there. The teacher will come too.") is."""
+    if not m:
+        return False
+    head = reply_head(m)
+    if not head or norm(q) not in norm(head):
+        return False
+    if not (_attendance_actor_problem(head, names) or _answer_actor_problem(head, names)):
+        return False
+    for clause in re.split(r"[.;:!?\n]|\s-\s", head):
+        explicit = re.search(r"\b(?:we|i|us|our|my|me)\b|'ll\b|'re\b|'m\b", clause, re.I) or \
+            any(re.search(r'\b' + re.escape(norm(n)) + r'\b', norm(clause)) for n in names)
+        if explicit and (_ATTEND_STRONG_RE.search(clause) or _ATTEND_NO_RE.search(clause)) \
+                and not _attendance_actor_problem(clause, names) and not _answer_actor_problem(clause, names):
+            return False
+    return True
 
 
 def _statement_blocks_answer(q, m, conditional=True):
@@ -3007,7 +3070,9 @@ def owner_answers_rsvp(q, m=None, names=()):
         return False
     sentence = (sentence_around(q, m) if m else '') or ''
     text = sentence if sentence and norm(q) in norm(sentence) else f'{q} {sentence}'.strip()
-    if _attendance_actor_problem(f'{q}. {text}', names):
+    if _attendance_actor_problem(f'{q}. {text}', names) or _answer_actor_problem(f'{q}. {text}', names):
+        return False
+    if _reply_other_actor(q, m, names):
         return False
     if _ATTEND_NO_RE.search(text):
         return True
@@ -3030,7 +3095,7 @@ def _says_done(q, owner, item=None, m=None, names=()):
             if is_question_text(q, m) and '?' in q:
                 return False
             # (a reply that offers a time "if that works" is still her answer to a reply-to-pick-a-time)
-            if _statement_blocks_answer(q, m, conditional=False):
+            if _statement_blocks_answer(q, m, conditional=False) or _reply_other_actor(q, m, names):
                 return False
             answer = _DECLINE_PHRASES_RE.sub(' ', q)
             return not _PROMISE_TO_ANSWER_RE.search(q) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", answer, re.I)
