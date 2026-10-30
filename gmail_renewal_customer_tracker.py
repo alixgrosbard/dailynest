@@ -134,25 +134,38 @@ def load_customer_tracker_source(db):
                WHERE s.provider_message_id=e.resend_message_id
                  AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help'))""")
         # Exact provider delivery evidence, without loading rendered family letters.
-        deliveries = _read(conn, """SELECT user_id, sent_at, resend_message_id FROM (
-            SELECT h.user_id, h.sent_at, h.resend_message_id,
-                   ROW_NUMBER() OVER (PARTITION BY h.user_id ORDER BY h.sent_at DESC,h.id DESC) AS n
+        deliveries = _read(conn, """SELECT h.user_id,h.sent_at,h.resend_message_id,
+                   h.digest_state,e.occurred_at AS delivered_at
               FROM digest_history h JOIN users owner ON owner.id=h.user_id
-             WHERE h.resend_message_id IS NOT NULL
-               AND EXISTS (SELECT 1 FROM email_events e
-                WHERE e.resend_message_id=h.resend_message_id AND e.event_type='email.delivered'
-                  AND (e.user_id IS NULL OR e.user_id=h.user_id)
-                  AND (LOWER(TRIM(e.recipient_email))=LOWER(TRIM(owner.email))
-                       OR (NULLIF(TRIM(e.recipient_email),'') IS NULL AND e.user_id=h.user_id))
-                  AND (e.digest_history_id IS NULL OR
-                       CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT)))) x WHERE n=1""")
+              JOIN email_events e ON e.resend_message_id=h.resend_message_id
+             WHERE h.resend_message_id IS NOT NULL AND e.event_type='email.delivered'
+               AND (e.user_id IS NULL OR e.user_id=h.user_id)
+               AND (LOWER(TRIM(e.recipient_email))=LOWER(TRIM(owner.email))
+                    OR (NULLIF(TRIM(e.recipient_email),'') IS NULL AND e.user_id=h.user_id))
+               AND (e.digest_history_id IS NULL OR
+                    CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT))""")
         prefs = _read(conn, """SELECT email, 'suppressed' AS kind FROM email_suppressions
             UNION ALL SELECT email, 'waitlisted' AS kind FROM waitlist WHERE source='provider_notify'""")
+    from outreach_service import confirmed_ordinary_delivery, recent_delivered_reader
+    deliveries = [row for row in deliveries if confirmed_ordinary_delivery(row)]
+    by_user_delivery = {}
+    for row in deliveries:
+        uid = str(row['user_id'])
+        prior = by_user_delivery.get(uid)
+        if not prior or _stamp(row['sent_at']) > _stamp(prior['sent_at']):
+            by_user_delivery[uid] = row
+    deliveries = list(by_user_delivery.values())
+    suppressed = {str(p['email']).strip().lower() for p in prefs if p['kind'] == 'suppressed'}
     for user in users:
         complimentary_service = complimentary.is_complimentary(user.get('email'))
         user['billing_entitled'] = bool(user['billing_entitled'] or complimentary_service)
-        user['service_eligible'] = bool(user['is_active'] and user['billing_entitled'])
-        user['service_basis'] = 'complimentary' if complimentary_service else 'local_entitlement'
+        current_reader = recent_delivered_reader(
+            user, by_user_delivery.get(str(user['id'])),
+            suppressed=str(user.get('email') or '').strip().lower() in suppressed)
+        user['service_eligible'] = bool(user['is_active'] and (user['billing_entitled'] or current_reader))
+        user['service_basis'] = ('complimentary' if complimentary_service else
+                                 'local_entitlement' if user['billing_entitled'] else
+                                 'recent_delivered_briefing' if current_reader else 'no_current_service_evidence')
     return {'users': users, 'tokens': tokens, 'cycles': cycles, 'outreach': outreach,
             'sends': sends, 'events': events, 'deliveries': deliveries,
             'suppressed_emails': [p['email'] for p in prefs if p['kind'] == 'suppressed'],
@@ -421,7 +434,7 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
         if disconnected:
             holds.append('gmail_disconnected_or_not_connected')
         billing = row['service']['billing_entitled_in_app']
-        if disconnected and billing and user.get('google_id') and not str(user['google_id']).startswith('pending:'):
+        if disconnected and (billing or user.get('service_eligible')) and user.get('google_id') and not str(user['google_id']).startswith('pending:'):
             row['help'] = {'priority': 'urgent', 'due_at': _text(user.get('reauth_required_at')) or now.isoformat(),
                            'reason': 'Eligible customer needs Gmail connection help now.'}
         try:

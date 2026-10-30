@@ -16,7 +16,7 @@ def account(db):
     with db._connection() as conn:
         conn.execute("UPDATE users SET onboarding_complete=1,created_at='2026-05-10',stripe_subscription_id='sub_synthetic' WHERE id=?",(uid,))
         conn.execute("INSERT INTO digest_history(user_id,sent_at,resend_message_id) VALUES(?, '2026-10-25T12:00:00Z','brief')",(uid,))
-        conn.execute("INSERT INTO email_events(resend_message_id,event_type,user_id) VALUES('brief','email.delivered',?)",(uid,))
+        conn.execute("INSERT INTO email_events(resend_message_id,event_type,user_id,occurred_at) VALUES('brief','email.delivered',?,'2026-10-25T12:00:01Z')",(uid,))
     return uid
 
 

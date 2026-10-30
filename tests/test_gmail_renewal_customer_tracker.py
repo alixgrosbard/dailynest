@@ -251,7 +251,7 @@ def test_select_only_loader_all_accounts_matches_sender_entitlement_and_plan(tmp
         conn.execute("UPDATE users SET is_active=0,reauth_required_at='2026-10-20T12:00:00Z' WHERE id=?", (inactive,))
         conn.execute("INSERT INTO digest_history(user_id,sent_at,resend_message_id) VALUES(?, ?, ?)",
                      (uid, '2026-10-25T12:00:00Z', 'synthetic-brief'))
-        conn.execute("INSERT INTO email_events(event_type,resend_message_id,user_id) VALUES('email.delivered',?,?)",
+        conn.execute("INSERT INTO email_events(event_type,resend_message_id,user_id,occurred_at) VALUES('email.delivered',?,?,'2026-10-25T12:00:01Z')",
                      ('synthetic-brief', uid))
     queries = []
     from contextlib import contextmanager
