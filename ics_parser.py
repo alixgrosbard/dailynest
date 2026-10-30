@@ -42,8 +42,9 @@ def _ics_hardening_enabled() -> bool:
     ICS_HARDENING_ENABLED=1/true/yes/on. Read at call time so a Render env flip
     takes effect on the next scan with no redeploy. When on, parse_ics_to_prose
     drops CANCELLED + past one-off events, rolls RRULE rows forward to the next
-    future occurrence, converts UTC/TZID times into the user's timezone, and
-    treats all-day DTEND as exclusive (RFC 5545). All fail-open."""
+    future occurrence, and converts UTC/TZID times into the user's timezone.
+    All fail-open. (Reading an all-day DTEND as exclusive, RFC 5545, is a
+    correctness fix and is NOT behind this flag.)"""
     return os.environ.get('ICS_HARDENING_ENABLED', '').strip().lower() in (
         '1', 'true', 'yes', 'on')
 
@@ -179,8 +180,8 @@ def _convert_to_user_tz(dt: datetime, is_utc: bool, tzid: str,
 def _format_dt_obj(dt: datetime, all_day: bool, is_utc: bool, tzid: str,
                    user_tz: Optional[str] = None, is_dtend: bool = False) -> str:
     """Format a parsed datetime to prose. user_tz (when set) converts UTC/TZID
-    timed values into the user's zone. is_dtend (hardening) makes an all-day
-    DTEND exclusive per RFC 5545 by subtracting one day before formatting."""
+    timed values into the user's zone. is_dtend makes an all-day DTEND
+    exclusive per RFC 5545 by subtracting one day before formatting."""
     if all_day:
         d = dt
         if is_dtend:
@@ -206,8 +207,9 @@ def _format_ics_datetime(value: str, params: Dict[str, str],
       '20260530'                        -> 'May 30, 2026 (all day)'
       With TZID=America/New_York param  -> append ' America/New_York'
 
-    user_tz / is_dtend are hardening-only (default None/False) and reproduce the
-    pre-hardening output byte-for-byte when unset.
+    user_tz is hardening-only (default None) and reproduces the pre-hardening
+    output byte-for-byte when unset; is_dtend (default False, the DTSTART
+    case) is passed True for every DTEND.
     """
     if not value:
         return ''
@@ -431,8 +433,11 @@ def parse_ics_to_prose(raw: str, user_tz: Optional[str] = None,
             current['dtstart_raw'] = value
             current['dtstart_params'] = params
         elif name == 'DTEND':
+            # An all-day DTEND is exclusive (RFC 5545) whatever the hardening
+            # flag says: reading it as the last day added a day to every
+            # imported camp. Timed values still follow target_tz alone.
             current['dtend_pretty'] = _format_ics_datetime(
-                value, params, target_tz, is_dtend=hardening)
+                value, params, target_tz, is_dtend=True)
             current['dtend_raw'] = value
             current['dtend_params'] = params
         elif name == 'ORGANIZER':
@@ -462,7 +467,8 @@ def parse_ics_to_prose(raw: str, user_tz: Optional[str] = None,
         ) or '(untitled event)'
         lines_out: List[str] = [f'[Calendar invite: {title}]']
         when = ev.get('dtstart_pretty', '')
-        if ev.get('dtend_pretty'):
+        if (ev.get('dtend_pretty')
+                and ev['dtend_pretty'] != ev.get('dtstart_pretty')):
             when = f"{when} to {ev['dtend_pretty']}".strip()
         if when:
             lines_out.append(f'When: {when}')
