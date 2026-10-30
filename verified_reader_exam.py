@@ -426,44 +426,44 @@ def _date_state(row):
 
 
 def _calendar_interval_problem(exp, row, days_ok):
-    """The "+ Calendar" link must carry the whole interval the email gives
-    and nothing else. Google's all-day end is exclusive, so an all-day item
-    ends on the day AFTER its last day (a Nov 2-6 camp is 20261102/20261107,
-    a single day Nov 2 is 20261102/20261103); a timed link starts at the
-    row's own clock and is the renderer's one hour from it (the shared
-    renderer cannot write a timed start with a date-only last day, so this
-    check does not demand a span it does not produce) or really ends on the
-    last day. A missing end, or an all-day end short of the last day, drops
-    days from her calendar and fails."""
+    """The "+ Calendar" link must equal, exactly, the interval the answer key's
+    own facts give, computed by calendar_dates.calendar_interval (the one rule
+    every outbound calendar path uses). Google's all-day end is exclusive, so
+    a Nov 2-6 camp is 20261102/20261107 whether or not it has a start clock
+    (a start clock with only a last DATE is the same all-day span), and a
+    single day Nov 2 is 20261102/20261103. A timed single-day item is its
+    clock plus the renderer's one default hour. A one-hour link on the first
+    day of a multi-day camp, an all-day item swapped for a timed link, a short
+    or long end and a missing end all fail."""
     cs, ce = row.get('cal_full'), row.get('cal_end')
     if cs is None or not days_ok:
         return ''
     if ce is None:
         return f'the calendar link starts {cs.isoformat()} and has no end day'
-    end = date.fromisoformat(exp['end']) if exp.get('end') else None
-    if row.get('cal_start_t') is not None:
-        sm, em = _hhmm(row.get('cal_start_t')), _hhmm(row.get('cal_end_t'))
-        if sm is None or em is None:
-            return f'the calendar link ends {ce.isoformat()} with no clock'
-        gap = (datetime.combine(ce, datetime.min.time()) + timedelta(minutes=em)) \
-            - (datetime.combine(cs, datetime.min.time()) + timedelta(minutes=sm))
-        # the shared renderer writes a timed row as one hour from its own start,
-        # multi-day or not; a link that really ends on the last day is also right
-        if gap != timedelta(hours=1) and not (end and end > cs and ce == end):
-            return f"the calendar link ends {ce.isoformat()} at {row['cal_end_t'][:4]}, not one hour after it starts"
-        if exp.get('time_has'):
-            want = _clock_of(exp['time_has'])
-            if want is not None and sm != want:
-                return f"the calendar link starts at {row['cal_start_t'][:4]}, not at {exp['time_has']}"
-        return ''
-    if end and end > cs:
-        ok = end + timedelta(days=1)
-        what = f"the email says the last day is {exp['end']}, so an all-day link ends {ok.isoformat()}"
+    from calendar_dates import calendar_interval
+    first = date.fromisoformat(exp['date']) if exp.get('date') else cs
+    last = exp.get('end') or ''
+    want = _clock_of(exp.get('link_time') or exp.get('time_has') or '')
+    if want is None:
+        iv = calendar_interval(first.isoformat(), last, True)
     else:
-        ok = cs + timedelta(days=1)
-        what = 'a one-day item ends on the next day'
-    if ce != ok:
-        return f'the calendar link ends {ce.isoformat()}; {what}'
+        iv = calendar_interval(f'{first.isoformat()} {want // 60:02d}:{want % 60:02d}', last, False)
+    st, et = row.get('cal_start_t'), row.get('cal_end_t')
+    if iv.all_day:
+        if st is not None or et is not None:
+            return f'the calendar link is timed, not the all-day {iv.start} to {iv.end}'
+        if cs.isoformat() != iv.start or ce.isoformat() != iv.end:
+            return f'the calendar link runs {cs.isoformat()} to {ce.isoformat()}, not {iv.start} to {iv.end}'
+        return ''
+    sm, em = _hhmm(st), _hhmm(et)
+    if sm is None or em is None:
+        return f'the calendar link is an all-day span, not the timed {iv.start}'
+    got_s = datetime.combine(cs, datetime.min.time()) + timedelta(minutes=sm)
+    got_e = datetime.combine(ce, datetime.min.time()) + timedelta(minutes=em)
+    want_s = datetime.combine(first, datetime.min.time()) + timedelta(minutes=want)
+    if got_s != want_s or got_e != want_s + timedelta(hours=1):
+        return (f'the calendar link runs {got_s:%Y-%m-%d %H:%M} to {got_e:%Y-%m-%d %H:%M}, '
+                f'not {want_s:%Y-%m-%d %H:%M} for one hour')
     return ''
 
 

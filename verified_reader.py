@@ -4047,51 +4047,64 @@ def _hhmm_minutes(t):
     return h * 60 + mi if h < 24 and mi < 60 else None
 
 
+def expected_calendar_interval(kind, want_d, want_end, want_time):
+    """The "+ Calendar" interval the shared renderer owes an item, computed
+    from the item's own stored facts with calendar_dates.calendar_interval,
+    the one rule every outbound calendar path uses. Returns
+    (all_day, first_day, exclusive_end_day) for an all-day span, or
+    (False, start_datetime, end_datetime) for a timed one. A to-do, an
+    event with no clock and a camp whose start has a clock but whose end is
+    only a DATE on a later day are all-day spans through the day after the
+    last day; a timed single-day item is its clock plus the renderer's one
+    default hour."""
+    from calendar_dates import calendar_interval
+    want_min = None
+    if kind != 'todo' and want_time:
+        mins = sl._clock_minutes(str(want_time))
+        want_min = min(mins) if mins else None
+    end_s = want_end.isoformat() if (kind != 'todo' and want_end) else ''
+    if want_min is None:
+        iv = calendar_interval(want_d.isoformat(), end_s, True)
+    else:
+        start_s = f'{want_d.isoformat()} {want_min // 60:02d}:{want_min % 60:02d}'
+        iv = calendar_interval(start_s, end_s, False)
+    if iv.all_day:
+        return True, date.fromisoformat(iv.start), date.fromisoformat(iv.end)
+    start_dt = datetime.combine(want_d, datetime.min.time()) + timedelta(minutes=want_min)
+    return False, start_dt, start_dt + timedelta(hours=1)
+
+
 def calendar_interval_problem(pr, kind, want_d, want_end, want_time):
-    """The whole "+ Calendar" interval must be the item's known interval and
-    nothing else. Returns a short description of what the link carries when
-    it is not, else None. Google's all-day end is EXCLUSIVE, so an all-day
-    item ends on the day after its last day: a single day Nov 2 is
-    20261102/20261103 and a Nov 2-6 range is 20261102/20261107. A shorter
-    end drops days from her calendar, a longer one adds days, and a link
-    with no end at all is not an interval. A timed link starts at the row's
-    own clock time and is either the renderer's one hour on that same day
-    (what a timed row, multi-day or not, gets from the shared renderer: it
-    cannot write a timed start with a date-only last day, and this check
-    must not demand a span the renderer does not produce) or an interval
-    that really ends on the item's last day. Any other end, a clock the item
-    does not have, and a link that reaches past or stops short of the last
-    day are wrong."""
+    """The whole "+ Calendar" interval must equal the item's expected
+    interval exactly (`expected_calendar_interval`), and nothing else.
+    Returns a short description of what the link carries when it is not,
+    else None. Google's all-day end is EXCLUSIVE: Nov 2 alone is
+    20261102/20261103 and a Nov 2-6 range, with or without a start clock, is
+    20261102/20261107. A one-hour link on the first day of a multi-day camp,
+    an all-day item replaced by a timed link, a shorter or longer end and a
+    link with no end are all wrong."""
     cs, ce = pr.get('cal_full'), pr.get('cal_end')
     if cs is None:
         return None
     if ce is None:
         return f'calendar link starts {cs.isoformat()} and has no end day'
+    all_day, want_s, want_e = expected_calendar_interval(kind, want_d, want_end, want_time)
     st, et = pr.get('cal_start_t'), pr.get('cal_end_t')
-    multi_day = bool(want_end and want_d and want_end > want_d)
-    if st is not None:
-        s_min = _hhmm_minutes(st)
-        want_min = None
-        if kind != 'todo' and want_time:
-            mins = sl._clock_minutes(str(want_time))
-            want_min = min(mins) if mins else None
-        if s_min is None or want_min is None or s_min != want_min:
-            return f'calendar link starts {cs.isoformat()} at {str(st)[:4]}, not at the row\'s time'
-        e_min = _hhmm_minutes(et) if et is not None else None
-        if e_min is None:
-            return f'calendar link ends {ce.isoformat()} with no clock'
-        end_total = datetime.combine(ce, datetime.min.time()) + timedelta(minutes=e_min)
-        start_total = datetime.combine(cs, datetime.min.time()) + timedelta(minutes=s_min)
-        if end_total == start_total + timedelta(hours=1):
-            return None
-        if multi_day and ce == want_end:
-            return None
-        return f"calendar link ends {ce.isoformat()} at {str(et)[:4]}"
-    if et is not None:
-        return f'calendar link ends {ce.isoformat()} at a clock time on an all-day row'
-    want_ce = (want_end if multi_day else want_d) + timedelta(days=1)
-    if ce != want_ce:
-        return f"calendar link ends {ce.isoformat()}, not {want_ce.isoformat()}"
+    if all_day:
+        if st is not None or et is not None:
+            return (f'calendar link is timed ({cs.isoformat()} {str(st)[:4]}), '
+                    f'not the all-day {want_s.isoformat()} to {want_e.isoformat()}')
+        if cs != want_s or ce != want_e:
+            return f"calendar link runs {cs.isoformat()} to {ce.isoformat()}, not {want_s.isoformat()} to {want_e.isoformat()}"
+        return None
+    s_min = _hhmm_minutes(st) if st is not None else None
+    e_min = _hhmm_minutes(et) if et is not None else None
+    if s_min is None or e_min is None:
+        return f'calendar link runs {cs.isoformat()} to {ce.isoformat()} as an all-day span, not the timed {want_s:%Y-%m-%d %H:%M}'
+    got_s = datetime.combine(cs, datetime.min.time()) + timedelta(minutes=s_min)
+    got_e = datetime.combine(ce, datetime.min.time()) + timedelta(minutes=e_min)
+    if got_s != want_s or got_e != want_e:
+        return f'calendar link runs {got_s:%Y-%m-%d %H:%M} to {got_e:%Y-%m-%d %H:%M}, not {want_s:%Y-%m-%d %H:%M} to {want_e:%H:%M}'
     return None
 
 

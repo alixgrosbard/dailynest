@@ -7,7 +7,7 @@ Sept 20 a Sunday, Oct 14 a Wednesday. Every message here is hand-made.
 """
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
@@ -4216,15 +4216,15 @@ def test_the_shortened_last_day_and_a_missing_end_fail_conservation():
     assert not _cons_with(store, noend, meta, rows, text)['ok']
 
 
-def test_a_timed_multi_day_item_is_checked_against_what_the_renderer_writes():
-    # PR 706 does not change the shared renderer (the multi-day timed link is PR 710's
-    # work), so the checker accepts exactly the renderer's own link for a timed row and
-    # still refuses a shortened range, a missing end and a wrong year
+def test_a_timed_multi_day_item_links_the_whole_all_day_span():
+    # Astra, Oct 29 7:25 pm: a Nov 2-6 camp that starts at 9 AM must link the days
+    # 20261102/20261107 (calendar_dates.calendar_interval, the one rule on main), and a
+    # one-hour 9-10 AM link on Nov 2 drops four days from her calendar
     store = _cal_store('range')
     store['items']['it0001']['facts']['time'] = _fact('9:00 AM', 'old1', '9:00 AM', '2026-10-20T13:00:00+00:00')
     parsed, meta, rows, html, text = _render_rows(store)
     link = _link_of(html)
-    assert (link.group(1), link.group(2)) == ('20261102T090000', '20261102T100000')
+    assert (link.group(1), link.group(2)) == ('20261102', '20261107')
     assert '9' in vr.rendered_rows(html)[0]['text']
     assert _cons_with(store, html, meta, rows, text)['ok']
 
@@ -4234,14 +4234,13 @@ def test_a_timed_multi_day_item_is_checked_against_what_the_renderer_writes():
             out = out.replace(f'{link.group(1)}{sep}{link.group(2)}', f'{new_start}{sep}{new_end}', 1)
         assert out != html
         return out
-    # an interval that really reaches the last day is also right
-    assert _cons_with(store, swap('20261102T090000', '20261106T150000'), meta, rows, text)['ok']
-    # a shortened range, a wrong year, a wrong start and a missing end are not
-    for start, end in (('20261102T090000', '20261104T150000'), ('20261102T090000', '20261107T150000'),
-                       ('20271102T090000', '20271102T100000'), ('20261102T100000', '20261102T110000')):
+    # the one-hour link on the first day, any timed link, a shortened or longer range and a wrong year all fail
+    for start, end in (('20261102T090000', '20261102T100000'), ('20261102T090000', '20261106T150000'),
+                       ('20261102T090000', '20261107T150000'), ('20261102', '20261103'), ('20261102', '20261106'),
+                       ('20261102', '20261108'), ('20271102', '20271107'), ('20261103', '20261107')):
         cons = _cons_with(store, swap(start, end), meta, rows, text)
         assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']], (start, end)
-    noend = re.sub(r'dates=20261102T090000(?:/|%2F)20261102T100000', 'dates=20261102T090000', html.replace('&amp;', '&'))
+    noend = re.sub(r'dates=20261102(?:/|%2F)20261107', 'dates=20261102', html.replace('&amp;', '&'))
     assert noend != html.replace('&amp;', '&')
     cons = _cons_with(store, noend, meta, rows, text)
     assert not cons['ok'] and 'Camp week' in [w[0] for w in cons['wrong_date']]
@@ -4250,6 +4249,34 @@ def test_a_timed_multi_day_item_is_checked_against_what_the_renderer_writes():
     parsed, meta, rows, html, text = _render_rows(store)
     assert _link_of(html).groups() == ('20261104T180000', '20261104T190000')
     assert _cons_with(store, html, meta, rows, text)['ok']
+
+
+def test_an_all_day_item_replaced_by_a_one_hour_link_fails():
+    store = _cal_store('day')
+    parsed, meta, rows, html, text = _render_rows(store)
+    link = _link_of(html)
+    assert (link.group(1), link.group(2)) == ('20261103', '20261104')
+    for start, end in (('20261103T090000', '20261103T100000'), ('20261103T000000', '20261104T000000')):
+        bad = html
+        for sep in ('%2F', '/'):
+            bad = bad.replace(f'{link.group(1)}{sep}{link.group(2)}', f'{start}{sep}{end}', 1)
+        assert bad != html
+        cons = _cons_with(store, bad, meta, rows, text)
+        assert not cons['ok'] and 'Picture day' in [w[0] for w in cons['wrong_date']], (start, end)
+
+
+def test_the_expected_interval_is_calendar_dates_own_rule():
+    d, e = date(2026, 11, 2), date(2026, 11, 6)
+    # a start clock with only a last date is the all-day span through the day after the last day
+    assert vr.expected_calendar_interval('event', d, e, '9:00 AM') == (True, d, date(2026, 11, 7))
+    assert vr.expected_calendar_interval('event', d, e, '') == (True, d, date(2026, 11, 7))
+    assert vr.expected_calendar_interval('event', d, None, '') == (True, d, date(2026, 11, 3))
+    assert vr.expected_calendar_interval('todo', d, e, '9:00 AM') == (True, d, date(2026, 11, 3))
+    assert vr.expected_calendar_interval('event', d, None, '6:00 PM') == (
+        False, datetime(2026, 11, 2, 18), datetime(2026, 11, 2, 19))
+    # an overnight timed item is a timed interval; the reader stores a last DATE only, so a
+    # same-day end is a timed single day
+    assert vr.expected_calendar_interval('event', d, d, '11:30 PM')[0] is False
 
 
 # --- 3. the whole reply decides, not the sentence the quote was cropped from ---

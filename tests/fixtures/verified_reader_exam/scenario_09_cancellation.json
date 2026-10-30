@@ -163,6 +163,7 @@
                 "title_has": "harvest parade",
                 "date": "2026-11-06",
                 "kid": "Ben",
+                "link_time": "9:00 AM",
                 "text_has": ["cancel"],
                 "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
               },
@@ -207,6 +208,7 @@
                 "title_has": "harvest parade",
                 "date": "2026-11-06",
                 "kid": "Ben",
+                "link_time": "9:00 AM",
                 "text_has": ["cancel"],
                 "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
               },
@@ -232,6 +234,7 @@
           "title_has": "harvest parade",
           "date": "2026-11-06",
           "kid": "Ben",
+          "link_time": "9:00 AM",
           "text_has": ["cancel"],
           "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
         },
@@ -260,6 +263,7 @@
           "title_has": "harvest parade",
           "date": "2026-11-06",
           "kid": "Ben",
+          "link_time": "9:00 AM",
           "text_has": ["cancel"],
           "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
         },

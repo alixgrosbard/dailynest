@@ -126,6 +126,7 @@
                 "title_has": "book fair",
                 "date_any_of": ["2026-11-09", "2026-11-05", "to_confirm"],
                 "kid": "Ava",
+                "link_time": "10:15 AM",
                 "date_never": ["2026-11-08"],
                 "because": [
                   {
