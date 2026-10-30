@@ -9,6 +9,8 @@ from typing import Dict, Optional
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
+from calendar_dates import calendar_interval
+
 
 class CalendarClient:
     def __init__(self, credentials, calendar_id: str = 'primary', timezone: str = 'America/New_York'):
@@ -47,24 +49,21 @@ class CalendarClient:
             'location': location,
         }
 
-        if all_day:
-            # All-day events use 'date' not 'dateTime'
-            start_date = start_time[:10]  # Extract YYYY-MM-DD
-            if end_time:
-                end_date = end_time[:10]
-            else:
-                # All-day events need end date to be the next day
-                end_dt = datetime.strptime(start_date, '%Y-%m-%d') + timedelta(days=1)
-                end_date = end_dt.strftime('%Y-%m-%d')
-
-            event['start'] = {'date': start_date}
-            event['end'] = {'date': end_date}
+        # One interval rule for every calendar path (calendar_dates): the
+        # stored end of an all-day item is the LAST day and Google's all-day
+        # end is exclusive; a camp with a start clock and only a last date is
+        # the same all-day span; an explicit end clock is kept as written; a
+        # date-only end never becomes an invented 9 a.m.
+        iv = calendar_interval(start_time, end_time, all_day)
+        if iv.all_day:
+            event['start'] = {'date': iv.start}
+            event['end'] = {'date': iv.end}
         else:
             # Timed events: normalize start_time to proper ISO format
             start_time = self._normalize_datetime(start_time)
 
-            if end_time:
-                end_time = self._normalize_datetime(end_time)
+            if iv.end:
+                end_time = self._normalize_datetime(iv.end)
             else:
                 # Default to 1 hour duration
                 try:
@@ -155,15 +154,10 @@ def generate_calendar_link(title: str, start_time: str, end_time: str = None,
     base_url = "https://calendar.google.com/calendar/render"
 
     # Format dates for Google Calendar URL
-    if all_day:
-        # All-day format: YYYYMMDD/YYYYMMDD
-        start_formatted = start_time[:10].replace('-', '')
-        if end_time:
-            end_formatted = end_time[:10].replace('-', '')
-        else:
-            end_dt = datetime.strptime(start_time[:10], '%Y-%m-%d') + timedelta(days=1)
-            end_formatted = end_dt.strftime('%Y%m%d')
-        dates = f"{start_formatted}/{end_formatted}"
+    iv = calendar_interval(start_time, end_time, all_day)
+    if iv.all_day:
+        # All-day format: YYYYMMDD/YYYYMMDD (end exclusive)
+        dates = f"{iv.start.replace('-', '')}/{iv.end.replace('-', '')}"
     else:
         # Timed format: YYYYMMDDTHHmmssZ/YYYYMMDDTHHmmssZ
         start_formatted = start_time.replace('-', '').replace(':', '').replace(' ', 'T')
