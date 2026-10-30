@@ -4496,11 +4496,12 @@ def test_a_cropped_deadline_quote_never_borrows_a_later_trips_deadline():
         store = _trip_store()
         it = _update_rsvp_in(store, body, quote, date='2026-11-05')
         assert it['facts']['deadline']['value'] == '2026-11-05', (body, quote)
-    # a paragraph break ends the context: a different paragraph's day is not this deadline's
+    # a paragraph break is no proof either (Astra, Oct 29 7:25 pm): the message dates the museum trip
+    # Nov 14, not the item's Nov 7, so the deadline is not applied and the item stays
     store = _trip_store()
     it = _update_rsvp_in(store, 'Museum trip on Nov 14.\n\nPlease RSVP by Nov 5.', 'Please RSVP by Nov 5',
                          date='2026-11-05')
-    assert it['facts']['deadline']['value'] == '2026-11-05'
+    assert it['status'] == 'open' and not it['facts'].get('deadline')
 
 
 def test_a_new_unambiguous_invitation_keeps_its_deadline_but_an_old_item_never_borrows_it():
@@ -4617,3 +4618,39 @@ def test_somebody_elses_attendance_is_not_the_familys_answer():
                         ('Yes, I received your invitation and we will be there.', 'we will be there'),
                         ("Sorry, Lucie can't come.", "Lucie can't come")):
         assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'done', body
+
+
+# ---------------------------------------------------------------------------
+# Astra's sixth review of PR 706 (head b4ca02f7, Oct 29 7:25 p.m.): the strict
+# default. Each case failed on b4ca02f7; each has a neighbour that keeps passing.
+# ---------------------------------------------------------------------------
+
+def test_a_deadline_never_goes_to_an_item_whose_event_the_message_dates_otherwise():
+    # the message dates the museum trip Nov 14; the item is the Nov 7 trip. Nothing about the sentence
+    # the quote was cropped from can lend this deadline to the Nov 7 trip.
+    cases = (
+        ('Museum trip on Nov 14. Please RSVP for the museum trip by Nov 10.',
+         'Please RSVP for the museum trip by Nov 10.'),
+        ('Museum trip on Nov 14. The bus leaves at 8:30. Bring a bag lunch. Please RSVP by Nov 10.',
+         'Please RSVP by Nov 10.'),
+        ('Museum trip on Nov 14. The bus leaves at 8:30. Bring a bag lunch. Please RSVP for the museum trip by Nov 10.',
+         'Please RSVP for the museum trip by Nov 10.'),
+        ('Jack, the museum trip is Nov 14.\n\nLunch is provided.\n\nPlease RSVP for the museum trip by Nov 10.',
+         'Please RSVP for the museum trip by Nov 10'),
+    )
+    for body, quote in cases:
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote)
+        assert not it['facts'].get('deadline'), (body, quote)
+        parsed, meta, rows, html, text = _render_rows(store)
+        assert 'Nov 10' not in html and '20261110' not in html.replace('&amp;', '&'), (body, quote)
+        assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok'], (body, quote)
+    # neighbours: the message that dates the item's own trip, or names no trip day at all
+    for body, quote in (('Museum trip on Nov 7. The bus leaves at 8:30. Bring a bag lunch. Please RSVP by Nov 10.',
+                         'Please RSVP by Nov 10.'),
+                        ('Museum trip on Nov 7. Please RSVP for the museum trip by Nov 10.',
+                         'Please RSVP for the museum trip by Nov 10.'),
+                        ('Please RSVP for the museum trip by Nov 10.', 'Please RSVP for the museum trip by Nov 10.')):
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote)
+        assert it['facts']['deadline']['value'] == '2026-11-10', (body, quote)

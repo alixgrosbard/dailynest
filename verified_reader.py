@@ -1756,6 +1756,51 @@ def deadline_context_problem(q, m, value, anchor, title, event_days, new_item=Fa
             ' next to the deadline, which is not this item\'s own day')
 
 
+def _sentence_is_item_event(title, sent):
+    """True when `sent` speaks of the event the title speaks of: it shares
+    one of the title's event nouns and names no event noun the title lacks
+    ("the museum fundraiser dinner" is not "the museum trip"). A title with
+    no event noun falls back to a shared distinctive word."""
+    te, xe = event_nouns(title), event_nouns(sent)
+    if te:
+        return bool(te & xe) and not (xe - te)
+    return _own_event_words(title, sent)
+
+
+def deadline_occurrence_problem(m, value, anchor, title, event_days, new_item=False):
+    """Why the cited MESSAGE, read whole, dates this item's event on a day
+    that is not this item's own ('' when it does not). The strict default for
+    a deadline: the quote and the sentences around it prove nothing about
+    WHICH occurrence the deadline belongs to. The whole fresh body (above any
+    quoted text) and the subject are read; when any sentence that speaks of
+    this item's event (it shares the title's event words) names an event day
+    that is not one of the item's own verified days, the message is about
+    another occurrence and the deadline is not applied (the item stays,
+    undated). A message that names no day for this item's event leaves the
+    other checks to decide, and a NEW item with no event link keeps its
+    deadline only when the message names exactly one event day, which the
+    stricter sibling check has already proved is the item's invitation."""
+    if not title:
+        return ''
+    whole = reply_head(m, cap=20000) or msg_text(m)
+    named = set()
+    for sent in _SENTENCE_SPLIT_RE.split(f"{m.get('subject', '')}. {whole}"):
+        if not sent.strip() or not _sentence_is_item_event(title, sent):
+            continue
+        for x, y, d in _absolute_spans(sent, anchor):
+            if d != value and not _is_deadline_date(sent, x, y):
+                named.add(d)
+    if not named:
+        return ''
+    if event_days and named <= set(event_days):
+        return ''
+    if new_item and not event_days and len(named) == 1:
+        return ''
+    return ('the message dates this item\'s event ' + ', '.join(sorted(named)) +
+            (' but the item\'s own day is ' + ', '.join(sorted(event_days)) if event_days
+             else ' and the item\'s own day is not verified'))
+
+
 def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, new_item=False):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
@@ -1813,6 +1858,9 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, new
             why_ctx = deadline_context_problem(q, m, value, anchor, title, event_days, new_item=new_item)
             if why_ctx:
                 return False, why_ctx, None
+            why_occ = deadline_occurrence_problem(m, value, anchor, title, event_days, new_item=new_item)
+            if why_occ:
+                return False, why_occ, None
         if fld in ('start', 'end') and _only_as_deadline(qr, value, anchor):
             return False, f'date {value} is a deadline in the quote, not the event day', None
     elif fld == 'time':

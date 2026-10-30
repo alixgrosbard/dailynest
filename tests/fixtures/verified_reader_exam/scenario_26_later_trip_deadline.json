@@ -1,6 +1,6 @@
 {
   "id": "later_trip_deadline",
-  "title": "A later museum trip's RSVP deadline is not this trip's, though both say RSVP for the museum trip",
+  "title": "A later museum trip's RSVP deadline is not this trip's, though both say RSVP for the museum trip; one message dating two trips leaves the RSVP undated (date to confirm), never the later trip's day",
   "families": {
     "a": {
       "user_id": "exam-a",
@@ -54,7 +54,7 @@
         {
           "item": "musrsvp",
           "title_has": "rsvp for the museum trip",
-          "date": "2026-11-03",
+          "date_any_of": ["2026-11-03", "to_confirm"],
           "kid": "Ava",
           "because": {
             "email": "fund-1",
