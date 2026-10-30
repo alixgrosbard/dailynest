@@ -5,6 +5,7 @@ This tool never changes a saved to-do: no apply, no undo.
 Every positive case sits beside the nearest case that must stay unchanged.
 """
 import datetime as dt
+import json
 import sqlite3
 
 import pytest
@@ -405,11 +406,11 @@ def test_report_has_a_deletion_time_and_quotes_blank_after_it(world):
 
 # ---- finding 1: a past deadline must never hide an unfinished to-do ---------
 
-def test_a_proven_deadline_that_already_passed_is_listed_with_its_day(world):
+def test_a_possible_deadline_that_already_passed_is_listed_with_its_day(world):
     body = 'Please RSVP for the Halloween party by October 13.'
     db, store, state = _scan(world, fetch=_fetcher({**PAYLOAD, 'body': body}))
     row = state['rows'][0]
-    assert row['decision'] == 'correct_but_past'
+    assert row['decision'] == 'suggested_but_past'
     assert row['suggested_deadline'] is None and row['proposed_deadline'] == '2026-10-13'
     assert row['quote'] and row['gmail_id'] == GOOD
     assert _deadline(world, 'a1') == '2026-10-31 23:59'
@@ -439,13 +440,13 @@ def test_the_scan_leaves_the_real_open_task_list_untouched(tmp_path):
     # nothing was written: the saved to-do still carries the event's day
     listed = {r['item_id']: r for r in db.get_open_action_items('u1', as_of='2026-10-14')}
     assert listed['a1']['deadline'] == '2026-10-31'
-    # a to-do whose proven day is already past is listed for a person, with its day
+    # a to-do whose possible day is already past is listed for a person, with its day
     state = t.run_cleanup(db, users, run_id='r2', store=store,
                           fetch_email=_fetcher({**PAYLOAD, 'body':
                               'Please RSVP for the Halloween party by October 13.'}),
                           in_flight=lambda d: (0, ''), now_fn=lambda: NOW,
                           today_fn=lambda tz=None: day, log=lambda *_: None)
-    assert state['rows'][0]['decision'] == 'correct_but_past'
+    assert state['rows'][0]['decision'] == 'suggested_but_past'
     assert 'a1' in {r['item_id'] for r in db.get_open_action_items('u1', as_of='2026-10-14')}
 
 
@@ -673,7 +674,7 @@ def test_a_date_is_only_suggested_if_the_query_keeps_it_listed(tmp_path):
     """Astra's repro: an Oct 29 deadline for an Oct 31 party. On Oct 28 it is
     listed Oct 28 and Oct 29 (the next letters), so it is suggested; on the
     deadline day itself the next letter would already drop it: listed as
-    correct_but_past for a person. Either way nothing is written."""
+    suggested_but_past for a person. Either way nothing is written."""
     db = _real_world(tmp_path)
     store = FakeStore()
     body = 'Please RSVP for the Halloween party by October 29.'
@@ -685,10 +686,10 @@ def test_a_date_is_only_suggested_if_the_query_keeps_it_listed(tmp_path):
     with db._connection() as c:
         assert c.execute("SELECT deadline FROM action_items WHERE item_id='a1'"
                          ).fetchone()[0] == '2026-10-31'
-    # on the deadline day itself, the proven day is too soon to keep listed
+    # on the deadline day itself, the possible day is too soon to keep listed
     state = _real_scan(db, store, body, dt.date(2026, 10, 29), run_id='r2')
     row = state['rows'][0]
-    assert row['decision'] == 'correct_but_past' and row['suggested_deadline'] is None
+    assert row['decision'] == 'suggested_but_past' and row['suggested_deadline'] is None
     assert row['proposed_deadline'] == '2026-10-29'
     assert _listed(db, '2026-10-29') and _listed(db, '2026-10-31')
 
@@ -954,44 +955,64 @@ def test_a_newer_saved_row_from_another_email_is_possibly_superseded(world):
 
 
 
-# ---- the event keeps showing after the to-do leaves the list ---------------
+# ---- no promise that the event keeps showing ---------------------------------
 
-def test_a_correction_row_says_its_event_row_exists_and_stays_listed(world):
+def test_a_suggested_row_makes_no_promise_about_its_event(world):
     _, _, state = _scan(world)
     row = state['rows'][0]
     assert row['decision'] == 'suggested' and row['event_id'] == 'e1'
-    es = row['event_survives']
-    assert es['survives'] is True and es['exists'] is True
-    assert es['listed_through'] == '2026-10-31'
-    assert 'ordinary event' in row['after_deadline']
-    assert any('NOT kept on the to-do list' in s for s in state['limits'])
+    assert 'event_survives' not in row
+    assert row['after_deadline'] == (
+        'After this deadline the to-do leaves the letter. The event is '
+        'separate; check whether it still shows.')
+    assert any('check whether it still shows' in s for s in state['limits'])
+    assert not hasattr(t, 'event_survival')
 
 
-def test_no_surviving_event_row_is_still_listed_with_a_note(world):
-    """The event vanishes between the candidate query and the check. The
-    suspect stays on the list (it is never hidden by this check); the row
-    only says its event would not reach the next letters."""
-    def fetch(db_, uid, email, gid):
-        _sql(world, "UPDATE pending_events SET hidden_at='2026-10-13' WHERE event_id='e1'")
-        return dict(PAYLOAD), 200
-    db, store, state = _scan(world, fetch=fetch)
-    row = state['rows'][0]
+def _no_overclaim(report):
+    blob = json.dumps(report).lower()
+    for word in ('keeps showing', 'keep showing', 'correct_but', 'proven',
+                 'verified', '"correct'):
+        assert word not in blob, word
+
+
+def test_report_json_never_says_correct_proven_or_keeps_showing(world):
+    _, store, state = _scan(world)
+    _no_overclaim(state)
+    # a past suggestion is tentative too
+    _, _, past = _scan(world, run_id='r2', fetch=_fetcher(
+        {**PAYLOAD, 'body': 'Please RSVP for the Halloween party by October 13.'}))
+    assert past['rows'][0]['decision'] == 'suggested_but_past'
+    assert past['rows'][0]['reason'] == 'possible_deadline_too_soon_to_keep_listed'
+    _no_overclaim(past)
+
+
+def test_a_far_event_with_an_early_deadline_gets_no_keeps_showing_promise(tmp_path):
+    """Dec 31 party, proposed Oct 17 deadline: the real Oct 18 letter-memory
+    query (standard 60-day mode) does not return the party, so the report must
+    not promise it keeps showing."""
+    db, uid = _ast_real_party_world(tmp_path, 'Charlie Smith')
+    with db._connection() as c:
+        c.execute("UPDATE pending_events SET start_time='2026-12-31 15:00' "
+                  "WHERE event_id='e1'")
+        c.execute("UPDATE action_items SET deadline='2026-12-31 23:59' "
+                  "WHERE item_id='a1'")
+    store, row = _ast_real_scan(db, uid)
     assert row['decision'] == 'suggested' and row['suggested_deadline'] == '2026-10-17'
-    assert row['event_survives']['survives'] is False
-    assert row['event_survives']['why'] == 'event_dismissed_or_hidden'
-    assert 'NOT reach' in row['after_deadline']
-    assert _deadline(world, 'a1') == ORIGINAL
+    assert 'Halloween Party' not in _ast_letter_block(db, uid, '2026-10-18')
+    assert 'event_survives' not in row
+    assert 'keeps showing' not in json.dumps(row).lower()
+    assert 'ordinary event' not in json.dumps(row).lower()
+    assert 'check whether it still shows' in row['after_deadline']
 
 
-def test_event_survival_helper(world):
-    db = FakeDB(world)
-    day = dt.date(2026, 10, 17)
-    ok = t.event_survival(db, 'u1', 'e1', day)
-    assert ok['survives'] and ok['listed_through'] == '2026-10-31'
-    assert t.event_survival(db, 'u1', 'nope', day)['why'] == 'event_row_missing'
-    assert t.event_survival(db, 'u2', 'e1', day)['why'] == 'event_row_missing'
-    assert t.event_survival(db, 'u1', 'e1', dt.date(2026, 11, 2))['why'] == \
-        'event_before_new_deadline'
+def test_an_early_stopped_report_still_states_the_limits(world):
+    _, _, stopped = _scan(world, in_flight=lambda d: (3, ''))
+    assert stopped['status'] == 'paused_for_letters'
+    assert stopped['later_emails_checked'] is False
+    assert any('Later emails were NOT checked' in s for s in stopped['limits'])
+    assert 'Suggestions are leads only' in stopped['summary']
+    assert 'Later emails were NOT checked' in stopped['summary']
 
 
 def test_the_scan_binds_the_event_start_time_to_the_clause(world):
@@ -1035,10 +1056,16 @@ def test_next_sentences_that_do_not_take_it_back_still_correct():
         assert d['action'] == 'suggested' and d['new'] == '2026-11-03', tail
 
 
-def test_a_withdrawal_beyond_the_window_is_not_read():
-    body = ('Please RSVP to the museum trip by Nov 3. One. Two. Three. '
-            'Disregard that instruction.')
-    assert _ast_museum(body)['action'] == 'suggested'
+def test_a_withdrawal_after_several_sentences_still_holds_the_email():
+    body = ('Please RSVP to the museum trip by Nov 3. The bus leaves at noon. '
+            'Bring a jacket. Lunch is provided. Disregard that instruction.')
+    d = _ast_museum(body)
+    assert d['action'] == 'ambiguous' and d['reason'] == 'withdrawn_or_superseded'
+    assert 'Disregard' in d['quote']
+    # a withdrawal about a different event, far down, does not hold it
+    far = ('Please RSVP to the museum trip by Nov 3. The bus leaves at noon. '
+           'Bring a jacket. Lunch is provided. The bake sale was cancelled.')
+    assert _ast_museum(far)['action'] == 'suggested'
 
 
 def test_the_year_of_the_occurrence_must_match():
@@ -1079,49 +1106,17 @@ def _ast_letter_block(db, uid, as_of):
     return od.build_remember_block(db, uid, 'f@example.com', as_of, as_of=as_of)
 
 
-def test_a_party_labelled_for_a_child_outside_the_roster_is_listed_with_a_warning(tmp_path):
+def test_a_party_labelled_for_a_child_outside_the_roster_is_still_only_a_lead(tmp_path):
     db, uid = _ast_real_party_world(tmp_path, 'Zoe Other')
     store, row = _ast_real_scan(db, uid)
-    # still a suspect (never hidden from the list), but the row says the event
-    # would not reach the next letters if the date were fixed
     assert row['decision'] == 'suggested' and row['suggested_deadline'] == '2026-10-17'
-    assert row['event_survives']['survives'] is False
-    assert row['event_survives']['why'] == 'event_not_selected_next_letter'
-    assert 'NOT reach' in row['after_deadline']
-    # the real letter really would drop the party after the deadline
-    assert 'Halloween Party' not in _ast_letter_block(db, uid, '2026-10-18')
+    assert 'event_survives' not in row
+    # nothing was written, relabelled or unhidden
     with db._connection() as c:
         assert c.execute("SELECT deadline FROM action_items WHERE item_id='a1'"
                          ).fetchone()[0] == '2026-10-31 23:59'
-        # and nothing was relabelled or unhidden
         assert c.execute("SELECT child_name FROM pending_events WHERE event_id='e1'"
                          ).fetchone()[0] == 'Zoe Other'
-
-
-def test_the_matching_child_control_is_corrected_and_the_party_stays(tmp_path):
-    db, uid = _ast_real_party_world(tmp_path, 'Charlie Smith')
-    store, row = _ast_real_scan(db, uid)
-    assert row['decision'] == 'suggested' and row['suggested_deadline'] == '2026-10-17'
-    assert row['event_survives']['survives'] is True
-    assert 'Halloween Party' in _ast_letter_block(db, uid, '2026-10-18')
-
-
-
-
-def test_event_survival_selection_failures_fail_closed(world):
-    class NoSelect(FakeDB):
-        def get_week_ahead_events(self, *a, **k):
-            raise RuntimeError('boom')
-    es = t.event_survival(NoSelect(world), 'u1', 'e1', dt.date(2026, 10, 17))
-    assert es['survives'] is False and es['exists'] is True
-    assert es['why'].startswith('selection_unreadable')
-    # the event on the deadline day itself has nothing left to carry
-    assert t.event_survival(NoSelect(world), 'u1', 'e1',
-                            dt.date(2026, 10, 31))['survives'] is True
-
-
-
-
 
 
 # ---- the route ---------------------------------------------------------------

@@ -40,12 +40,11 @@ Proof checks (they decide suggested vs held; none of them changes anything):
   * a truncated email, one with attachments, a newer saved row that disagrees,
     or a failed read is never "suggested";
   * a day the real open-items query would stop listing before the next letter
-    is 'correct_but_past' (still listed for a person).
+    is 'suggested_but_past' (still listed for a person).
 
-Informational only (never hides a suspect): each suggested row says whether
-its own event row would still reach the next letters after the suggested
-deadline, because an unanswered RSVP leaves the to-do list after its
-deadline by design while the event keeps showing.
+Everything here is a TENTATIVE lead for a person, never a proven correction.
+This report makes no promise about whether the event row keeps appearing in
+letters after a suggested deadline; check that by hand.
 
 Only the ORIGINAL source email is read. Later emails (an extension, a
 cancellation) are NOT checked, and every row and the report say so. A report
@@ -633,11 +632,11 @@ def occurrence_check(clause, task, event_title, event_day, event_start,
     return None
 
 
-# A withdrawal can sit in the NEXT sentence: "Please RSVP by Nov 3. Disregard
-# that instruction." / "That deadline was wrong." The sentences right after the
-# one that gave the date are read too; one that takes something back and does
-# not clearly talk about a DIFFERENT event holds the whole email.
-FOLLOW_SENTENCES = 3
+# A withdrawal can sit in a LATER sentence: "Please RSVP by Nov 3. ...
+# Disregard that instruction." / "That deadline was wrong." EVERY sentence after
+# the one that gave the date, to the end of the same email body (above quoted
+# text), is read; one that takes something back and does not clearly talk about
+# a DIFFERENT event holds the whole email.
 _FOLLOWUP_TAKEBACK_RE = re.compile(
     r"\b(?:never\s*mind|forget\s+(?:it|that|this|about)|please\s+ignore|"
     r"(?:is|are|was|were)\s+(?:no\s+longer|not)\s+(?:valid|needed|required|"
@@ -648,15 +647,15 @@ _BACKREF_RE = re.compile(
 
 
 def later_withdrawal(sentences, index, task, event_title, kid_names=()):
-    """The sentence within FOLLOW_SENTENCES after `sentences[index]` that takes
-    that instruction back, else None. A takeback is a withdrawal / correction
+    """The first later sentence of the same email body, after
+    `sentences[index]`, that takes that instruction back, else None. A takeback is a withdrawal / correction
     sentence (see _WITHDRAWN_RE), a "never mind", or a negation that points
     back ("you do not need to do that"). It is set aside only when it clearly
     describes ANOTHER kind of event (the bake sale was cancelled) and points
     back at nothing; an unclear reference holds."""
     kids = _kid_set(kid_names)
     own = _tokens(task, kids) | _tokens(event_title, kids)
-    for s in sentences[index + 1:index + 1 + FOLLOW_SENTENCES]:
+    for s in sentences[index + 1:]:
         takes_back = (is_withdrawn(s) or bool(_FOLLOWUP_TAKEBACK_RE.search(s))
                       or (is_negated(s) and bool(_BACKREF_RE.search(s))))
         if not takes_back:
@@ -743,7 +742,7 @@ def decide(task, current_deadline, event_date, email_text, sent_date,
                     days[day] = sentence
                     day_at[day] = si
 
-    # The instruction may be taken back in the sentences right after it.
+    # The instruction may be taken back in any later sentence of the same email.
     for day, si in day_at.items():
         later = later_withdrawal(sentences, si, task, event_title, kid_names)
         if later:
@@ -1029,113 +1028,15 @@ def _row_factory(conn):
 # Said on every report and every row: the scan reads only the email each to-do
 # was saved from, so "no change needed" or "suggested X" is never an all-clear.
 LIMITS = (
-    'This tool never changes anything. Every suggested date must be checked by '
-    'a person against the original email before it is fixed by hand. Later '
-    'emails were NOT checked.',
+    'Suggestions are leads only. This tool never changes anything. Every '
+    'suggested date is tentative and must be checked by a person against the '
+    'complete original email before anything is fixed by hand. Later emails '
+    'were NOT checked.',
     'Only the ORIGINAL email each to-do was saved from was read. An extension, '
     'a cancellation or a reply that came later is not known to this report.',
-    'If a suggested date is fixed by hand, the to-do stays in letters through '
-    'that deadline and then leaves them the next day (the existing rule that a '
-    'past-deadline to-do is not listed). An unanswered RSVP is NOT kept on the '
-    'to-do list after its deadline (founder decision 2026-10-29): the event '
-    'itself keeps showing as an ordinary event. Each suggested row says whether '
-    'its event is returned by the same stored-event query the letter uses, as '
-    'of the day after the suggested deadline.',
+    'After a deadline passes, the to-do leaves the letter. The event is '
+    'separate; check whether it still shows.',
 )
-
-def _same_title(a, b):
-    return ' '.join(str(a or '').lower().split()) == ' '.join(str(b or '').lower().split())
-
-
-def _selected_for_next_letter(db, user_id, event_id, title, day, new_day):
-    """Run the query the letter itself uses for stored events
-    (`get_week_ahead_events`, then `build_remember_block`'s own title / window /
-    cap rules) as of the day AFTER the corrected deadline, and say whether this
-    event is in what comes back. That query drops hidden and dismissed rows,
-    rows labelled for a child the family has not registered, and rows outside
-    the window, so a stored row existing proves nothing. Returns
-    (ok, why). Fails closed."""
-    as_of = new_day + _dt.timedelta(days=1)
-    days_out = (day - as_of).days
-    try:
-        import oneshot_digest as od
-        horizon = int(od.REMEMBER_EVENT_HORIZON_DAYS)
-        cap = int(od.REMEMBER_OPEN_CAP)
-    except Exception:  # noqa: BLE001 - cannot read the letter's own rules
-        return False, 'letter_rules_unreadable'
-    # Wide enough to reach the event itself, so a far-off event is judged by
-    # the filters, not by being far away today.
-    ask = max(horizon, days_out + 1)
-    try:
-        rows = list(db.get_week_ahead_events(
-            user_id, as_of=as_of.isoformat(), horizon_days=ask) or [])
-    except Exception as e:  # noqa: BLE001 - fail closed
-        return False, f'selection_unreadable:{type(e).__name__}'
-    pos = 0
-    for ev in rows:
-        if not str(ev.get('title') or '').strip():
-            continue
-        ev_day = str(ev.get('start_time') or '')[:10]
-        if days_out <= horizon:
-            if not od._date_within_horizon(ev_day, as_of.isoformat(), horizon):
-                continue
-            pos += 1
-        is_it = (str(ev.get('event_id') or '') == str(event_id or '') or
-                 (ev_day == day.isoformat() and _same_title(ev.get('title'), title)))
-        if is_it:
-            if days_out <= horizon and pos > cap:
-                return False, 'event_beyond_remember_cap'
-            return True, ''
-    return False, 'event_not_selected_next_letter'
-
-
-def event_survival(db, user_id, event_id, new_day):
-    """INFORMATIONAL. Does the to-do's OWN event reach the next letters if the
-    to-do's deadline were fixed to `new_day`? A to-do leaves the open-task list
-    after its deadline (founder decision 2026-10-29: the party then shows as an
-    ordinary event), so the event is what keeps the occasion in the letter.
-    survives = the row exists, is not dismissed or hidden, its day is on or
-    after the new deadline, AND the real stored-event selection the letter
-    uses, run as of the day after the new deadline, returns it. It never hides
-    a suspect from the report; it only tells the reviewer what to expect.
-    Read-only; any error is 'not survives'."""
-    out = {'event_id': event_id, 'exists': False, 'listed_through': None,
-           'survives': False, 'why': ''}
-    try:
-        with db._connection() as conn:
-            cols = _columns(conn, 'pending_events')
-            extra = [c for c in ('dismissed_at', 'hidden_at') if c in cols]
-            sel = ', '.join(['start_time', 'title'] + extra)
-            r = conn.execute(
-                f"SELECT {sel} FROM pending_events WHERE event_id = ? AND user_id = ?",
-                (event_id, user_id)).fetchone()
-    except Exception as e:  # noqa: BLE001 - fail closed
-        out['why'] = f'event_unreadable:{type(e).__name__}'
-        return out
-    if r is None:
-        out['why'] = 'event_row_missing'
-        return out
-    out['exists'] = True
-    day = _to_date(str(r[0] or '')[:10])
-    if any(v for v in list(r)[2:]):
-        out['why'] = 'event_dismissed_or_hidden'
-    elif day is None:
-        out['why'] = 'event_undated'
-    elif day < new_day:
-        out['why'] = 'event_before_new_deadline'
-    elif day == new_day:
-        # The event IS the deadline day: nothing remains to carry after it.
-        out['listed_through'] = day.isoformat()
-        out['survives'] = True
-    else:
-        ok, why = _selected_for_next_letter(db, user_id, event_id, r[1], day,
-                                            new_day)
-        if ok:
-            out['listed_through'] = day.isoformat()
-            out['survives'] = True
-        else:
-            out['why'] = why
-    return out
 
 
 # ---- the scan (read-only) ---------------------------------------------------
@@ -1310,9 +1211,9 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                         if not stays_listed_for_next_letter(new_day, today):
                             # The open-task list would stop listing this
                             # unfinished to-do before the parent can act. Still
-                            # listed for a person, with the proven day.
-                            row.update(decision='correct_but_past',
-                                       reason='proven_deadline_too_soon_to_keep_listed',
+                            # listed for a person, with the tentative day.
+                            row.update(decision='suggested_but_past',
+                                       reason='possible_deadline_too_soon_to_keep_listed',
                                        proposed_deadline=d['new'])
                         elif c['conflicts']:
                             row.update(decision='needs_review',
@@ -1324,13 +1225,10 @@ def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
                                        reason='possibly_superseded',
                                        proposed_deadline=d['new'])
                         else:
-                            es = event_survival(db, user_id, c['event_id'], new_day)
-                            row['event_survives'] = es
                             row['after_deadline'] = (
-                                'the event keeps showing as an ordinary event'
-                                if es['survives'] else
-                                'the event row would NOT reach the next letters '
-                                f'({es.get("why") or "unknown"}); check it too')
+                                'After this deadline the to-do leaves the '
+                                'letter. The event is separate; check whether '
+                                'it still shows.')
                             row['suggested_deadline'] = d['new']
                             row['listed_through'] = d['new']
                             row['listing_shortened_days'] = (
@@ -1367,12 +1265,12 @@ def summary_line(state):
     c = state.get('counts') or {}
     return (f'{c.get("suggested", 0)} suggested date(s) to check by hand, '
             f'{c.get("needs_review", 0)} need a closer look, '
-            f'{c.get("correct_but_past", 0)} where the proven day is too soon '
+            f'{c.get("suggested_but_past", 0)} where the possible day is too soon '
             f'to keep the to-do listed, {c.get("ambiguous", 0)} '
             f'uncertain. Families checked: {state.get("families_checked", 0)}, '
             f'failed: {state.get("families_failed", 0)}. '
-            'This tool never changes anything. Later emails were NOT checked: '
-            'this is not an all-clear.')
+            'Suggestions are leads only. This tool never changes anything. Later '
+            'emails were NOT checked: this is not an all-clear.')
 
 
 # ---- report access ------------------------------------------------------------
