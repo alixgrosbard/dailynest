@@ -27,12 +27,14 @@ def _row(**changes):
 def _controls(rendered):
     """Labels of every control in order, link or inert span."""
     return [html.unescape(label) for label in re.findall(
-        r'(?:class="dn-quiet-link">|aria-disabled="true"[^>]*>)([^<]+)</', rendered)]
+        r'(?:class="dn-(?:quiet-link|cal-link|did-it)">|aria-disabled="true"[^>]*>)'
+        r'([^<]+)</', rendered)]
 
 
-def test_todo_without_done_url_shows_grey_did_it_after_hide(sender):
+def test_todo_without_done_url_shows_grey_did_it_beside_calendar(sender):
+    # Did it sits next to +Calendar since the 2026-10-29 button redesign.
     rendered = sender._v2_one_brain_row(_row(), 'action', todo=True)
-    assert _controls(rendered) == ['+Calendar', 'See email', 'Hide', 'Did it']
+    assert _controls(rendered) == ['+Calendar', 'Did it', 'See email', 'Hide']
     assert re.search(
         r'<span aria-disabled="true"[^>]*title="Did it unavailable">Did it</span>',
         rendered)
@@ -49,7 +51,7 @@ def test_todo_with_done_url_keeps_the_real_link_once(sender):
     url = 'https://dailynest.io/done/action-1'
     rendered = sender._v2_one_brain_row(
         _row(_done_url=url), 'action', todo=True)
-    assert _controls(rendered) == ['+Calendar', 'See email', 'Hide', 'Did it']
+    assert _controls(rendered) == ['+Calendar', 'Did it \u2713', 'See email', 'Hide']
     assert rendered.count(url) == 1
     assert rendered.count('Did it') == 1
     assert 'Did it unavailable' not in rendered

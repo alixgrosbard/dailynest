@@ -27512,12 +27512,27 @@ class DigestSender:
                      if terminal_status else 'Hide unavailable'),
             'Did it': 'Did it unavailable',
         }
-        links_html = ' · '.join(
-            (f'<a href="{_esc(href)}" class="dn-quiet-link">'
-             f'{_esc(label)}</a>' if href else
-             f'<span aria-disabled="true" style="color:gray" '
-             f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
-             f'{_esc(label)}</span>') for label, href in links)
+        # The pre-one-brain button design (founder 2026-10-29): +Calendar in
+        # bold blue, then "Did it" as a soft-blue button that stands out,
+        # then See email · Hide small and gray. Styles live once in the
+        # letter's <style> block so a row adds only a class name.
+        def _control(label, href):
+            if not href:
+                return (f'<span aria-disabled="true" style="color:gray" '
+                        f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
+                        f'{_esc(label)}</span>')
+            if label == 'Did it':
+                return (f'<a href="{_esc(href)}" class="dn-did-it">'
+                        f'Did it &#10003;</a>')
+            cls = 'dn-cal-link' if label == '+Calendar' else 'dn-quiet-link'
+            return f'<a href="{_esc(href)}" class="{cls}">{_esc(label)}</a>'
+        _lead = [(label, href) for label, href in links
+                 if label in ('+Calendar', 'Did it')]
+        _quiet = [(label, href) for label, href in links
+                  if label not in ('+Calendar', 'Did it')]
+        links_html = (
+            ''.join(_control(label, href) for label, href in _lead)
+            + ' · '.join(_control(label, href) for label, href in _quiet))
         checkbox = (
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
@@ -27983,7 +27998,13 @@ class DigestSender:
             '.dn-headline{font-size:24px!important}'
             f'{sunday_mobile_css}'
             ' }'
-            '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700;display:inline-block;padding:6px 0}'
+            '.dn-cal-link{color:#4A7AE5;text-decoration:none;font-weight:700;'
+            'font-size:14px;display:inline-block;padding:7px 14px 7px 0}'
+            '.dn-did-it{display:inline-block;background:#DCE7FB;color:#3565C7;'
+            'font-size:13px;font-weight:800;line-height:20px;padding:7px 14px;'
+            'border-radius:8px;text-decoration:none;margin-right:14px}'
+            '.dn-quiet-link{color:#8A8A94;text-decoration:none;font-weight:600;'
+            'font-size:12px;display:inline-block;padding:7px 0}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
@@ -27999,10 +28020,10 @@ class DigestSender:
             '.dn-kid-sep{color:#C9C2B5;padding:0 2px}'
             '.dn-row-detail{font:13px/1.45 Nunito,Arial,sans-serif;'
             'color:#6B6B73;margin:5px 0 0}'
-            # Buttons under each row (+Calendar / See email / Hide / Did it): 13px
-            # with a 6px tap pad (founder 2026-10-29: too small to tap at 10px).
-            # Lives once in this style block, so it adds bytes once, not per row.
-            '.dn-row-links{font:13px/1.4 Nunito,Arial,sans-serif;margin-top:4px}'
+            # Buttons under each row: see the control comment in the row
+            # renderer (founder 2026-10-29: 10px was too small to tap).
+            '.dn-row-links{font:12px/1.4 Nunito,Arial,sans-serif;margin-top:6px;'
+            'color:#C9C2B5}'
             '</style></head>'
             '<body style="margin:0;padding:0;background:#FFFFFF;">'
             f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
