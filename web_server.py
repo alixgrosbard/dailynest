@@ -49166,26 +49166,26 @@ def calendar_feed(user_id):
         lines.append('BEGIN:VEVENT')
         lines.append(f'UID:{event["event_id"]}@dailynest.com')
 
-        if all_day:
-            dtstart = _format_ics_datetime(start_str, all_day=True)
-            lines.append(f'DTSTART;VALUE=DATE:{dtstart}')
-            if end_str:
-                dtend = _format_ics_datetime(end_str, all_day=True)
-                lines.append(f'DTEND;VALUE=DATE:{dtend}')
-            else:
-                # All-day events need next day as DTEND (iCal spec: end is exclusive)
-                try:
-                    from datetime import timedelta as _td
-                    dt = datetime.strptime(dtstart, '%Y%m%d')
-                    next_day = (dt + _td(days=1)).strftime('%Y%m%d')
-                    lines.append(f'DTEND;VALUE=DATE:{next_day}')
-                except Exception:
-                    lines.append('DURATION:P1D')
+        # One interval rule for every calendar path (calendar_dates): the
+        # stored end of an all-day item is the LAST day and iCal's all-day
+        # DTEND is exclusive; a camp with a start clock and only a last date
+        # is the same all-day span; an explicit end clock is kept as written.
+        try:
+            from calendar_dates import calendar_interval
+            iv = calendar_interval(start_str, end_str, all_day)
+        except ValueError:
+            iv = None
+        if iv is not None and iv.all_day:
+            lines.append(f'DTSTART;VALUE=DATE:{iv.start.replace("-", "")}')
+            lines.append(f'DTEND;VALUE=DATE:{iv.end.replace("-", "")}')
+        elif iv is None and all_day:
+            lines.append(f'DTSTART;VALUE=DATE:{_format_ics_datetime(start_str, all_day=True)}')
+            lines.append('DURATION:P1D')
         else:
             dtstart = _format_ics_datetime(start_str)
             lines.append(f'DTSTART:{dtstart}')
-            if end_str:
-                dtend = _format_ics_datetime(end_str)
+            if iv is not None and iv.end:
+                dtend = _format_ics_datetime(iv.end)
                 lines.append(f'DTEND:{dtend}')
             else:
                 lines.append('DURATION:PT1H')

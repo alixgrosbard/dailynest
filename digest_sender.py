@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
+from calendar_dates import calendar_interval
 from urllib.parse import quote as url_quote, quote_plus as url_quote_plus
 
 EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
@@ -1785,29 +1786,21 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
 
     # Format dates — Google expects YYYYMMDD for all-day, YYYYMMDDTHHmmSS for timed
     try:
-        start_clean = start.strip()[:10]  # "2026-04-24"
-        if all_day or ':' not in start:
-            # All-day: dates=YYYYMMDD/YYYYMMDD (end is exclusive, so +1 day)
-            s = start_clean.replace('-', '')
-            if end:
-                # A stored end date is the LAST day (a Nov 2-6 camp ends on
-                # Nov 6), but Google reads the second date as exclusive, so
-                # passing it straight through dropped the last day. An end on
-                # or before the start is a single day.
-                dt = datetime.strptime(start_clean, '%Y-%m-%d')
-                last = datetime.strptime(end.strip()[:10], '%Y-%m-%d')
-                e = (max(last, dt) + timedelta(days=1)).strftime('%Y%m%d')
-            else:
-                # Single-day: end = start + 1 day
-                dt = datetime.strptime(start_clean, '%Y-%m-%d')
-                e = (dt + timedelta(days=1)).strftime('%Y%m%d')
-            params['dates'] = f"{s}/{e}"
+        # One interval rule for every calendar path (calendar_dates): an
+        # all-day item, or a camp with a start clock and only a last DATE,
+        # is an all-day span through the day after its last day; an explicit
+        # end clock (an overnight event included) is kept as written.
+        _iv = calendar_interval(start, end, all_day)
+        if _iv.all_day:
+            # dates=YYYYMMDD/YYYYMMDD (Google reads the end as exclusive)
+            params['dates'] = (f"{_iv.start.replace('-', '')}/"
+                               f"{_iv.end.replace('-', '')}")
         else:
             # Timed event
             dt_start = _parse_gcal_datetime(start)
             try:
-                dt_end = (_parse_gcal_datetime(end)
-                    if end and ':' in end else None)
+                dt_end = (_parse_gcal_datetime(_iv.end)
+                    if _iv.end else None)
             except (TypeError, ValueError):
                 dt_end = None
             if dt_end is None:
