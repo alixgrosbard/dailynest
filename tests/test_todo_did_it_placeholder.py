@@ -31,10 +31,10 @@ def _controls(rendered):
         r'([^<]+)</', rendered)]
 
 
-def test_todo_without_done_url_shows_grey_did_it_beside_calendar(sender):
-    # Did it sits next to +Calendar since the 2026-10-29 button redesign.
+def test_todo_without_done_url_shows_grey_did_it_first(sender):
+    # Did it leads the controls since the 2026-10-31 button redesign.
     rendered = sender._v2_one_brain_row(_row(), 'action', todo=True)
-    assert _controls(rendered) == ['+Calendar', 'Did it', 'See email', 'Hide']
+    assert _controls(rendered) == ['Did it', '+Calendar', 'See email', 'Hide']
     assert re.search(
         r'<span aria-disabled="true"[^>]*title="Did it unavailable">Did it</span>',
         rendered)
@@ -51,7 +51,7 @@ def test_todo_with_done_url_keeps_the_real_link_once(sender):
     url = 'https://dailynest.io/done/action-1'
     rendered = sender._v2_one_brain_row(
         _row(_done_url=url), 'action', todo=True)
-    assert _controls(rendered) == ['+Calendar', 'Did it \u2713', 'See email', 'Hide']
+    assert _controls(rendered) == ['Did it \u2713', '+Calendar', 'See email', 'Hide']
     assert rendered.count(url) == 1
     assert rendered.count('Did it') == 1
     assert 'Did it unavailable' not in rendered

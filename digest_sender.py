@@ -27512,9 +27512,9 @@ class DigestSender:
                      if terminal_status else 'Hide unavailable'),
             'Did it': 'Did it unavailable',
         }
-        # The pre-one-brain button design (founder 2026-10-29): +Calendar in
-        # bold blue, then "Did it" as a soft-blue button that stands out,
-        # then See email · Hide small and gray. Styles live once in the
+        # The pre-one-brain button design (founder 2026-10-29/31): "Did it"
+        # first as a soft-blue button, then +Calendar in bold blue 14px, then
+        # See email · Hide in gray 11px, the old variant's exact sizes. Styles live once in the
         # letter's <style> block so a row adds only a class name.
         def _control(label, href):
             if not href:
@@ -27526,8 +27526,10 @@ class DigestSender:
                         f'Did it &#10003;</a>')
             cls = 'dn-cal-link' if label == '+Calendar' else 'dn-quiet-link'
             return f'<a href="{_esc(href)}" class="{cls}">{_esc(label)}</a>'
-        _lead = [(label, href) for label, href in links
-                 if label in ('+Calendar', 'Did it')]
+        # Did it leads (founder 2026-10-31) so it reads as its own button.
+        _lead = ([(label, href) for label, href in links if label == 'Did it']
+                 + [(label, href) for label, href in links
+                    if label == '+Calendar'])
         _quiet = [(label, href) for label, href in links
                   if label not in ('+Calendar', 'Did it')]
         links_html = (
@@ -27999,12 +28001,14 @@ class DigestSender:
             f'{sunday_mobile_css}'
             ' }'
             '.dn-cal-link{color:#4A7AE5;text-decoration:none;font-weight:700;'
-            'font-size:14px;display:inline-block;padding:7px 14px 7px 0}'
+            'font-size:14px;letter-spacing:0.2px;display:inline-block;'
+            'padding:7px 14px 7px 0}'
             '.dn-did-it{display:inline-block;background:#DCE7FB;color:#3565C7;'
             'font-size:13px;font-weight:800;line-height:20px;padding:7px 14px;'
-            'border-radius:8px;text-decoration:none;margin-right:14px}'
+            'border-radius:8px;text-decoration:none;margin-right:16px}'
             '.dn-quiet-link{color:#8A8A94;text-decoration:none;font-weight:600;'
-            'font-size:12px;display:inline-block;padding:7px 0}'
+            'font-size:11px;letter-spacing:0.3px;display:inline-block;'
+            'padding:7px 0}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
@@ -28022,8 +28026,8 @@ class DigestSender:
             'color:#6B6B73;margin:5px 0 0}'
             # Buttons under each row: see the control comment in the row
             # renderer (founder 2026-10-29: 10px was too small to tap).
-            '.dn-row-links{font:12px/1.4 Nunito,Arial,sans-serif;margin-top:6px;'
-            'color:#C9C2B5}'
+            '.dn-row-links{font:11px/1.4 Nunito,Arial,sans-serif;margin-top:6px;'
+            'color:#8A8A94}'
             '</style></head>'
             '<body style="margin:0;padding:0;background:#FFFFFF;">'
             f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'

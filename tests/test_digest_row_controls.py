@@ -37,8 +37,8 @@ def _row(**changes):
 @pytest.mark.parametrize('kind,todo,expected', [
     ('event', False, ['+Calendar', 'See email', 'Hide']),
     ('action', False, ['+Calendar', 'See email', 'Hide']),
-    # Did it sits beside +Calendar as its own button (founder 2026-10-29).
-    ('action', True, ['+Calendar', 'Did it', 'See email', 'Hide']),
+    # Did it leads as its own button (founder 2026-10-31).
+    ('action', True, ['Did it', '+Calendar', 'See email', 'Hide']),
 ])
 def test_row_controls_match_section_and_order(sender, kind, todo, expected):
     links = _links(sender._v2_one_brain_row(_row(), kind, todo=todo))
