@@ -367,6 +367,9 @@ class TestEligibility:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
+            # Ask for tomorrow's slot instead of adding a day: the slot
+            # carries a fixed UTC offset, so slot + 1 day is an hour off
+            # across a clock change (Oct 31 -> Nov 1).
             slot = digest_recovery.scheduled_send_local(
                 user, now + timedelta(days=1))
         return (slot - timedelta(minutes=minutes_before)) \
@@ -1326,6 +1329,9 @@ class TestPrebuild:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
+            # Ask for tomorrow's slot instead of adding a day: the slot
+            # carries a fixed UTC offset, so slot + 1 day is an hour off
+            # across a clock change (Oct 31 -> Nov 1).
             slot = digest_recovery.scheduled_send_local(
                 user, now + timedelta(days=1))
         return (slot - timedelta(minutes=minutes_before)) \
