@@ -1564,54 +1564,97 @@ def deadline_governed(qr, value, anchor, title=None, ctx=None):
 
 
 _SENT_END_CHARS = '.!?\n'
+def _sentence_breaks(raw):
+    """Where each sentence of `raw` ends (the index of its last character):
+    at ! ? or a line break, and at a full stop that does not belong to an
+    abbreviation ("Dr. Lee", "Ms. Park", "Nov. 4", "J. Smith") or a decimal /
+    clock number ("3.30"). An abbreviation is a capitalised word of 2-4
+    letters or a single letter. Keeping an abbreviation inside its sentence
+    only ever makes a sentence longer, never loses the words around it."""
+    out = []
+    for i, c in enumerate(raw):
+        if c not in _SENT_END_CHARS:
+            continue
+        if c == '.':
+            word = re.search(r'([A-Za-z]+)$', raw[:i])
+            if word and ((2 <= len(word.group(1)) <= 4 and word.group(1)[0].isupper()) or len(word.group(1)) == 1):
+                continue
+            if i and raw[i - 1].isdigit() and raw[i + 1:i + 2].isdigit():
+                continue
+        out.append(i)
+    return out
 
 
-def _quote_contexts(q, m):
+def _unit_bounds(raw, pos):
+    """(start, end) of the sentence of `raw` that holds the character at `pos`."""
+    breaks = _sentence_breaks(raw)
+    start = max([i + 1 for i in breaks if i < pos] or [0])
+    end = next((i + 1 for i in breaks if i >= pos), len(raw))
+    return start, end
+
+
+def _quote_contexts(q, m, value=None, anchor=None):
     """Every place the quote sits in the message's OWN words (subject and body
-    above any quoted reply), each with the sentence or sentences it was cut
-    from: [(sentence text, quote start, quote end)], offsets inside that text.
-    A quote that is a crop of a longer sentence ("by Nov 4") is read in the
-    whole sentence it came from, never alone. Empty when the quote cannot be
-    located (it then proves nothing)."""
+    above any quoted reply): [(units, whole message)]. `units` are the
+    sentences, read from the message and never from the quote, that write
+    `value` (when given) inside the quote: the sentence that carries the
+    deadline, wherever the model cropped its quote. A quote the message
+    repeats gives one entry per place. Empty when the quote cannot be located
+    (it then proves nothing)."""
     raw = fresh_text(m)
     words = [re.escape(w) for w in _flat_raw(q).split()]
     if not words:
         return []
     out = []
     for hit in re.finditer(r'\s+'.join(words), raw, re.I):
-        start = max(raw.rfind(c, 0, hit.start()) for c in _SENT_END_CHARS) + 1
-        if raw[hit.end() - 1] in _SENT_END_CHARS:
-            end = hit.end()                    # the quote already carries its own full stop
-        else:
-            ends = [e for e in (raw.find(c, hit.end()) for c in _SENT_END_CHARS) if e >= 0]
-            end = (min(ends) + 1) if ends else len(raw)
-        out.append((raw[start:end], hit.start() - start, hit.end() - start))
+        units = []
+        if value and anchor is not None:
+            seg = raw[hit.start():hit.end()]
+            fixed = re.sub(r'([A-Za-z])(\d)', r'\1 \2', seg)
+            if fixed == seg:                         # offsets are the same only when nothing was split
+                for a, _b, d in _date_spans(seg, anchor):
+                    if d == value:
+                        u0, u1 = _unit_bounds(raw, hit.start() + a)
+                        units.append(raw[u0:u1])
+        if not units:
+            u0, u1 = _unit_bounds(raw, max(hit.start(), hit.end() - 1))
+            units.append(raw[u0:u1])
+        out.append((units, raw))
     return out
 
 
-def deadline_context_problem(sentence, qa, qb, value, anchor, title=None, ctx=None):
-    """Why a deadline cropped from `sentence` (the quote sits at qa..qb) does
-    not belong to this item ('' when it does). The quote is read in the
-    complete clause AND sentence it was cut from: the deadline cue must govern
-    the day there, the kind of ask must be the item's, and neither may name
-    another event or another session / part of the day / clock time / weekday
-    than the item's own. Cropping the same sentence never changes the answer."""
-    sr = re.sub(r'([A-Za-z])(\d)', r'\1 \2', sentence)
-    lead = len(re.sub(r'([A-Za-z])(\d)', r'\1 \2', sentence[:qa]))
-    trail = len(re.sub(r'([A-Za-z])(\d)', r'\1 \2', sentence[:qb]))
-    mentions = _value_mentions(sr, value, anchor)
-    mine = [x for x in mentions if x[2][0] < trail and lead < x[2][1]] or mentions
-    for cued, clause, (a, b) in mine:
-        if not cued:
-            continue
-        tk, ck = title_kinds(title), evidence_kinds(clause)
-        if tk and ck and not (tk & ck):
-            continue
-        if title and _clause_is_another_event(title, clause, sr, ctx, anchor):
-            continue
-        return ''
-    return (f'date {value} is not the deadline of this item in the sentence the quote was cut from '
-            '(no deadline cue governs it there, or it is about another event or occurrence)')
+def deadline_context_problem(units, message, value, anchor, title=None, ctx=None):
+    """Why a deadline quoted from a message does not belong to this item ('' when
+    it does). It is decided from the message's own words, never from the crop
+    the quote happens to be. The sentence that writes the day (`units`) must
+    have a deadline cue govern the day, be about the item's kind of ask, and
+    name no other event or other session / part of the day / clock time /
+    weekday than the item's. A sentence that names no event at all ("Please
+    RSVP by Nov 4.") is read with the whole message: when the message names
+    an event the item does not have (the museum FUNDRAISER, for a museum TRIP),
+    or another occurrence of it, nothing says which event the day belongs to
+    and it is not applied."""
+    problem = (f'date {value} is not the deadline of this item in the sentence the quote was cut from '
+               '(no deadline cue governs it there, or it is about another event or occurrence)')
+    for unit in units:
+        ur = re.sub(r'([A-Za-z])(\d)', r'\1 \2', unit)
+        for cued, clause, (a, b) in _value_mentions(ur, value, anchor):
+            if not cued:
+                continue
+            tk, ck = title_kinds(title), evidence_kinds(clause)
+            if tk and ck and not (tk & ck):
+                continue
+            if title and _clause_is_another_event(title, clause, ur, ctx, anchor):
+                continue
+            if title and not event_nouns(ur):
+                pr = re.sub(r'([A-Za-z])(\d)', r'\1 \2', message)
+                te = event_nouns(title)
+                if (te and (event_nouns(pr) - te)) or names_other_occurrence(title, pr, anchor=anchor):
+                    problem = (f'date {value} sits in a sentence that names no event, and its message '
+                               "names another event or occurrence: which event it belongs to is not proved")
+                    continue
+            return ''
+    return problem
 
 
 def fresh_text(m):
@@ -1779,11 +1822,11 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
                 return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
             # The quote may be a crop ("by Nov 4"): read it in every place it sits in the
             # message's own words, as part of the whole sentence it was cut from.
-            places = _quote_contexts(q, m)
+            places = _quote_contexts(q, m, value=value, anchor=anchor)
             if not places:
                 return False, 'the deadline quote could not be located in the message\'s own words', None
-            for sent_, qa_, qb_ in places:
-                why_ctx = deadline_context_problem(sent_, qa_, qb_, value, anchor, title=title, ctx=ctx)
+            for units_, whole_ in places:
+                why_ctx = deadline_context_problem(units_, whole_, value, anchor, title=title, ctx=ctx)
                 if why_ctx:
                     return False, why_ctx, None
             why_msg = deadline_message_problem(m, value, anchor, event_days)

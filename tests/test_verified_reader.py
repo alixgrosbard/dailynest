@@ -4610,7 +4610,7 @@ def test_a_quote_that_cannot_be_located_in_the_fresh_message_is_refused(monkeypa
     ok, _w, _r = vr.check_fact('deadline', '2026-11-03', {'m': 'M1', 'q': 'by Nov 3'}, corpus, mmap, ctx(),
                                title=MUSEUM, event_days={'2026-11-07'})
     assert ok
-    monkeypatch.setattr(vr, '_quote_contexts', lambda q, m: [])
+    monkeypatch.setattr(vr, '_quote_contexts', lambda q, m, **kw: [])
     ok, why, _r = vr.check_fact('deadline', '2026-11-03', {'m': 'M1', 'q': 'by Nov 3'}, corpus, mmap, ctx(),
                                 title=MUSEUM, event_days={'2026-11-07'})
     assert not ok and 'locate' in why
@@ -4824,3 +4824,75 @@ def test_an_update_keeps_every_field_it_did_not_deliberately_change():
             continue
         assert after.get(key) == value, key
     assert after['mentions'] and 'x1' in after['mentions']
+
+
+# ===========================================================================
+# Reviewer's P1 (Oct 31): which event owns a deadline is decided from the
+# message's own words, never from the period-bounded crop around the quote
+# ===========================================================================
+
+def _subsentence_crops(sentence):
+    """Every contiguous run of words of `sentence` that still carries the
+    deadline ('by Nov 4'), so a model may crop its quote anywhere."""
+    words = sentence.rstrip('.').split()
+    end = len(words)
+    return sorted({' '.join(words[i:end]) for i in range(end) if ' '.join(words[i:end]).lower().endswith('nov 4')
+                   and 'by' in ' '.join(words[i:end]).lower()}, key=len)
+
+
+ABBREVIATION_CASES = (
+    # (body, deadline applies to the museum trip RSVP?)
+    ('Please RSVP to the museum fundraiser with Dr. Lee by Nov 4.', False),
+    ('Please RSVP to the museum fundraiser with Ms. Lee by Nov 4.', False),
+    ('Please RSVP to the museum fundraiser with Mrs. Park and Mr. Cho by Nov 4.', False),
+    ('Museum fundraiser. Please RSVP by Nov 4.', False),
+    ('Museum fundraiser: please RSVP by Nov 4.', False),
+    ('Join the museum fundraiser with Dr. Lee.\n\nPlease RSVP by Nov 4.', False),
+    ('Museum trip on Nov 7. Museum fundraiser. Please RSVP by Nov 4.', False),
+    # the trip's own words keep the deadline
+    ('Please RSVP for the museum trip by Nov 4.', True),
+    ('Please RSVP for the museum trip with Dr. Lee by Nov 4.', True),
+    ('Museum trip on Nov 7. Please RSVP by Nov 4.', True),
+    ('Museum trip. Please RSVP by Nov 4.', True),
+    ('Please RSVP by Nov 4.', True),
+)
+
+
+@pytest.mark.parametrize('body,applies', ABBREVIATION_CASES)
+def test_the_event_that_owns_a_deadline_is_read_from_the_message_not_the_quote_crop(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    quotes = {sentence, sentence.rstrip('.'), 'by Nov 4', 'RSVP by Nov 4', body.rstrip('.')}
+    quotes |= set(_subsentence_crops(sentence))
+    quotes = {q for q in quotes if q in body}
+    assert 'by Nov 4' in quotes
+    for quote in sorted(quotes):
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
+        got = bool(it['facts'].get('deadline'))
+        assert got is applies, (body, quote, got)
+        assert it['status'] == 'open'                      # the RSVP is never dropped
+        if not applies:
+            parsed, meta, rows, html, text = _render_rows(store)
+            printed = {r['title']: r for r in vr.rendered_rows(html)}
+            assert 'RSVP for the museum trip' in printed       # still visible
+            assert printed['RSVP for the museum trip']['md'] is None
+            assert '20261104' not in html.replace('&amp;', '&'), (body, quote)
+
+
+def test_a_wrong_event_deadline_is_a_date_to_confirm_not_a_dropped_rsvp():
+    store = _trip_store()
+    it = _update_rsvp_in(store, 'Museum fundraiser. Please RSVP by Nov 4.', 'by Nov 4', subject='', date='2026-11-04')
+    assert it['status'] == 'open' and not it['facts'].get('deadline')
+    assert vr.conservation(*(lambda r: (r[1], r[2], r[3], r[4]))(_render_rows(store)), TODAY.date(), store=store)['ok']
+
+
+def test_sentences_keep_their_abbreviations_whole():
+    raw = 'Please RSVP with Dr. Lee by Nov. 4. It costs $3.50. Thanks, J. Smith. Bye!'
+    pieces = []
+    last = 0
+    for i in vr._sentence_breaks(raw):
+        pieces.append(raw[last:i + 1].strip())
+        last = i + 1
+    assert pieces[0] == 'Please RSVP with Dr. Lee by Nov. 4.'
+    assert pieces[1] == 'It costs $3.50.'
+    assert pieces[2] == 'Thanks, J. Smith.'

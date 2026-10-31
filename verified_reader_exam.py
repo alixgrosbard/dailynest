@@ -690,6 +690,21 @@ def _run_day(db, fam, day, answer, *, fail_render_first=False, vr=None):
     kw = dict(now_utc=now_utc, execute=True, gather_new=lambda c, s, n: list(rows),
               fetch_original=fam.fetch_original, reader=reader, render=flaky_render,
               parent_actions_fn=lambda *a, **k: _parent_actions(day))
+    if day.get('cold'):
+        # A cold read: the family's 120-day read-back (a plan tick, then one tick per batch) reads
+        # these emails instead of the daily read. The day's letter is then printed by the daily
+        # step with nothing new to read.
+        st = vr.load_store(fam.uid, fam.email)
+        st['cold'] = {'status': 'pending'}
+        vr.save_store(st)
+        cold_kw = dict(kw, gather_cold=lambda c, today: list(rows), gather_new=lambda c, s, n: [])
+        for _ in range(8):
+            if (vr.load_store(fam.uid, fam.email).get('cold') or {}).get('status') == 'done':
+                break
+            cold_report = vr.run_step(db, fam.uid, fam.email, **cold_kw)
+            if cold_report.get('error'):
+                break
+        kw['gather_new'] = lambda c, s, n: []
     report = vr.run_step(db, fam.uid, fam.email, **kw)
     out['first_report'] = report
     if fail_render_first:
