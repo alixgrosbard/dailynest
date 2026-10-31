@@ -5,6 +5,7 @@ in-memory snapshot for audits and tests. Returned data contains no tokens,
 message bodies, raw provider payloads, signed URLs, or administration keys.
 Authentication belongs to the route rendering this private report.
 """
+import json
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,7 +14,9 @@ import gmail_renewal_outreach as sender
 from gmail_renewal_tracking import grant_tracking_rows, six_month_date
 
 
-CAMPAIGNS = (sender.CAMPAIGN, sender.RECOVERY_CAMPAIGN)
+HELP_CAMPAIGN = 'gmail_renewal_personal_help'
+LEGACY_CAMPAIGN = 'reconnect'
+CAMPAIGNS = (sender.CAMPAIGN, sender.RECOVERY_CAMPAIGN, HELP_CAMPAIGN, LEGACY_CAMPAIGN)
 
 
 def _stamp(value):
@@ -122,33 +125,48 @@ def load_customer_tracker_source(db):
         outreach = _read(conn, """SELECT user_id, expiry_date, link_opened_at,
             consent_completed_at FROM gmail_renewal_outreach""")
         sends = _read(conn, """SELECT user_id, campaign, step, episode_id,
-            send_status, provider_message_id, template_version, trigger, created_at FROM lifecycle_sends
-            WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','reconnect')""")
+            send_status, provider_message_id, template_version, trigger, created_at,
+            CASE WHEN campaign='gmail_access_reservation' THEN eligibility ELSE NULL END AS reservation_evidence
+            FROM lifecycle_sends
+            WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect','gmail_access_reservation')""")
         events = _read(conn, """SELECT e.resend_message_id, e.user_id, e.recipient_email,
             e.event_type, e.occurred_at FROM email_events e
             WHERE EXISTS (SELECT 1 FROM lifecycle_sends s
                WHERE s.provider_message_id=e.resend_message_id
-                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery'))""")
+                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect'))""")
         # Exact provider delivery evidence, without loading rendered family letters.
-        deliveries = _read(conn, """SELECT user_id, sent_at, resend_message_id FROM (
-            SELECT h.user_id, h.sent_at, h.resend_message_id,
-                   ROW_NUMBER() OVER (PARTITION BY h.user_id ORDER BY h.sent_at DESC,h.id DESC) AS n
+        deliveries = _read(conn, """SELECT h.user_id,h.sent_at,h.resend_message_id,
+                   h.digest_state,e.occurred_at AS delivered_at
               FROM digest_history h JOIN users owner ON owner.id=h.user_id
-             WHERE h.resend_message_id IS NOT NULL
-               AND EXISTS (SELECT 1 FROM email_events e
-                WHERE e.resend_message_id=h.resend_message_id AND e.event_type='email.delivered'
-                  AND (e.user_id IS NULL OR e.user_id=h.user_id)
-                  AND (LOWER(TRIM(e.recipient_email))=LOWER(TRIM(owner.email))
-                       OR (NULLIF(TRIM(e.recipient_email),'') IS NULL AND e.user_id=h.user_id))
-                  AND (e.digest_history_id IS NULL OR
-                       CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT)))) x WHERE n=1""")
+              JOIN email_events e ON e.resend_message_id=h.resend_message_id
+             WHERE h.resend_message_id IS NOT NULL AND e.event_type='email.delivered'
+               AND (e.user_id IS NULL OR e.user_id=h.user_id)
+               AND (LOWER(TRIM(e.recipient_email))=LOWER(TRIM(owner.email))
+                    OR (NULLIF(TRIM(e.recipient_email),'') IS NULL AND e.user_id=h.user_id))
+               AND (e.digest_history_id IS NULL OR
+                    CAST(e.digest_history_id AS TEXT)=CAST(h.id AS TEXT))""")
         prefs = _read(conn, """SELECT email, 'suppressed' AS kind FROM email_suppressions
             UNION ALL SELECT email, 'waitlisted' AS kind FROM waitlist WHERE source='provider_notify'""")
+    from outreach_service import confirmed_ordinary_delivery, recent_delivered_reader
+    deliveries = [row for row in deliveries if confirmed_ordinary_delivery(row)]
+    by_user_delivery = {}
+    for row in deliveries:
+        uid = str(row['user_id'])
+        prior = by_user_delivery.get(uid)
+        if not prior or _stamp(row['sent_at']) > _stamp(prior['sent_at']):
+            by_user_delivery[uid] = row
+    deliveries = list(by_user_delivery.values())
+    suppressed = {str(p['email']).strip().lower() for p in prefs if p['kind'] == 'suppressed'}
     for user in users:
         complimentary_service = complimentary.is_complimentary(user.get('email'))
         user['billing_entitled'] = bool(user['billing_entitled'] or complimentary_service)
-        user['service_eligible'] = bool(user['is_active'] and user['billing_entitled'])
-        user['service_basis'] = 'complimentary' if complimentary_service else 'local_entitlement'
+        current_reader = recent_delivered_reader(
+            user, by_user_delivery.get(str(user['id'])),
+            suppressed=str(user.get('email') or '').strip().lower() in suppressed)
+        user['service_eligible'] = bool(user['is_active'] and (user['billing_entitled'] or current_reader))
+        user['service_basis'] = ('complimentary' if complimentary_service else
+                                 'local_entitlement' if user['billing_entitled'] else
+                                 'recent_delivered_briefing' if current_reader else 'no_current_service_evidence')
     return {'users': users, 'tokens': tokens, 'cycles': cycles, 'outreach': outreach,
             'sends': sends, 'events': events, 'deliveries': deliveries,
             'suppressed_emails': [p['email'] for p in prefs if p['kind'] == 'suppressed'],
@@ -284,11 +302,15 @@ def _message_history(db, user_id, zone):
         if send.get('campaign') not in CAMPAIGNS:
             continue
         episode = str(send.get('episode_id') or '')
-        recovery = send.get('campaign') == sender.RECOVERY_CAMPAIGN
+        legacy = send.get('campaign') == LEGACY_CAMPAIGN
+        recovery = (send.get('campaign') == sender.RECOVERY_CAMPAIGN or
+                    send.get('campaign') == HELP_CAMPAIGN and len(episode) > 10)
         episode_at = _stamp(episode) if recovery else None
         expiry = episode_at.astimezone(zone).date().isoformat() if episode_at else episode
-        evidence = [db.get_gmail_renewal_cycle(user_id, expiry) or {},
-                    db.get_gmail_renewal_outreach(user_id, expiry) or {}]
+        # Legacy reconnect episodes are not renewal dates. Their receipt and
+        # provider events prove mail, never a matching renewal visit/callback.
+        evidence = [] if legacy else [db.get_gmail_renewal_cycle(user_id, expiry) or {},
+                                      db.get_gmail_renewal_outreach(user_id, expiry) or {}]
         events = [e for e in db.events.get(str(send.get('provider_message_id')), [])
                   if _event_matches_account(e, user_id, db.users[str(user_id)].get('email'))]
         event_counts = defaultdict(int)
@@ -327,7 +349,8 @@ def _message_history(db, user_id, zone):
                 'reported_all_link_clicks': counts['email.clicked'] or None,
                 'note': 'Reported events may include security scanners. Missing events are unmeasured.'},
             'account_bound_button_visit_at': None if recovery else max(visits, default=None),
-            'button_visit_scope': 'date_only_unattributed' if recovery and visits else 'cycle',
+            'button_visit_scope': ('unattributed_legacy_episode' if legacy else
+                                   'date_only_unattributed' if recovery and visits else 'cycle'),
             'bound_consent_completed_at': max(completed, default=None),
         })
     return sorted(messages, key=lambda m: (m['sent_at'] or '', m['campaign'], m['stage'] or ''), reverse=True)
@@ -416,7 +439,7 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
         if disconnected:
             holds.append('gmail_disconnected_or_not_connected')
         billing = row['service']['billing_entitled_in_app']
-        if disconnected and billing and user.get('google_id') and not str(user['google_id']).startswith('pending:'):
+        if disconnected and (billing or user.get('service_eligible')) and user.get('google_id') and not str(user['google_id']).startswith('pending:'):
             row['help'] = {'priority': 'urgent', 'due_at': _text(user.get('reauth_required_at')) or now.isoformat(),
                            'reason': 'Eligible customer needs Gmail connection help now.'}
         try:
@@ -468,6 +491,28 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
         persistent_help = _unresolved_final_help(snapshot, uid, now)
         if persistent_help and row['help']['priority'] != 'urgent':
             row['help'] = persistent_help
+        # Reservation-only uncertainty can exist before a message ledger row.
+        # It is an account hold, never an additional accepted/sent email.
+        row['access_reservation'] = None
+        shared = next((record for record in snapshot.sends[uid]
+                       if record.get('campaign') == 'gmail_access_reservation'
+                       and record.get('step') == 'delivery'
+                       and record.get('episode_id') == 'account'), None)
+        if shared and shared.get('send_status') in ('claimed', 'unknown'):
+            try:
+                evidence = json.loads(shared.get('reservation_evidence') or '{}')
+                episode = evidence.get('episode_id') if isinstance(evidence, dict) else None
+            except (ValueError, TypeError):
+                episode = None
+            row['access_reservation'] = {
+                'status': shared['send_status'], 'created_at': _text(shared.get('created_at')),
+                'episode_id': str(episode) if _stamp(episode) else None}
+            hold = 'access_reservation_needs_review'
+            if hold not in holds:
+                holds.append(hold)
+            row['next_plan'].update(status='held', hold_reason=hold)
+            row['help'] = {'priority': 'urgent' if row['help']['priority'] == 'urgent' else 'review',
+                           'due_at': _text(shared.get('created_at')) or now.isoformat(), 'reason': hold}
         rows.append(row)
     rows.sort(key=lambda r: ({'urgent': 0, 'review': 1, 'none': 2}[r['help']['priority']],
                               r['help']['due_at'] or '', r['email'], r['user_id']))

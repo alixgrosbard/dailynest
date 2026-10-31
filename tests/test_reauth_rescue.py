@@ -206,7 +206,10 @@ def test_process_reauth_rescue_backfills_and_alerts(db, monkeypatch):
     assert 'delivery is unconfirmed' in alerts[1][1].lower()
     assert 'What happened:' in alerts[0][1]
     assert 'What DailyNest did:' in alerts[0][1]
-    assert 'What you need to do: Review Admin' in alerts[0][1]
+    assert ('Internal follow-up: DailyNest operations: Review Admin if the '
+            'customer needs a personal follow-up.') in alerts[0][1]
+    assert 'No founder action is requested.' in alerts[0][1]
+    assert 'What you need to do:' not in alerts[0][1]
 
 
 def test_process_reauth_rescue_flag_off_no_email(db, monkeypatch):
