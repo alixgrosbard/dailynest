@@ -714,6 +714,10 @@ def process_reauth_rescue(db: Database = None, now_utc: datetime = None):
     if eligible:
         print(f"[ReauthRescue] sending reconnect email to {len(eligible)} user(s)")
     for u in eligible:
+        # The candidate may predate a later service stop or omit that marker.
+        from lifecycle import _reconnect_service_hold
+        if _reconnect_service_hold(db, u):
+            continue
         # REAUTH_RESCUE_ACCOUNTS (2026-09-01): when set, only the named
         # accounts get the auto email. Not stamped, so they are still
         # eligible the day the list widens.

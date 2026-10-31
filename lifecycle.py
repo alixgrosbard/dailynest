@@ -684,6 +684,17 @@ def _inactive(user: dict) -> bool:
     return user.get('is_active') in (0, False, '0')
 
 
+def _reconnect_service_hold(db, user: dict) -> Optional[str]:
+    """Read current stop state before authorizing a cached reconnect candidate."""
+    try:
+        current = db.get_user(user.get('id'))
+    except Exception:
+        return 'service_state_unknown'
+    if not current:
+        return 'service_state_unknown'
+    return 'service_stopped' if current.get('digests_stopped_at') else None
+
+
 def next_reconnect_step(db, user: dict, now: datetime = None) -> Optional[int]:
     """Which reconnect email (1/2/3) is due, or None if the episode is done
     or waiting on a delay."""
@@ -709,6 +720,9 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
     """Send the next due reconnect email for one paused user, or skip."""
     if not user or _inactive(user):
         return 'skip_inactive'
+    service_hold = _reconnect_service_hold(db, user)
+    if service_hold:
+        return 'skip_' + service_hold
     if not user.get('reauth_required_at'):
         return 'skip_not_paused'
     if _non_gmail_waitlist_opt_out(db, user):
