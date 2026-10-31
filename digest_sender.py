@@ -27535,10 +27535,9 @@ class DigestSender:
         links_html = (
             ''.join(_control(label, href) for label, href in _lead)
             + ' · '.join(_control(label, href) for label, href in _quiet))
-        checkbox = (
-            '<span style="display:inline-block;width:11px;height:11px;'
-            'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
-            'vertical-align:1px;"></span>' if todo and not terminal_status else '')
+        # No box before a to-do's title (founder 2026-10-31): it looked
+        # tappable and was not. The "Did it" button is the one control.
+        checkbox = ''
         display_end_time = ''
         display_end_day_label = ''
         if kind == 'event' and (compact or schedule_changes_enabled):
