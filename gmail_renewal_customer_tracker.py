@@ -129,17 +129,21 @@ def load_customer_tracker_source(db):
             CASE WHEN campaign='gmail_access_reservation' THEN eligibility ELSE NULL END AS reservation_evidence
             FROM lifecycle_sends
             WHERE campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect','gmail_access_reservation')""")
+        # Build receipt IDs once, then use the existing provider-message index.
         events = _read(conn, """SELECT e.resend_message_id, e.user_id, e.recipient_email,
             e.event_type, e.occurred_at FROM email_events e
-            WHERE EXISTS (SELECT 1 FROM lifecycle_sends s
-               WHERE s.provider_message_id=e.resend_message_id
-                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect'))""")
+            WHERE e.resend_message_id IN (SELECT s.provider_message_id FROM lifecycle_sends s
+               WHERE s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect'))""")
         # Exact provider delivery evidence, without loading rendered family letters.
+        # The redundant ID membership keeps unrelated provider events out of
+        # the scan; the account/recipient/history bindings remain authoritative.
         deliveries = _read(conn, """SELECT h.user_id,h.sent_at,h.resend_message_id,
                    h.digest_state,e.occurred_at AS delivered_at
               FROM digest_history h JOIN users owner ON owner.id=h.user_id
               JOIN email_events e ON e.resend_message_id=h.resend_message_id
              WHERE h.resend_message_id IS NOT NULL AND e.event_type='email.delivered'
+               AND e.resend_message_id IN (SELECT candidate.resend_message_id
+                   FROM digest_history candidate WHERE candidate.resend_message_id IS NOT NULL)
                AND (e.user_id IS NULL OR e.user_id=h.user_id)
                AND (LOWER(TRIM(e.recipient_email))=LOWER(TRIM(owner.email))
                     OR (NULLIF(TRIM(e.recipient_email),'') IS NULL AND e.user_id=h.user_id))
