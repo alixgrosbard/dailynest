@@ -264,20 +264,37 @@
               ]
             }
           ],
-          "items": [
-            {
-              "ref": "item:prsvp",
-              "action": "close",
-              "evidence": {
-                "status": {
-                  "m": "email:par-3",
-                  "q": "Yes, we'll be there!"
-                }
-              }
-            }
-          ]
+          "items": []
         },
-        "variants": []
+        "variants": [
+          {
+            "name": "model_closes_the_todo_from_an_email",
+            "why": "The model closes a to-do because mail seems to settle it (a receipt, a thank-you, her own sent reply). Mail never closes a to-do: code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:par-3",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:par-3",
+                      "q": "Yes, we'll be there!"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
       },
       "expect": [
         {
@@ -290,14 +307,15 @@
             "email": "par-1",
             "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
           }
-        }
-      ],
-      "expect_absent": [
+        },
         {
+          "item": "prsvp",
           "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
           "because": {
-            "email": "par-3",
-            "sentence": "Yes, we'll be there!"
+            "email": "par-1",
+            "sentence": "Please RSVP by Nov 9"
           }
         }
       ]

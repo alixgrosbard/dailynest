@@ -304,7 +304,7 @@ def test_the_new_scenarios_are_astras_counterexamples_and_all_pass_on_the_real_r
     v = exam['by_case']['two_trips_same_day/day2/zoo_folded_into_the_museum_tour']
     assert any('same_as refused' in str(x) for x in (v.get('reader_log') or {}).get('rejected', []))
     q = exam['by_case']['parent_question_not_rsvp/day2/question_closes_the_rsvp']
-    assert any('question' in str(x) for x in (q.get('reader_log') or {}).get('rejected', []))
+    assert any('obligation_close_refused' in str(x) for x in (q.get('reader_log') or {}).get('rejected', []))
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +369,7 @@ def test_the_third_review_scenarios_pass_on_the_real_reader(exam):
             assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
     # each scenario brings its wrong-but-tempting answer, and the reader refuses it
     variants = [cid for cid, d in exam['by_case'].items() if cid.split('/')[0] in ids and d.get('variant')]
-    assert len(variants) == 4, variants
+    assert len(variants) == 5, variants        # four wrong answers, plus the recorded close that code refuses
 
 
 # ---------------------------------------------------------------------------
@@ -381,16 +381,16 @@ def test_the_full_context_scenario_passes_on_the_real_reader(exam):
     sid = 'full_context_deadline_answer_and_receipt'
     assert sid in {s['id'] for s in SCENARIOS}
     got = {cid: d for cid, d in exam['by_case'].items() if cid.split('/')[0] == sid}
-    assert len(got) == 11, sorted(got)         # six correct days and five wrong-answer variants
+    assert len(got) == 12, sorted(got)         # six correct days and six wrong-answer variants
     for cid, d in got.items():
         assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
     # each wrong answer is met by the reader's own refusal, not by luck
     why = {cid.split('/')[-1]: str((d.get('reader_log') or {})) for cid, d in got.items() if d.get('variant')}
-    assert 'not this item' in why['cropped_rsvp_takes_the_prek_trips_deadline']
-    assert all('does not say it is done' in why[k] for k in (
+    assert 'deadline not applied' in why['cropped_rsvp_takes_the_prek_trips_deadline']       # rule B
+    assert all('obligation_close_refused' in why[k] for k in (                                # rule A
         'long_reply_condition_after_the_first_thousand_characters',
-        'a_third_persons_attendance_is_taken_for_her_answer', 'a_question_asking_leave_to_check_is_ignored'))
-    assert 'different child' in why['receipt_naming_two_children_closes_the_other_childs_form']
+        'a_third_persons_attendance_is_taken_for_her_answer', 'a_question_asking_leave_to_check_is_ignored',
+        'receipt_naming_two_children_closes_the_other_childs_form', 'model_closes_the_todo_from_an_email'))
 
 
 # ---------------------------------------------------------------------------

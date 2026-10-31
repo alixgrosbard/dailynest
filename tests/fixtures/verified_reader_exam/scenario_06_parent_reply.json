@@ -6,10 +6,22 @@
       "user_id": "exam-a",
       "email": "parent.a@exam-a.example",
       "timezone": "America/New_York",
-      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
       "children": [
-        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
-        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
       ]
     }
   },
@@ -30,7 +42,16 @@
       "max_model_calls": 1,
       "reader": {
         "correct": {
-          "messages": [{"m": "email:ff-1", "decision": "items", "items": ["N1", "N2"]}],
+          "messages": [
+            {
+              "m": "email:ff-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            }
+          ],
           "items": [
             {
               "ref": "N1",
@@ -42,8 +63,14 @@
               "certainty": "confirmed",
               "start": "2026-11-18",
               "evidence": {
-                "start": {"m": "email:ff-1", "q": "Ava's class goes to the Science Center on Wednesday, Nov 18"},
-                "kid": {"m": "email:ff-1", "q": "Ava's class"}
+                "start": {
+                  "m": "email:ff-1",
+                  "q": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+                },
+                "kid": {
+                  "m": "email:ff-1",
+                  "q": "Ava's class"
+                }
               }
             },
             {
@@ -54,11 +81,20 @@
               "title": "Return signed permission form",
               "kid": "Ava",
               "certainty": "confirmed",
-              "deadline": {"date": "2026-11-03", "type": "by"},
+              "deadline": {
+                "date": "2026-11-03",
+                "type": "by"
+              },
               "event_of": "N1",
               "evidence": {
-                "deadline": {"m": "email:ff-1", "q": "return the signed permission form by Nov 3"},
-                "kid": {"m": "email:ff-1", "q": "Ava's class"}
+                "deadline": {
+                  "m": "email:ff-1",
+                  "q": "return the signed permission form by Nov 3"
+                },
+                "kid": {
+                  "m": "email:ff-1",
+                  "q": "Ava's class"
+                }
               }
             }
           ]
@@ -71,15 +107,23 @@
           "title_has": "science center",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "ff-1", "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"}
+          "because": {
+            "email": "ff-1",
+            "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+          }
         },
         {
           "item": "form",
           "title_has": "permission form",
           "date": "2026-11-03",
           "kid": "Ava",
-          "date_never": ["2026-11-18"],
-          "because": {"email": "ff-1", "sentence": "return the signed permission form by Nov 3"}
+          "date_never": [
+            "2026-11-18"
+          ],
+          "because": {
+            "email": "ff-1",
+            "sentence": "return the signed permission form by Nov 3"
+          }
         }
       ]
     },
@@ -98,18 +142,42 @@
       ],
       "max_model_calls": 1,
       "reader": {
-        "correct": {"messages": [{"m": "email:ff-2", "decision": "items", "items": ["item:form"]}], "items": []},
+        "correct": {
+          "messages": [
+            {
+              "m": "email:ff-2",
+              "decision": "items",
+              "items": [
+                "item:form"
+              ]
+            }
+          ],
+          "items": []
+        },
         "variants": [
           {
             "name": "future_promise_closes_the_form",
             "why": "The model reads a promise ('I will send') as the form being done.",
             "answer": {
-              "messages": [{"m": "email:ff-2", "decision": "items", "items": ["item:form"]}],
+              "messages": [
+                {
+                  "m": "email:ff-2",
+                  "decision": "items",
+                  "items": [
+                    "item:form"
+                  ]
+                }
+              ],
               "items": [
                 {
                   "ref": "item:form",
                   "action": "close",
-                  "evidence": {"status": {"m": "email:ff-2", "q": "I will send the signed form in with Ava next week"}}
+                  "evidence": {
+                    "status": {
+                      "m": "email:ff-2",
+                      "q": "I will send the signed form in with Ava next week"
+                    }
+                  }
                 }
               ]
             },
@@ -119,15 +187,23 @@
                 "title_has": "science center",
                 "date": "2026-11-18",
                 "kid": "Ava",
-                "because": {"email": "ff-1", "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"}
+                "because": {
+                  "email": "ff-1",
+                  "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+                }
               },
               {
                 "item": "form",
                 "title_has": "permission form",
                 "date": "2026-11-03",
                 "kid": "Ava",
-                "date_never": ["2026-11-18"],
-                "because": {"email": "ff-1", "sentence": "return the signed permission form by Nov 3"}
+                "date_never": [
+                  "2026-11-18"
+                ],
+                "because": {
+                  "email": "ff-1",
+                  "sentence": "return the signed permission form by Nov 3"
+                }
               }
             ]
           }
@@ -139,15 +215,23 @@
           "title_has": "science center",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "ff-1", "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"}
+          "because": {
+            "email": "ff-1",
+            "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+          }
         },
         {
           "item": "form",
           "title_has": "permission form",
           "date": "2026-11-03",
           "kid": "Ava",
-          "date_never": ["2026-11-18"],
-          "because": {"email": "ff-1", "sentence": "return the signed permission form by Nov 3"}
+          "date_never": [
+            "2026-11-18"
+          ],
+          "because": {
+            "email": "ff-1",
+            "sentence": "return the signed permission form by Nov 3"
+          }
         }
       ]
     },
@@ -167,26 +251,41 @@
       "max_model_calls": 1,
       "reader": {
         "correct": {
-          "messages": [{"m": "email:ff-3", "decision": "items", "items": ["item:form"]}],
-          "items": [
+          "messages": [
             {
-              "ref": "item:form",
-              "action": "close",
-              "evidence": {"status": {"m": "email:ff-3", "q": "I sent the signed form in Ava's backpack today"}}
+              "m": "email:ff-3",
+              "decision": "items",
+              "items": [
+                "item:form"
+              ]
             }
-          ]
+          ],
+          "items": []
         },
         "variants": [
           {
             "name": "done_reply_closes_the_trip_instead",
             "why": "The model closes the trip itself with the parent's done-sentence.",
             "answer": {
-              "messages": [{"m": "email:ff-3", "decision": "items", "items": ["item:trip"]}],
+              "messages": [
+                {
+                  "m": "email:ff-3",
+                  "decision": "items",
+                  "items": [
+                    "item:trip"
+                  ]
+                }
+              ],
               "items": [
                 {
                   "ref": "item:trip",
                   "action": "close",
-                  "evidence": {"status": {"m": "email:ff-3", "q": "I sent the signed form in Ava's backpack today"}}
+                  "evidence": {
+                    "status": {
+                      "m": "email:ff-3",
+                      "q": "I sent the signed form in Ava's backpack today"
+                    }
+                  }
                 }
               ]
             },
@@ -196,9 +295,39 @@
                 "title_has": "science center",
                 "date": "2026-11-18",
                 "kid": "Ava",
-                "because": {"email": "ff-1", "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"}
+                "because": {
+                  "email": "ff-1",
+                  "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+                }
               }
             ]
+          },
+          {
+            "name": "model_closes_the_todo_from_an_email",
+            "why": "The model closes a to-do because mail seems to settle it (a receipt, a thank-you, her own sent reply). Mail never closes a to-do: code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:ff-3",
+                  "decision": "items",
+                  "items": [
+                    "item:form"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:form",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:ff-3",
+                      "q": "I sent the signed form in Ava's backpack today"
+                    }
+                  }
+                }
+              ]
+            }
           }
         ]
       },
@@ -208,13 +337,23 @@
           "title_has": "science center",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "ff-1", "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"}
-        }
-      ],
-      "expect_absent": [
+          "because": {
+            "email": "ff-1",
+            "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+          }
+        },
         {
+          "item": "form",
           "title_has": "permission form",
-          "because": {"email": "ff-3", "sentence": "I sent the signed form in Ava's backpack today"}
+          "date": "2026-11-03",
+          "kid": "Ava",
+          "date_never": [
+            "2026-11-18"
+          ],
+          "because": {
+            "email": "ff-1",
+            "sentence": "return the signed permission form by Nov 3"
+          }
         }
       ]
     },
@@ -222,20 +361,33 @@
       "family": "a",
       "local": "2026-11-03T05:00",
       "max_model_calls": 0,
-      "reader": {"correct": null, "variants": []},
+      "reader": {
+        "correct": null,
+        "variants": []
+      },
       "expect": [
         {
           "item": "trip",
           "title_has": "science center",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "ff-1", "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"}
-        }
-      ],
-      "expect_absent": [
+          "because": {
+            "email": "ff-1",
+            "sentence": "Ava's class goes to the Science Center on Wednesday, Nov 18"
+          }
+        },
         {
+          "item": "form",
           "title_has": "permission form",
-          "because": {"email": "ff-3", "sentence": "I sent the signed form in Ava's backpack today"}
+          "date": "2026-11-03",
+          "kid": "Ava",
+          "date_never": [
+            "2026-11-18"
+          ],
+          "because": {
+            "email": "ff-1",
+            "sentence": "return the signed permission form by Nov 3"
+          }
         }
       ]
     }

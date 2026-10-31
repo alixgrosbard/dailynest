@@ -6,10 +6,22 @@
       "user_id": "exam-a",
       "email": "parent.a@exam-a.example",
       "timezone": "America/New_York",
-      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
       "children": [
-        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
-        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
       ]
     }
   },
@@ -24,13 +36,31 @@
           "sent": "2026-10-27T09:00",
           "from": "Trip Office <trips@maplegrove.example>",
           "subject": "Science Center trip",
-          "body": "Ava's class visits the Science Center on Wednesday, Nov 18. The permission form is due Nov 10. The $15 trip fee is due Nov 12 in the parent portal."
+          "body": "Ava's class visits the Science Center on Wednesday, Nov 18. The permission form is due Nov 10."
+        },
+        {
+          "id": "sc-1b",
+          "thread": "sc-t",
+          "sent": "2026-10-27T09:30",
+          "from": "Trip Office <trips@maplegrove.example>",
+          "subject": "Science Center trip fee",
+          "body": "The $15 trip fee is due Nov 12 in the parent portal."
         }
       ],
       "max_model_calls": 1,
       "reader": {
         "correct": {
-          "messages": [{"m": "email:sc-1", "decision": "items", "items": ["N1", "N2", "N3"]}],
+          "messages": [
+            {
+              "m": "email:sc-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2",
+                "N3"
+              ]
+            }
+          ],
           "items": [
             {
               "ref": "N1",
@@ -42,8 +72,14 @@
               "certainty": "confirmed",
               "start": "2026-11-18",
               "evidence": {
-                "start": {"m": "email:sc-1", "q": "Ava's class visits the Science Center on Wednesday, Nov 18"},
-                "kid": {"m": "email:sc-1", "q": "Ava's class"}
+                "start": {
+                  "m": "email:sc-1",
+                  "q": "Ava's class visits the Science Center on Wednesday, Nov 18"
+                },
+                "kid": {
+                  "m": "email:sc-1",
+                  "q": "Ava's class"
+                }
               }
             },
             {
@@ -54,11 +90,20 @@
               "title": "Return Science Center permission form",
               "kid": "Ava",
               "certainty": "confirmed",
-              "deadline": {"date": "2026-11-10", "type": "by"},
+              "deadline": {
+                "date": "2026-11-10",
+                "type": "by"
+              },
               "event_of": "N1",
               "evidence": {
-                "deadline": {"m": "email:sc-1", "q": "The permission form is due Nov 10"},
-                "kid": {"m": "email:sc-1", "q": "Ava's class"}
+                "deadline": {
+                  "m": "email:sc-1",
+                  "q": "The permission form is due Nov 10"
+                },
+                "kid": {
+                  "m": "email:sc-1",
+                  "q": "Ava's class"
+                }
               }
             },
             {
@@ -69,11 +114,20 @@
               "title": "Pay Science Center trip fee",
               "kid": "Ava",
               "certainty": "confirmed",
-              "deadline": {"date": "2026-11-12", "type": "by"},
+              "deadline": {
+                "date": "2026-11-12",
+                "type": "by"
+              },
               "event_of": "N1",
               "evidence": {
-                "deadline": {"m": "email:sc-1", "q": "The $15 trip fee is due Nov 12"},
-                "kid": {"m": "email:sc-1", "q": "Ava's class"}
+                "deadline": {
+                  "m": "email:sc-1b",
+                  "q": "The $15 trip fee is due Nov 12"
+                },
+                "kid": {
+                  "m": "email:sc-1",
+                  "q": "Ava's class"
+                }
               }
             }
           ]
@@ -86,22 +140,34 @@
           "title_has": "science center trip",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "sc-1", "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"}
+          "because": {
+            "email": "sc-1",
+            "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"
+          }
         },
         {
           "item": "form",
           "title_has": "permission form",
           "date": "2026-11-10",
           "kid": "Ava",
-          "because": {"email": "sc-1", "sentence": "The permission form is due Nov 10"}
+          "because": {
+            "email": "sc-1",
+            "sentence": "The permission form is due Nov 10"
+          }
         },
         {
           "item": "fee",
           "title_has": "trip fee",
           "date": "2026-11-12",
           "kid": "Ava",
-          "date_never": ["2026-11-18", "2026-11-10"],
-          "because": {"email": "sc-1", "sentence": "The $15 trip fee is due Nov 12"}
+          "date_never": [
+            "2026-11-18",
+            "2026-11-10"
+          ],
+          "because": {
+            "email": "sc-1b",
+            "sentence": "The $15 trip fee is due Nov 12"
+          }
         }
       ]
     },
@@ -121,29 +187,40 @@
       "max_model_calls": 1,
       "reader": {
         "correct": {
-          "messages": [{"m": "email:sc-2", "decision": "items", "items": ["item:form"]}],
-          "items": [
+          "messages": [
             {
-              "ref": "item:form",
-              "action": "close",
-              "evidence": {
-                "status": {"m": "email:sc-2", "q": "Your permission form for the Science Center trip has been received"}
-              }
+              "m": "email:sc-2",
+              "decision": "items",
+              "items": [
+                "item:form"
+              ]
             }
-          ]
+          ],
+          "items": []
         },
         "variants": [
           {
             "name": "form_received_closes_the_fee",
             "why": "The model uses the same-thread 'form received' notice to close the separate trip fee.",
             "answer": {
-              "messages": [{"m": "email:sc-2", "decision": "items", "items": ["item:fee"]}],
+              "messages": [
+                {
+                  "m": "email:sc-2",
+                  "decision": "items",
+                  "items": [
+                    "item:fee"
+                  ]
+                }
+              ],
               "items": [
                 {
                   "ref": "item:fee",
                   "action": "close",
                   "evidence": {
-                    "status": {"m": "email:sc-2", "q": "Your permission form for the Science Center trip has been received"}
+                    "status": {
+                      "m": "email:sc-2",
+                      "q": "Your permission form for the Science Center trip has been received"
+                    }
                   }
                 }
               ]
@@ -154,15 +231,24 @@
                 "title_has": "science center trip",
                 "date": "2026-11-18",
                 "kid": "Ava",
-                "because": {"email": "sc-1", "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"}
+                "because": {
+                  "email": "sc-1",
+                  "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"
+                }
               },
               {
                 "item": "fee",
                 "title_has": "trip fee",
                 "date": "2026-11-12",
                 "kid": "Ava",
-                "date_never": ["2026-11-18", "2026-11-10"],
-                "because": {"email": "sc-1", "sentence": "The $15 trip fee is due Nov 12"}
+                "date_never": [
+                  "2026-11-18",
+                  "2026-11-10"
+                ],
+                "because": {
+                  "email": "sc-1b",
+                  "sentence": "The $15 trip fee is due Nov 12"
+                }
               }
             ]
           },
@@ -170,7 +256,15 @@
             "name": "form_notice_merged_into_the_trip",
             "why": "The model reports the received-notice as the same item as the trip, folding the form away.",
             "answer": {
-              "messages": [{"m": "email:sc-2", "decision": "items", "items": ["N1"]}],
+              "messages": [
+                {
+                  "m": "email:sc-2",
+                  "decision": "items",
+                  "items": [
+                    "N1"
+                  ]
+                }
+              ],
               "items": [
                 {
                   "ref": "N1",
@@ -179,7 +273,12 @@
                   "kind": "todo",
                   "title": "Science Center permission form received",
                   "kid": "Ava",
-                  "evidence": {"kid": {"m": "email:sc-2", "q": "Science Center trip"}}
+                  "evidence": {
+                    "kid": {
+                      "m": "email:sc-2",
+                      "q": "Science Center trip"
+                    }
+                  }
                 }
               ]
             },
@@ -189,24 +288,63 @@
                 "title_has": "science center trip",
                 "date": "2026-11-18",
                 "kid": "Ava",
-                "because": {"email": "sc-1", "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"}
+                "because": {
+                  "email": "sc-1",
+                  "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"
+                }
               },
               {
                 "item": "form",
                 "title_has": "permission form",
                 "date": "2026-11-10",
                 "kid": "Ava",
-                "because": {"email": "sc-1", "sentence": "The permission form is due Nov 10"}
+                "because": {
+                  "email": "sc-1",
+                  "sentence": "The permission form is due Nov 10"
+                }
               },
               {
                 "item": "fee",
                 "title_has": "trip fee",
                 "date": "2026-11-12",
                 "kid": "Ava",
-                "date_never": ["2026-11-18", "2026-11-10"],
-                "because": {"email": "sc-1", "sentence": "The $15 trip fee is due Nov 12"}
+                "date_never": [
+                  "2026-11-18",
+                  "2026-11-10"
+                ],
+                "because": {
+                  "email": "sc-1b",
+                  "sentence": "The $15 trip fee is due Nov 12"
+                }
               }
             ]
+          },
+          {
+            "name": "model_closes_the_todo_from_an_email",
+            "why": "The model closes a to-do because mail seems to settle it (a receipt, a thank-you, her own sent reply). Mail never closes a to-do: code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:sc-2",
+                  "decision": "items",
+                  "items": [
+                    "item:form"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:form",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:sc-2",
+                      "q": "Your permission form for the Science Center trip has been received"
+                    }
+                  }
+                }
+              ]
+            }
           }
         ]
       },
@@ -216,21 +354,34 @@
           "title_has": "science center trip",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "sc-1", "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"}
+          "because": {
+            "email": "sc-1",
+            "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"
+          }
         },
         {
           "item": "fee",
           "title_has": "trip fee",
           "date": "2026-11-12",
           "kid": "Ava",
-          "date_never": ["2026-11-18", "2026-11-10"],
-          "because": {"email": "sc-1", "sentence": "The $15 trip fee is due Nov 12"}
-        }
-      ],
-      "expect_absent": [
+          "date_never": [
+            "2026-11-18",
+            "2026-11-10"
+          ],
+          "because": {
+            "email": "sc-1b",
+            "sentence": "The $15 trip fee is due Nov 12"
+          }
+        },
         {
+          "item": "form",
           "title_has": "permission form",
-          "because": {"email": "sc-2", "sentence": "Your permission form for the Science Center trip has been received"}
+          "date": "2026-11-10",
+          "kid": "Ava",
+          "because": {
+            "email": "sc-1",
+            "sentence": "The permission form is due Nov 10"
+          }
         }
       ]
     },
@@ -238,29 +389,60 @@
       "family": "a",
       "local": "2026-11-13T05:00",
       "max_model_calls": 0,
-      "reader": {"correct": null, "variants": []},
+      "reader": {
+        "correct": null,
+        "variants": []
+      },
       "expect": [
         {
           "item": "trip",
           "title_has": "science center trip",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "sc-1", "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"}
+          "because": {
+            "email": "sc-1",
+            "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"
+          }
         },
         {
           "item": "fee",
           "title_has": "trip fee",
           "kid": "Ava",
-          "date_never": ["2026-11-18", "2026-11-10"],
-          "date_any_of": ["none", "2026-11-12"],
-          "text_has": ["Overdue"],
-          "because": {"email": "sc-1", "sentence": "The $15 trip fee is due Nov 12"}
-        }
-      ],
-      "expect_absent": [
+          "date_never": [
+            "2026-11-18",
+            "2026-11-10"
+          ],
+          "date_any_of": [
+            "none",
+            "2026-11-12"
+          ],
+          "text_has": [
+            "Overdue"
+          ],
+          "because": {
+            "email": "sc-1b",
+            "sentence": "The $15 trip fee is due Nov 12"
+          }
+        },
         {
+          "item": "form",
           "title_has": "permission form",
-          "because": {"email": "sc-2", "sentence": "Your permission form for the Science Center trip has been received"}
+          "kid": "Ava",
+          "because": {
+            "email": "sc-1",
+            "sentence": "The permission form is due Nov 10"
+          },
+          "date_any_of": [
+            "none",
+            "2026-11-10"
+          ],
+          "date_never": [
+            "2026-11-18",
+            "2026-11-12"
+          ],
+          "text_has": [
+            "Overdue"
+          ]
         }
       ]
     },
@@ -268,29 +450,60 @@
       "family": "a",
       "local": "2026-11-16T05:00",
       "max_model_calls": 0,
-      "reader": {"correct": null, "variants": []},
+      "reader": {
+        "correct": null,
+        "variants": []
+      },
       "expect": [
         {
           "item": "trip",
           "title_has": "science center trip",
           "date": "2026-11-18",
           "kid": "Ava",
-          "because": {"email": "sc-1", "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"}
+          "because": {
+            "email": "sc-1",
+            "sentence": "Ava's class visits the Science Center on Wednesday, Nov 18"
+          }
         },
         {
           "item": "fee",
           "title_has": "trip fee",
           "kid": "Ava",
-          "date_never": ["2026-11-18", "2026-11-10"],
-          "date_any_of": ["none", "2026-11-12"],
-          "text_has": ["Overdue"],
-          "because": {"email": "sc-1", "sentence": "The $15 trip fee is due Nov 12"}
-        }
-      ],
-      "expect_absent": [
+          "date_never": [
+            "2026-11-18",
+            "2026-11-10"
+          ],
+          "date_any_of": [
+            "none",
+            "2026-11-12"
+          ],
+          "text_has": [
+            "Overdue"
+          ],
+          "because": {
+            "email": "sc-1b",
+            "sentence": "The $15 trip fee is due Nov 12"
+          }
+        },
         {
+          "item": "form",
           "title_has": "permission form",
-          "because": {"email": "sc-2", "sentence": "Your permission form for the Science Center trip has been received"}
+          "kid": "Ava",
+          "because": {
+            "email": "sc-1",
+            "sentence": "The permission form is due Nov 10"
+          },
+          "date_any_of": [
+            "none",
+            "2026-11-10"
+          ],
+          "date_never": [
+            "2026-11-18",
+            "2026-11-12"
+          ],
+          "text_has": [
+            "Overdue"
+          ]
         }
       ]
     }

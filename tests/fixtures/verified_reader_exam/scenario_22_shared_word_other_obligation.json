@@ -54,14 +54,18 @@
         {
           "item": "musrsvp",
           "title_has": "rsvp for the museum trip",
-          "date": "2026-11-09",
           "kid": "Ava",
           "because": {
             "email": "fund-1",
             "sentence": "Please RSVP for the museum trip by Nov 9"
           },
           "date_never": [
-            "2026-11-04"
+            "2026-11-04",
+            "2026-11-09"
+          ],
+          "date_any_of": [
+            "to_confirm",
+            "none"
           ]
         }
       ],

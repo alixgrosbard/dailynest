@@ -22,16 +22,19 @@ job:
   persistent disk), the same place the letter ledger shadow keeps its JSON.
 * ONE READER. One Claude call per family per day for the daily read (the
   first run's read-back uses separate batches, one call each; Anthropic
-  direct, streaming). It returns CHANGES only (new / update / same_as / close /
+  direct, streaming). It returns CHANGES only (new / update / same_as /
   cancel), every fact with a message id and an exact quote.
 * CODE CHECKS. Code verifies, never rewrites: the quote is in the cited
   message (and not only in a reply header or quoted "On ... wrote" text);
   the date, time or place is in the quote (relative words read from that
   message's sent date); a deadline is the date a deadline cue governs in its
-  own clause; titles and notes carry no unverified date, time or amount; a
-  move is about this item, and two emails that disagree make the row "to
-  confirm"; a close settles the same kind of obligation; the weekday
-  agrees; an end date sits inside a quoted range; a newer email wins; her
+  own clause AND the message names no other calendar date than the deadline
+  and the item's own event days (else the item shows "date to confirm");
+  titles and notes carry no unverified date, time or amount; a move is about
+  this item, and two emails that disagree make the row "to confirm"; a
+  to-do is NEVER marked done from an email (only the parent's Done or Hide,
+  or its day passing, clears it); an event is cancelled only by a message
+  that says so; the weekday agrees; an end date sits inside a quoted range; a newer email wins; her
   own sent mail and any question never supply a date, time or place; a
   failed fact is BLANKED and the item stays. Nothing is ever deleted.
 * TODAY'S LAYOUT. Verified, open, due items go into today's one-brain
@@ -111,7 +114,10 @@ Rules:
 2. An event's day and a to-do's deadline are different facts. A deadline exists only where the words say due, by,
    before, deadline, no later than, until, closes, or "RSVP/register/pay/return/reply by". "Party Nov 8, RSVP by
    Oct 14": event Nov 8, to-do deadline Oct 14. A to-do with no such words has deadline null, even when its event has
-   a date. Link a to-do to its event with event_of.
+   a date. Link a to-do to its event with event_of. Give a deadline ONLY when the message names no other calendar
+   date than the deadline itself and the day(s) of this item's own event. If the message mentions any other date
+   (another trip, "it takes place on Nov 14", a different year), leave the deadline null: code will refuse it anyway
+   and the item shows "date to confirm".
 3. Deadline type copies the words: "by / due / no later than X" is "by"; "before X" is "before" (keep X as written,
    never subtract a day); "on X" is "on".
 4. Read each thread oldest to newest, and all mail by its Sent time. When a newer message changes, moves, cancels or
@@ -128,13 +134,11 @@ Rules:
 9. Goal, hope, plan to, tentatively, TBD, pending, tryouts-not-yet-decided: certainty "planned". Quote the word.
 10. The same real-world thing as an existing item (reworded, rescheduled, reminded) uses that item's I-label, never
     a new N-label. Different kids or occasions are different items.
-11. Return ONLY items that are new or change (update, same_as, close, cancel). An open item you do not mention is
-    unchanged: never list it. "close" only when a message says done,
-    received, paid, full, or over, or its day has passed with nothing left to do; "cancel" only on a message saying
-    cancelled; quote it. Silence never closes. Her own sent reply that answers an ask (e.g. RSVP yes/no) closes that
-    to-do (quote her words).
-    Her own reply of "unsubscribe", "remove me" or "not interested" to a sender closes that sender's open to-dos
-    (quote her words).
+11. Return ONLY items that are new or change (update, same_as, cancel). An open item you do not mention is
+    unchanged: never list it. NEVER close a to-do: only the parent marks a to-do done (RSVP, form, payment, sign-up,
+    reply, bring ... are all open until she taps Done or Hide, or the day passes). A receipt, a thank-you, a "got it",
+    her own sent reply, an "unsubscribe" closes nothing; leave the item as it is. "cancel" only an EVENT, when a
+    message says that event is cancelled; quote it. Silence never cancels.
 12. Name a kid only when the message names them, or a stated grade/class fits exactly one kid; quote it. Whole
     household or school-wide = "Family". Otherwise "".
 13. Include kid events through the next 120 days and every still-open obligation, however old its email. Leave out
@@ -148,8 +152,8 @@ Rules:
 15. Quoted reply text inside a message ("> ..." lines, or everything after "On <date> ... wrote:") is as old as the
     message it quotes. Never use it to set or change a fact; cite the original message when it is shown. A FORWARDED
     message ("Forwarded message" block) IS a valid source, but it is as old as the forwarded original's own date.
-16. Her own sent messages, and any sentence that is a question or a proposal ("could we do the 9th?"), can confirm,
-    decline or close something, but never supply a date, time or place.
+16. Her own sent messages, and any sentence that is a question or a proposal ("could we do the 9th?"), never supply a
+    date, time or place, and never close anything.
 17. When one sentence holds two or more dates or times (doors vs start, RSVP-by vs party, sent day vs event), use the
     one whose role matches the field and say the roles in note. A move must be stated as a move ("moved to",
     "rescheduled", "new date", "instead of", "will now be"); a later email describing a different part of a schedule
@@ -159,7 +163,7 @@ Answer with ONE JSON object only, no prose, in this shape:
 {"messages":[{"m":"M3","decision":"items","items":["I2","N1"]},{"m":"M4","decision":"no_kid_content","reason":"..."}],
  "items":[
   {"ref":"I5","action":"update", "title":"...", ...only the facts that changed below..., "evidence":{"start":{"m":"M9","q":"..."}}},
-  {"ref":"I7","action":"close"|"cancel","evidence":{"status":{"m":"M8","q":"..."}}},
+  {"ref":"I7","action":"cancel","evidence":{"status":{"m":"M8","q":"..."}}},
   {"ref":"N1","action":"new"|"same_as","same_as":"I4"(only for same_as),
    "kind":"event"|"todo","title":"short title","kid":{KID_ENUM},
    "start":"YYYY-MM-DD"|null,"end":"YYYY-MM-DD"|null,"time":"3:30 PM"|null,"place":"..."|null,
@@ -1075,60 +1079,6 @@ def sentence_around(q, m):
     return raw[start + 1:end + 1]
 
 
-def statement_around(q, m):
-    """The whole statement the quote sits in: its full sentence, and, when
-    that sentence is only a word or two ("Yes."), the sentence after it,
-    which may take the answer back ("I need to check our plans"). A quote is
-    judged by this, never by the excerpt alone."""
-    b = _sentence_bounds(q, m)
-    if not b:
-        return ''
-    raw, start, end = b
-    sent = raw[start + 1:end + 1]
-    if len(re.findall(r'\w+', sent)) <= 3 and end + 1 < len(raw):
-        # the next sentence, past any line break between the two
-        at = end + 1
-        while at < len(raw) and raw[at].isspace():
-            at += 1
-        nxt = [raw.find(c, at) for c in '.!?\n']
-        nxt = [e for e in nxt if e >= 0]
-        sent += raw[end + 1:(min(nxt) + 1) if nxt else len(raw)]
-    return sent
-
-
-REPLY_HEAD_CHARS = 20000
-
-
-def _reply_head_full(m):
-    """The fresh words of a message, flattened, with no cap."""
-    body = msg_text(m)
-    cut = _quoted_cut(body, m.get('subject'))
-    head = body[:cut] if cut is not None else body
-    try:
-        import attachment_text
-        att = attachment_text.marker_index(head)
-    except Exception:
-        att = -1
-    if att >= 0:
-        head = head[:att]
-    head = '\n'.join(l for l in head.splitlines() if not l.lstrip().startswith('>'))
-    return _flat_raw(head)
-
-
-def reply_head(m, cap=REPLY_HEAD_CHARS):
-    """The fresh words of a message: everything above its quoted reply text
-    (and above any appended attachment text), without "> " lines, flattened.
-    This is the WHOLE reply a short answer sits in; it is cut only at a cap
-    far above any real reply, and `reply_head_complete` says when it was."""
-    return _reply_head_full(m)[:cap]
-
-
-def reply_head_complete(m, cap=REPLY_HEAD_CHARS):
-    """False when the fresh text is longer than `cap`: part of the reply was
-    not read, so nothing may be completed on the strength of what was."""
-    return len(_reply_head_full(m)) <= cap
-
-
 def quote_in_question(q, m):
     """A question or a proposal ("could we do the 9th?") never supplies a
     date, time or place: the quote's sentence ends in a question mark or
@@ -1507,147 +1457,111 @@ def evidence_kinds(text):
     return {k for k, rx in _EVIDENCE_KIND_RES if rx.search(t)}
 
 
-def _absolute_spans(qr, anchor):
-    """Every calendar date the text writes in full ("Nov 14", "Nov 14, 2027",
-    "11/14"): [(start, end, iso)] with the year resolved. A relative word or a
-    bare weekday is not a calendar date and is left out."""
+def _value_mentions(qr, value, anchor):
+    """Every place `qr` writes the day `value`: [(cued, clause)]. `cued` is
+    True when a deadline cue governs it in its own clause ("please RSVP by
+    Nov 4", "Nov 4 is the deadline"); `clause` is the words of that clause."""
     out = []
-    try:
-        hits = date_reader.find_dates(qr, anchor=anchor)
-    except Exception:
-        hits = []
-    for hit in hits:
-        if hit.get('date'):
-            out.append((hit['start'], hit['start'] + len(hit['raw']), hit['date'][:10]))
-    return sorted(out)
-
-
-# "by", "before", "due", "until" ... right before a date, a weekday between
-# them and the date allowed ("by Wed, Nov 4", "due on Nov 4").
-_DATE_CUE_BEFORE_RE = re.compile(
-    r'\b(?:by|before|prior to|due|until|till|no later than|on or before|deadline(?: is)?|closes?|closing|'
-    r'expires?|rsvp by|rsvp(?: date)?\s*:)\s*(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?$', re.I)
-_DATE_CUE_AFTER_RE = re.compile(r'^\W*(?:is\s+)?(?:the\s+)?(?:\w+\s+){0,2}?(?:deadline|due)\b', re.I)
-
-
-def _is_deadline_date(qr, a, b):
-    """True when the date written at a..b is itself called a deadline."""
-    head = qr[:a]
-    wd = re.search(r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*$', head, re.I)
-    # "by Wed, Nov 4": the comma after the weekday is not a clause break
-    before = (_CLAUSE_BREAK_RE.split(head[:wd.start()])[-1] + wd.group(0)) if wd \
-        else _CLAUSE_BREAK_RE.split(head)[-1]
-    after = _CLAUSE_BREAK_RE.split(qr[b:])[0]
-    return bool(_DATE_CUE_BEFORE_RE.search(before.rstrip()[-40:])
-                or _DATE_CUE_AFTER_RE.search(after[:40]))
-
-
-def _is_event_day_mention(qr, a, b):
-    """True when the date written at qr[a:b] is an EVENT day: a date mention
-    that its own phrase does not call a deadline ("trip on Nov 14", "Nov 14:
-    museum trip"). The role comes from the phrase around each mention, never
-    from the date's value, so "Museum trip on Nov 14. Please RSVP by Nov 14."
-    holds one event day and one deadline though both write the same day."""
-    return not _is_deadline_date(qr, a, b)
-
-
-def _event_days_agree(qr, a, b, value, anchor, event_days):
-    """The clause that dates a to-do's deadline may also name the day of the
-    EVENT ("RSVP for the museum trip on Nov 14 by Nov 10"). That deadline is
-    the Nov 14 trip's. It belongs to this item only when the item's own
-    occurrence day (`event_days`: the day or days of the event it is linked
-    to, ISO) is one of the days the clause names, in the same year. When the
-    item's event day is unknown the binding is uncertain, and an uncertain
-    binding never lends a date: the phrase around the deadline (cut at
-    commas and colons) may not name an event day at all. (With the day
-    known, the WHOLE quote is read: "The museum trip is Nov 14; please RSVP
-    by Nov 10" is the Nov 14 trip's, split by a semicolon or not.)"""
-    lo_at, hi_at = 0, len(qr)
-    if not event_days:
-        c0, c1 = _clause_bounds(qr, a, b)
-        clause = qr[c0:c1]
-        p0, p1 = a - c0, b - c0
-        lo = max([m_.end() for m_ in re.finditer(r'[,:]', clause) if m_.end() <= p0] or [0])
-        hi = min([m_.start() for m_ in re.finditer(r'[,:]', clause) if m_.start() >= p1] or [len(clause)])
-        lo_at, hi_at = c0 + lo, c0 + hi
-    # each mention's role is read from the full text around it, though only the phrase's mentions count
-    named = {d for x, y, d in _absolute_spans(qr, anchor)
-             if lo_at <= x and y <= hi_at and _is_event_day_mention(qr, x, y)}
-    if not named:
-        return True
-    return bool(event_days) and named <= set(event_days)
-
-
-def deadline_governed(qr, value, anchor, title=None, ctx=None, subject='', whole='', event_days=None):
-    """True when the quote writes `value` AS A DEADLINE: a deadline cue
-    governs it in its own clause ("please RSVP by Nov 4"), and that clause is
-    about this item's obligation when a title is given. "The party is Nov 7;
-    please RSVP by Nov 4" has one deadline, Nov 4; Nov 7 is the event's day.
-    A date the quote writes that cannot be placed in the text is not a
-    deadline."""
-    spans = _date_spans(qr, anchor)
-    mine = [(a, b) for a, b, d in spans if d == value]
-    if not mine:
-        return False
     prev_end = 0
-    for a, b, d in spans:
+    for a, b, d in _date_spans(qr, anchor):
         if d == value:
-            before_all = qr[prev_end:a]
-            parts = _CLAUSE_BREAK_RE.split(before_all)
-            seg = parts[-1]
-            after_all = qr[b:]
-            after = _CLAUSE_BREAK_RE.split(after_all)[0]
-            role = bool(_DEADLINE_ROLE_BEFORE_RE.search(seg[-70:])
-                        or _DEADLINE_ROLE_AFTER_RE.search(after[:40]))
-            if role:
-                clause = seg + qr[a:b] + after
-                if title is None or ctx is None:
-                    return True
-                tk, ck = title_kinds(title), evidence_kinds(clause)
-                # The same KIND of ask ("RSVP") is not the same ask: the clause
-                # must also be about this item, not another event's.
-                if tk and ck:
-                    ok = bool(tk & ck) and quote_about_item(title, clause, subject, whole, ctx, kind_agrees=True, anchor=anchor)
-                elif tk:
-                    ok = quote_about_item(title, clause, subject, whole, ctx, anchor=anchor)
-                else:
-                    ok = ((not ck) and not names_foreign_event(title, clause)
-                          and not names_other_obligation(title, clause, ctx)
-                          and not names_other_occurrence(title, clause, anchor=anchor)) \
-                        or quote_about_item(title, clause, subject, whole, ctx, anchor=anchor)
-                # ... and the WHOLE clause the date sits in, even the part an earlier
-                # date in it cut off ("the Saturday museum trip by Nov 4")
-                if ok:
-                    whole_clause = _clause_around(qr, a, b)
-                    if names_other_obligation(title, whole_clause, ctx) \
-                            or names_other_occurrence(title, whole_clause, anchor=anchor):
-                        ok = False
-                # ... and a clause that names the event's own day must name THIS
-                # item's day: a later trip's deadline is not this trip's.
-                if ok and not _event_days_agree(qr, a, b, value, anchor, event_days):
-                    ok = False
-                if ok:
-                    return True
+            seg = _CLAUSE_BREAK_RE.split(qr[prev_end:a])[-1]
+            after = _CLAUSE_BREAK_RE.split(qr[b:])[0]
+            cued = bool(_DEADLINE_ROLE_BEFORE_RE.search(seg[-70:]) or _DEADLINE_ROLE_AFTER_RE.search(after[:40]))
+            out.append((cued, seg + qr[a:b] + after))
         prev_end = b
+    return out
+
+
+def deadline_governed(qr, value, anchor, title=None):
+    """True when the quote writes `value` AS A DEADLINE: a deadline cue
+    governs it in its own clause ("please RSVP by Nov 4"), and the kind of ask
+    in that clause (rsvp / payment / form / registration) is the kind this
+    item's title names, when both name one. "The party is Nov 7; please RSVP
+    by Nov 4" has one deadline, Nov 4; Nov 7 is the event's day. A date the
+    quote writes that cannot be placed in the text is not a deadline. Which
+    OCCURRENCE the deadline belongs to is not decided here: see
+    `deadline_message_problem`."""
+    for cued, clause in _value_mentions(qr, value, anchor):
+        if cued:
+            tk, ck = title_kinds(title), evidence_kinds(clause)
+            if tk and ck and not (tk & ck):
+                continue
+            if title and names_foreign_event(title, clause):
+                continue                      # the ask is about another kind of event
+            return True
     return False
 
 
-def _clause_bounds(text, a, b):
-    """(start, end) of the clause of `text` that holds the span a..b, cut
-    only at clause breaks (never at another date)."""
-    start = 0
-    for mm in _CLAUSE_BREAK_RE.finditer(text):
-        if mm.end() <= a:
-            start = mm.end()
-        elif mm.start() >= b:
-            return start, mm.start()
-    return start, len(text)
+def fresh_text(m):
+    """Everything the message says in its own voice: its subject and the body
+    above any quoted reply (an attachment's text counts), without "> " lines
+    and without reply or forward header lines."""
+    body = msg_text(m)
+    cut = _quoted_cut(body, m.get('subject'))
+    head = body[:cut] if cut is not None else body
+    if cut is not None:
+        try:
+            import attachment_text
+            att = attachment_text.marker_index(body)
+        except Exception:
+            att = -1
+        if att > cut:
+            head = head + '\n' + body[att:]
+    for a0, b0 in reversed(_attribution_spans(head)):
+        head = head[:a0] + ' ' + head[b0:]
+    lines = [ln for ln in head.splitlines() if not ln.lstrip().startswith('>') and not _FIELD_LINE.search(ln)]
+    return _flat_raw('\n'.join(lines))
 
 
-def _clause_around(text, a, b):
-    """The clause of `text` that holds the span a..b."""
-    c0, c1 = _clause_bounds(text, a, b)
-    return text[c0:c1]
+def dates_in_text(text, anchor):
+    """Every calendar day a text names: written dates, both ends of a range,
+    and relative words ("tomorrow", "this Friday", a bare weekday) read from
+    `anchor`, the day the message was sent. A weekday that repeats ("every
+    Tuesday") is not a date."""
+    found = set()
+    if not text:
+        return found
+    try:
+        for hit in date_reader.find_dates(text, anchor=anchor):
+            if hit.get('date'):
+                found.add(hit['date'][:10])
+    except Exception:
+        pass
+    for piece in re.split(r'[.!?\n]', text):
+        try:
+            rng = date_reader.parse_range(piece, anchor=anchor)
+        except Exception:
+            rng = None
+        if rng:
+            found.update(rng)
+    rel, bare, _unassessed = sl.relative_dates(text, anchor)
+    found.update(rel)
+    found.update(d for _wd, d in bare)
+    return found
+
+
+def deadline_message_problem(m, value, anchor, event_days):
+    """RULE B. Why the cited message does not prove this deadline ('' when it
+    does). Read the message's fresh words (subject and body above any quoted
+    text): a deadline is applied only when they name NO calendar date besides
+    (a) the deadline itself and (b) this item's own verified event days.
+    Another date anywhere in the message (another trip, "it takes place on
+    Nov 14", another year, a pronoun's date) leaves unproved which occurrence
+    or which event the deadline belongs to, so it is not applied and the item
+    shows "date to confirm". The deadline day counts as the deadline only
+    where a deadline cue governs it: for a to-do linked to an event, the same
+    day written as something else (another trip's day) is another date
+    unless it is that event's own day. Everything else (the item, any proved
+    facts) is kept."""
+    text = fresh_text(m)
+    extra = sorted(dates_in_text(text, anchor) - {value} - set(event_days or ()))
+    if extra:
+        return ('the message names ' + ', '.join(extra) +
+                " besides the deadline and this item's own days: deadline not applied")
+    if event_days and value not in set(event_days) and not all(c for c, _clause in _value_mentions(text, value, anchor)):
+        return (f'the message also writes {value} as something other than the deadline: deadline not applied')
+    return ''
 
 
 # A clock time in a clause about doors, check-in, arrival, warm-ups, drop-off,
@@ -1688,138 +1602,13 @@ def _time_is_not_start(qr, q, m, mins):
     return seen_non_start
 
 
-def _own_event_words(title, text):
-    """True when `text` speaks of this item's own event: it shares the
-    title's event noun, or (a title with none) one of the title's distinctive
-    words. "Please RSVP by Nov 10." alone speaks of no event at all."""
-    te, xe = event_nouns(title), event_nouns(text)
-    if te:
-        return bool(te & xe)
-    words = {_stem(w) for w in re.findall(r'[a-z]{4,}', norm(title))} - \
-        {_stem(w) for w in _TITLE_FILLER | _GENERIC_TITLE_WORDS}
-    return bool(words & {_stem(w) for w in re.findall(r'[a-z]{4,}', norm(text))})
-
-
-def deadline_context(q, m):
-    """The words a deadline quote was cropped from, read from the cited
-    message itself: (the full sentence it sits in, that sentence with the
-    sentence before it and the one after it, in the same paragraph). The
-    crop never decides what the deadline is about."""
-    b = _sentence_bounds(q, m)
-    if not b:
-        return '', ''
-    raw, start, end = b
-    cur = raw[start + 1:end + 1]
-    lo = start
-    j = start
-    while j > 0 and raw[j] in '.!?\n ':
-        j -= 1                      # past the terminator(s) that close the sentence before
-    if start > 0 and '\n\n' not in re.sub(r'[ \t]+', '', raw[j:start + 1]):
-        lo = max(raw.rfind(c, 0, j + 1) for c in '.!?\n')
-    hi = end
-    k = end + 1
-    while k < len(raw) and raw[k] in '.!?\n ':
-        k += 1                      # past the terminator(s) that close this sentence
-    if k < len(raw) and '\n\n' not in re.sub(r'[ \t]+', '', raw[end:k]):
-        nxt = [raw.find(c, k) for c in '.!?\n']
-        nxt = [e for e in nxt if e >= 0]
-        hi = min(nxt) if nxt else len(raw) - 1
-    return cur, raw[lo + 1:hi + 1]
-
-
-def deadline_context_problem(q, m, value, anchor, title, event_days, new_item=False):
-    """Why a deadline quote, read in the message it was cropped from, does
-    NOT clearly belong to this item ('' when it does). The deadline is this
-    item's only when the clause it sits in speaks of THIS item's event and
-    names no other event day. A clause that speaks of no event ("Please RSVP
-    by Nov 10.") is read together with the sentences around it, and the
-    message's subject, and an event day anywhere in that window must be one of
-    this item's own days. A window that names another day, another year or
-    another event keeps the item undated; so does an unproved relationship
-    (an unknown event day with an event day in the window). One exception, for
-    a NEW item with NO event link only: a message that names exactly one other
-    day in all, in a sentence about this item's own event, is an unambiguous
-    invitation whose event the reader did not link, and keeps its stated
-    deadline. A to-do linked to an event whose day did not verify gets no such
-    exception."""
-    if not title:
-        return ''                      # nothing to bind the deadline to
-    cur, window = deadline_context(q, m)
-    if not cur:
-        return ''
-    own = bool(title) and _own_event_words(title, cur)
-    scope = cur if own else f"{m.get('subject', '')}. {window}"
-    if title and names_foreign_event(title, cur):
-        return 'the full sentence the quote was cropped from is about another event'
-    days = {d for x, y, d in _absolute_spans(scope, anchor)
-            if _is_event_day_mention(scope, x, y)}
-    if not days:
-        return ''
-    if event_days and days <= set(event_days):
-        return ''
-    if new_item and not event_days and len(days) == 1:
-        whole = reply_head(m, cap=20000) or msg_text(m)
-        every = {d for x, y, d in _absolute_spans(whole, anchor)
-                 if _is_event_day_mention(whole, x, y)}
-        day_sentences = [sent for sent in _SENTENCE_SPLIT_RE.split(f"{m.get('subject', '')}. {whole}")
-                         if any(d in days for _x, _y, d in _absolute_spans(sent, anchor))]
-        if every == days and day_sentences and all(_own_event_words(title, sent) for sent in day_sentences):
-            return ''
-    return ('the message names ' + ', '.join(sorted(days)) +
-            ' next to the deadline, which is not this item\'s own day')
-
-
-def _sentence_is_item_event(title, sent):
-    """True when `sent` speaks of the event the title speaks of: it shares
-    one of the title's event nouns and names no event noun the title lacks
-    ("the museum fundraiser dinner" is not "the museum trip"). A title with
-    no event noun falls back to a shared distinctive word."""
-    te, xe = event_nouns(title), event_nouns(sent)
-    if te:
-        return bool(te & xe) and not (xe - te)
-    return _own_event_words(title, sent)
-
-
-def deadline_occurrence_problem(m, value, anchor, title, event_days, new_item=False):
-    """Why the cited MESSAGE, read whole, dates this item's event on a day
-    that is not this item's own ('' when it does not). The strict default for
-    a deadline: the quote and the sentences around it prove nothing about
-    WHICH occurrence the deadline belongs to. The whole fresh body (above any
-    quoted text) and the subject are read; when any sentence that speaks of
-    this item's event (it shares the title's event words) names an event day
-    that is not one of the item's own verified days, the message is about
-    another occurrence and the deadline is not applied (the item stays,
-    undated). A message that names no day for this item's event leaves the
-    other checks to decide, and a NEW item with no event link keeps its
-    deadline only when the message names exactly one event day, which the
-    stricter sibling check has already proved is the item's invitation."""
-    if not title:
-        return ''
-    whole = reply_head(m, cap=20000) or msg_text(m)
-    named = set()
-    for sent in _SENTENCE_SPLIT_RE.split(f"{m.get('subject', '')}. {whole}"):
-        if not sent.strip() or not _sentence_is_item_event(title, sent):
-            continue
-        for x, y, d in _absolute_spans(sent, anchor):
-            if _is_event_day_mention(sent, x, y):
-                named.add(d)
-    if not named:
-        return ''
-    if event_days and named <= set(event_days):
-        return ''
-    if new_item and not event_days and len(named) == 1:
-        return ''
-    return ('the message dates this item\'s event ' + ', '.join(sorted(named)) +
-            (' but the item\'s own day is ' + ', '.join(sorted(event_days)) if event_days
-             else ' and the item\'s own day is not verified'))
-
-
-def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, new_item=False):
+def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
     and the value is not empty. `event_days` is the day or days (ISO) of the
-    event a to-do is linked to; a deadline quote that names an event day
-    must name one of them. Pure: nothing is changed."""
+    event a to-do is linked to; a deadline is applied only when the cited
+    message names no other date than the deadline and those days. Pure:
+    nothing is changed."""
     if value in (None, '', [], {}):
         return True, 'empty', None
     if not isinstance(ev, dict) or not isinstance(ev.get('m'), str) or not ev.get('m') \
@@ -1865,15 +1654,11 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, new
         if fld == 'deadline':
             if not CUE.search(q):
                 return False, 'deadline quote has no deadline word', None
-            if not deadline_governed(qr, value, anchor, title=title, ctx=ctx,
-                                     subject=m.get('subject', ''), whole=msg_text(m), event_days=event_days):
+            if not deadline_governed(qr, value, anchor, title=title):
                 return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
-            why_ctx = deadline_context_problem(q, m, value, anchor, title, event_days, new_item=new_item)
-            if why_ctx:
-                return False, why_ctx, None
-            why_occ = deadline_occurrence_problem(m, value, anchor, title, event_days, new_item=new_item)
-            if why_occ:
-                return False, why_occ, None
+            why_msg = deadline_message_problem(m, value, anchor, event_days)
+            if why_msg:
+                return False, why_msg, None
         if fld in ('start', 'end') and _only_as_deadline(qr, value, anchor):
             return False, f'date {value} is a deadline in the quote, not the event day', None
     elif fld == 'time':
@@ -2112,109 +1897,6 @@ def day_names_item(title, sentence):
     if not xe:
         return False
     return (bool(xe & te) and xe <= te) if te else xe <= _DESCRIPTOR_NOUNS
-
-
-_PART_OF_DAY_RE = re.compile(r'\b(morning|afternoon|evening|night)\b', re.I)
-_SESSION_RE = re.compile(r'\b(?:session|group|section|shift)\s+(\w{1,2})\b|\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+'
-                         r'(?:session|group|section|shift)\b|\bweek\s+(\d{1,2})\b', re.I)
-_WEEKDAY_WORD_RE = re.compile(
-    r'\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?\b\.?', re.I)
-# A weekday or clock time right after a deadline cue is WHEN the answer is due
-# ("by Friday", "before 5 pm", "by Wed, Nov 4"), not which occurrence it is.
-_DEADLINE_TAIL_RE = re.compile(
-    r'\b(?:by|before|until|till|due|deadline(?: is)?|no later than|on or before|closes?)\s+'
-    r'(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\b)?', re.I)
-_WEEKDAY_BEFORE_DATE_RE = re.compile(
-    r'\b(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s+(?=(?:[a-z]{3,9}\.?\s+\d{1,2}|\d{1,2}/\d{1,2}))', re.I)
-
-
-def _occurrence_marks(text, anchor=None):
-    """What says WHICH occurrence of an event a text is about: a part of the
-    day, a session / group / week number, a clock time, a weekday. Dates and
-    the deadline's own weekday or clock ("by Friday", "before 5 pm") are not
-    marks. Returns {class: set}."""
-    t = str(text or '')
-    marks = {}
-    if anchor is not None:
-        # Calendar dates (year resolved) say which occurrence it is; the date
-        # a deadline cue governs is the deadline, not the occurrence.
-        days = {d for x, y, d in _absolute_spans(t, anchor) if not _is_deadline_date(t, x, y)}
-        if days:
-            marks['date'] = days
-    t = _DEADLINE_TAIL_RE.sub(' ', t)
-    t = _WEEKDAY_BEFORE_DATE_RE.sub(' ', t)
-    # the clock right after a date ("by Nov 4 at 5 PM") is that date's own time
-    t = re.sub(r'(?<=\d)\s*,?\s*(?:at|@)?\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?|noon)', ' ', t, flags=re.I)
-    pod = {m.lower() for m in _PART_OF_DAY_RE.findall(t)}
-    if pod:
-        marks['part'] = pod
-    ses = set()
-    for a, b, c in _SESSION_RE.findall(t):
-        v = (a or b or c).lower()
-        v = {'first': '1', '1st': '1', 'second': '2', '2nd': '2', 'third': '3', '3rd': '3',
-             'fourth': '4', '4th': '4'}.get(v, v)
-        ses.add(v)
-    if ses:
-        marks['session'] = ses
-    try:
-        clocks = set(sl._clock_minutes(t))
-    except Exception:
-        clocks = set()
-    if clocks:
-        marks['clock'] = clocks
-    days = {m.group(1).lower()[:3] for m in _WEEKDAY_WORD_RE.finditer(t)}
-    if days:
-        marks['weekday'] = days
-    return marks
-
-
-def names_other_occurrence(title, text, anchor=None):
-    """True when the text names a different occurrence than the title does:
-    in some class both say something (a part of the day, a session, a clock
-    time, a weekday) and the two do not overlap. "Morning session" is not the
-    afternoon one; Friday is not Saturday."""
-    a, b = _occurrence_marks(title, anchor), _occurrence_marks(text, anchor)
-    return any(a[k] and b[k] and not (a[k] & b[k]) for k in a.keys() & b.keys())
-
-
-def names_other_obligation(title, text, ctx):
-    """True when the title names an event and the text names a DIFFERENT one
-    beside it without the title's own (the museum FUNDRAISER is not the
-    museum TRIP). One shared word ("museum") is never enough: the text must
-    carry the item's own event nouns (its head noun, "trip") or every
-    distinctive word of the title."""
-    te, xe = event_nouns(title), event_nouns(text)
-    if not te or not (xe - te):
-        return False
-    if te <= xe:
-        return False
-    want = {_stem(w) for w in _title_words(title, ctx)}
-    have = {_stem(w) for w in re.findall(r'[a-z]{4,}', norm(text))}
-    return not (want and want <= have)
-
-
-def quote_about_item(title, clause, subject, whole, ctx, kind_agrees=False, anchor=None):
-    """Is this clause about THIS item? It names no event the item is not; and
-    the item's own distinctive words are in the clause or the subject, or the
-    message is about one event only (the item's own) and says its words.
-    Sharing a kind of ask ("RSVP") or a weekday never makes a quote about an
-    item on its own: with the kind agreeing, the message must at least name no
-    other event (a picnic's RSVP is not a museum trip's); with the kind not
-    agreeing, the message must also say the item's own words."""
-    if names_foreign_event(title, clause):
-        return False
-    # Sharing a word is not sharing the obligation: another kind of event
-    # (the museum fundraiser) or another occurrence (the afternoon session)
-    # in the clause refuses the quote whatever words are shared.
-    if names_other_obligation(title, clause, ctx) or names_other_occurrence(title, clause, anchor=anchor):
-        return False
-    if _shares_title_word(title, f'{clause} {subject}', ctx):
-        return True
-    if names_extra_event(title, whole or clause):
-        return False
-    if kind_agrees:
-        return True
-    return bool(whole and _shares_title_word(title, whole, ctx))
 
 
 def _in_item_thread(item, m, corpus):
@@ -2483,7 +2165,7 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     log = {'blanked': [], 'rejected': [], 'new': [], 'updated': [], 'closed': [], 'moves': [],
            'same_as': [], 'omitted_open': [], 'undecided_new_msgs': [], 'possible_dup': [],
            'weak_skips': [], 'unsure_moves': [], 'kid_blanked': [], 'corrected': [],
-           'resurfaced': [], 'decided': [], 'conflicts': [], 'wording_stripped': []}
+           'resurfaced': [], 'decided': [], 'conflicts': [], 'wording_stripped': [], 'close_refused': []}
     nlabel = {}
     seen_refs = set()
     touched = set()                    # ids of items created or updated this run
@@ -2715,36 +2397,6 @@ def _same_as_ok(target, a, ctx, corpus=None, mmap=None):
     return False
 
 
-_CLOSE_STATUS_RE = re.compile(
-    r"\b(?:done|completed?|received|submitted|paid|registered|confirmed|"
-    r"confirmation of your|registration confirmation|confirmation for|"
-    r"payment (?:received|made|processed|complete)|registration (?:is )?(?:complete|confirmed|received)|"
-    r"you(?:'re| are) (?:all set|registered|confirmed|signed up|enrolled)|all set|closed|sold out|"
-    r"(?:is|are|now|already) full|at capacity|"
-    r"filled|signed up|enrolled|booked|reserved|rsvp'?d|"
-    r"(?:rsvp|reply|response|form|order|payment|registration)\b[^.!?]{0,30}\b(?:has|have|was|were|is)\b[^.!?]{0,15}"
-    r"\b(?:been )?(?:sent|received|recorded|processed|complete|submitted)|"
-    r"(?:you|we)(?:'ve| have)? (?:replied|responded|received your)|replied (?:yes|no)|received your|"
-    r"order (?:is )?complete|got it|"
-    r"thank(?:s| you) for (?:your |the )?(?:rsvp|registration|payment|response|reply|form|submitting|"
-    r"signing|sending|order)|no longer needed|already (?:did|done|sent|paid|signed|returned)|"
-    r"is over|has ended)\b", re.I)
-# Opting out is a status too ("not interested" is the status itself, so a
-# negation does not cancel it).
-_OPTOUT_RE = re.compile(r"\b(?:unsubscribe\w*|remove me|not interested)\b", re.I)
-# A negation, a request or a promise of something later governs a status word
-# in the same clause: "not yet received", "please pay", "will follow once we get".
-_NEGATION_RE = re.compile(
-    r"\b(?:not|never|yet to|still (?:need|waiting|owe)\w*|missing|outstanding|pending|waiting (?:for|on)|"
-    r"will follow|will be|to be|should be|must be|needs? to be|once|if|until|unless|please|kindly|"
-    r"reminder to|remember to|don't forget|make sure)\b|n't\b", re.I)
-# Her own sent reply is the action: it needs a reply-shaped word, and the tie
-# to the item below.
-_OWNER_REPLY_RE = re.compile(
-    r"\b(?:yes|yep|yeah|sure|we(?:'ll| will|'d)|i(?:'ll| will|'d)|will|would|can|count (?:us|me) in|attend\w*|"
-    r"coming|come|going|there|sorry|unable|decline\w*|regret|can't|cannot|sent|attached|signed|submitted|"
-    r"paid|done|confirm\w*|register\w*|booked|thank(?:s| you)|unsubscribe\w*|remove me|"
-    r"not interested)\b", re.I)
 _CLAUSE_SPLIT_RE = re.compile(r"[.!?;\n]|\b(?:but|however|although)\b", re.I)
 _CANCEL_STATUS_RE = re.compile(
     r"\b(?:cancel\w*|postpon\w*|called off|no longer (?:happening|being held|taking place)|"
@@ -2758,30 +2410,6 @@ _CANCEL_NEGATED_RE = re.compile(
 _CANCEL_HEDGE_RE = re.compile(
     r"\b(?:if|unless|in case|in the event|may|might|could|possibl\w*|potential\w*|"
     r"whether|rumou?r\w*|policy|fees?)\b", re.I)
-_FUTURE_RE = re.compile(
-    r"\b(?:i(?:'ll| will)|we(?:'ll| will)|will|going to|gonna|plan(?:ning)? to|about to|tomorrow|tonight|later|soon|"
-    r"shortly|next (?:week|month|day)|this (?:weekend|afternoon|evening)|once|after|when i|by (?:friday|monday|"
-    r"tuesday|wednesday|thursday|saturday|sunday|the end of))\b", re.I)
-# "today" / "this morning" is a promise only when no past-tense completion
-# word is in the clause ("I sent the form in the backpack today" is done;
-# "I will send it today" is caught by "will" above). Used where a clause has
-# no past-tense completion word to lean on.
-_TODAY_RE = re.compile(r"\b(?:today|this morning)\b", re.I)
-_PROMISE_TO_ANSWER_RE = re.compile(
-    r"\b(?:will|'ll|going to|let me|i need to|we need to|i have to|we have to|hold on|stay tuned)\b"
-    r"(?:\W+\w+){0,3}?\W+(?:reply|respond|get back|let you know|rsvp|check|confirm|figure|see|ask|talk)\b", re.I)
-_RSVP_ANSWER_RE = re.compile(
-    r"\b(?:yes|yep|yeah|sure|we(?:'ll| will|'d) (?:be there|attend|come|love)|will (?:be there|attend|come)|"
-    r"count (?:us|me) in|coming|attend\w*|see you|can'?t make it|cannot make it|unable|decline\w*|regret|"
-    r"sorry|we'?d love|love to|happy to|no thanks|not able|won'?t be able)\b", re.I)
-_DECLINE_PHRASES_RE = re.compile(
-    r"\b(?:can'?t|cannot|won'?t|unable to|not able to) (?:make it|come|attend|be there|be able)\b|"
-    r"\bnot (?:coming|attending)\b|\bno thanks\b", re.I)
-_PAST_DONE_RE = re.compile(
-    r"\b(?:sent|attached|attaching|signed|submitted|paid|done|completed?|registered|booked|returned|filled|"
-    r"enrolled|ordered|reserved|turned in|handed in|dropped off|mailed|venmo(?:ed)?)\b", re.I)
-
-
 # Reported speech or a rumour: the quote repeats what somebody said, it does
 # not announce it.
 _REPORTED_RE = re.compile(
@@ -2793,7 +2421,7 @@ _STILL_ON_RE = re.compile(
     r"\b(?:still on|still (?:going|happening|taking place|scheduled|a go)|will (?:still )?go ahead|"
     r"going ahead|goes ahead|is happening|will (?:still )?(?:be )?(?:held|happen|take place)|"
     r"is (?:on|a go)|are (?:on|a go)|as planned|as scheduled|proceeds?)\b", re.I)
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?\n]")
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
 
 
 def _says_cancelled(q, m=None, item=None, ctx=None):
@@ -2833,502 +2461,22 @@ def _says_cancelled(q, m=None, item=None, ctx=None):
     return True
 
 
-def _kinds_of_quote(q, m, ctx=None):
-    """The obligation kinds a closing quote speaks of: its own words and its
-    sentence; the message subject only when those name no kind at all (a
-    bare "Received, thanks." in a "Re: Permission slip" thread)."""
-    sentence = sentence_around(q, m) or ''
-    kinds = evidence_kinds(f'{q} {sentence}')
-    if not kinds:
-        kinds = evidence_kinds(m.get('subject', '') if m else '')
-    return kinds
-
-
-def _kind_matches(item, q, m):
-    """A closing quote must speak of the same KIND of obligation as the
-    item (form / payment / registration / rsvp). Items whose title names no
-    kind ("Bring snacks") are judged by the tie alone."""
-    want = title_kinds(item.get('title'))
-    if not want:
-        return True
-    return bool(want & _kinds_of_quote(q, m))
-
-
-# An RSVP is answered by an attendance answer about the event, nothing less:
-# a question ("What time does the party start?"), an acknowledgment ("Got it,
-# thanks"), a hedge or a promise of later leaves it open.
-_STRICT_RSVP_TITLE_RE = re.compile(r"\b(?:rsvp\w*|respond\w*|confirm (?:your )?attendance|attend\w*)\b", re.I)
-_QUESTION_OPEN_RE = re.compile(
-    r"^\W*(?:what|when|where|which|who|whom|whose|why|how|is|are|was|were|does|do|did|can|could|will|would|"
-    r"should|shall|may)\b(?![\u2019'])", re.I)
-_HEDGE_RE = re.compile(
-    r"\b(?:maybe|might|perhaps|not sure|unsure|probably|hopefully|depends|tbd|we'?ll see|let (?:you|us|me) know|"
-    r"get back to|check (?:with|on|our|my)|try to|if we can|if possible|not certain|possibly)\b", re.I)
-_ATTEND_YES_RE = re.compile(
-    r"\b(?:yes|yep|yeah|we(?:'ll| will|'d) (?:be there|attend|come|love to)|(?:i|we)(?:'ll| will) be there|"
-    r"will (?:be there|attend|come)|count (?:us|me) in|(?:we(?:'re| are)|i(?:'m| am)) (?:coming|attending|in)|"
-    r"see you there|(?:we|i) can (?:make it|come|attend))\b", re.I)
-_ATTEND_NO_RE = re.compile(
-    r"\b(?:(?:can'?t|cannot|won'?t|unable to|not able to) (?:make it|come|attend|be there|be able)|"
-    r"not (?:coming|attending|able to attend)|regretfully|regret to|decline\w*|no thanks|sadly we)\b", re.I)
-_ACK_RE = re.compile(r"\b(?:thanks?|thank you|got it|received|noted|ok(?:ay)?|sounds good|great)\b", re.I)
-
-
-def is_question_text(q, m=None):
-    """A literal question: the quote or its sentence carries a question mark,
-    or the sentence opens with an interrogative word."""
-    sentence = (sentence_around(q, m) if m else '') or ''
-    # the opening word is the SENTENCE's (an excerpt that starts at "can't" is not asking anything)
-    return '?' in str(q or '') or '?' in sentence or bool(_QUESTION_OPEN_RE.search((sentence or str(q or '')).strip()))
-
-
-_RECEIPT_ACK_RE = re.compile(
-    r"\b(?:received|got (?:it|your|the|this)|noted|acknowledg\w*|saw your|read your)\b", re.I)
-# Said-yes-to-attending phrases that need more than a bare "yes".
-_ATTEND_STRONG_RE = re.compile(
-    r"\b(?:we(?:'ll| will|'d) (?:be there|attend|come|love to)|(?:i|we)(?:'ll| will) be there|"
-    r"will (?:be there|attend|come)|count (?:us|me) in|(?:we(?:'re| are)|i(?:'m| am)) (?:coming|attending|in)|"
-    r"see you there|(?:we|i) can (?:make it|come|attend))\b", re.I)
-_CONDITIONAL_RE = re.compile(r"\b(?:if|unless|depending|assuming|provided|as long as|only if)\b", re.I)
-_LET_ME_KNOW_IF_RE = re.compile(
-    r"\b(?:let (?:me|us) know|tell (?:me|us)|call (?:me|us)|reach out|feel free)\b[^.!?]*?\bif\b[^.!?]*", re.I)
-
-
-_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+|\n+')
-_LATER_CONDITION_RE = re.compile(r"\b(?:only if|unless|depending on|assuming|provided that|as long as)\b", re.I)
-_ATTENDANCE_WORDS_RE = re.compile(
-    r"\b(?:plans?|schedule|calendar|work(?:s|ed)? out|allow\w*|permit\w*|weather|make it|come|coming|attend\w*|"
-    r"there|free|available|go(?:ing)?)\b", re.I)
-
-
-# A question that is itself a condition on the answer: "Can I check with my
-# husband first?", "Let me ask the sitter, ok?", "Can we let you know Friday?".
-# A question about the party ("Maybe we can carpool?") is not one.
-_QUALIFYING_QUESTION_RE = re.compile(
-    r"\b(?:check|ask|confirm|clear|run (?:it|this) by|talk(?:ing)? (?:to|with)|speak(?:ing)? (?:to|with)|"
-    r"see if|find out|make sure)\b[^?]*?\b(?:first|before|husband|wife|partner|spouse|boss|manager|sitter|"
-    r"babysitter|work|schedule|calendar|plans|availability|my mom|my dad|grandma|grandpa)\b|"
-    r"\b(?:let (?:you|us|me) know|get back to you|decide|confirm)\b[^?]*?\b(?:later|tomorrow|friday|monday|"
-    r"tuesday|wednesday|thursday|saturday|sunday|next week|this week|soon|first|before)\b|"
-    r"\b(?:can|could|may|might) (?:i|we)\b[^?]*?\b(?:first|think about it|get back|decide later)\b", re.I)
-
-
-# A question about the ANSWER itself (its firmness, timing or confirmation) or about
-# what must happen before it can be given. A question about the party ("Is there
-# parking?", "Can we bring a salad?") is logistics and takes nothing back.
-_ANSWER_TOPIC_RE = re.compile(
-    r"\b(?:(?:firm|final|definite|definitive|exact|official)\s+(?:answer|reply|response|yes|no|count|number)|"
-    r"(?:answer|reply|respond|response|confirm|confirmation|decide|decision|commit|commitment|rsvp)\w*|"
-    r"let (?:you|us|me) know|get back to|hear (?:from|back)|"
-    r"(?:after|once|until|when|before) (?:we|i) (?:hear|check|know|talk|find out|see|ask|decide|figure)|"
-    r"check(?:ing)? (?:with|on)|ask(?:ing)? (?:my|the|our)|talk(?:ing)? (?:to|with)|find(?:ing)? out)\b", re.I)
-
-
-# A question in the family's reply is a plain logistics question only when it is
-# one of these: parking, what to bring, when or where, who may come, what to
-# wear. Any OTHER question is unproven, and an unproven question keeps the RSVP
-# open: "Would it be okay to leave this tentative?" is no answer.
-_LOGISTICS_QUESTION_RE = re.compile(
-    r"\b(?:park\w*|bring\w*|salad|food|dish|snacks?|drinks?|dessert|gifts?|presents?|carpool\w*|rides?|"
-    r"directions?|address|location|where|what time|when (?:should|do|does|is|are|will)|arrive|start\w*|begin\w*|end|ends|finish\w*|dress(?: code)?|wear|"
-    r"attire|siblings?|brothers?|sisters?|kids|children|strollers?|allerg\w*|head ?count|how long|cost|fee)\b", re.I)
-# Words that make a sentence tentative whatever else it says; a logistics question
-# that carries one is not logistics. "maybe"/"try" are left to the statement test
-# (below), so "Maybe we can carpool?" stays a question about the party.
-_TENTATIVE_RE = re.compile(
-    r"\b(?:tentative\w*|penc[il]\w*|hold(?:ing)?\s+(?:a\s+|the\s+|our\s+|us\b|this\b|it\b|my\b|spot|place|open)|"
-    r"on hold|until|settle[sd]?|settling|plans?|hopefully|hoping|might|may change|keep (?:this|it) open)\b", re.I)
-
-
-def _reply_takes_back(q, m, conditional=True):
-    """Does ANY sentence of the whole reply the quote sits in condition or
-    defer the attendance decision? "Yes, we will come. But only if our plans
-    work out." and "Yes." / "I need to check our plans first." both do,
-    whichever sentence or line the quote was cropped from, and so does a
-    question that asks leave to check first ("Can I check with my husband
-    first?"). A question asked of the host ("Maybe we can carpool?") conditions
-    nothing. A reply too long to read in full is never complete: what was not
-    read may take the answer back."""
-    if not m:
-        return False
-    if not reply_head_complete(m):
-        return True
-    head = reply_head(m)
-    if not head or norm(q) not in norm(head):
-        return False
-    head = _LET_ME_KNOW_IF_RE.sub(' ', head)
-    for sent in _SENTENCE_SPLIT_RE.split(head):
-        sent = sent.strip()
-        if not sent:
-            continue
-        if '?' in sent:
-            if _QUALIFYING_QUESTION_RE.search(sent) or _ANSWER_TOPIC_RE.search(sent) or _TENTATIVE_RE.search(sent):
-                return True
-            if _LOGISTICS_QUESTION_RE.search(sent):
-                continue
-            return True                  # an unrecognised question is unproven, so the RSVP stays open
-        if _HEDGE_RE.search(sent) or _PROMISE_TO_ANSWER_RE.search(sent) or _TENTATIVE_RE.search(sent):
-            return True
-        if conditional and (_LATER_CONDITION_RE.search(sent)
-                            or (re.match(r"(?:but\W+)?(?:if|unless)\b", sent, re.I)
-                                and _ATTENDANCE_WORDS_RE.search(sent))):
-            return True
-    return False
-
-
-_THIRD_PARTY_ANSWER_RE = re.compile(
-    r"\b(?:said|says|saying|told|tells|replied|replies|responded|answered|agreed|confirmed|confirms)\b", re.I)
-_ANSWER_WORD_RE = re.compile(
-    r"\b(?:yes|yep|yeah|no|nope|will|would|can|come|coming|attend\w*|going|there|join\w*|make it|count)\b|'ll\b", re.I)
-_HOUSEHOLD_ANSWER_RE = re.compile(
-    r"\b(?:we|i|us|our|my|me)\b|\bnames?\b|'ll\b|'re\b|'m\b", re.I)
-
-
-def _answer_actor_problem(text, names=()):
-    """Somebody else ANSWERED ("The teacher said yes", "Sarah's mom says they
-    will be there"): the subject words before the verb of saying, with the
-    household's own words and registered names set aside, when that clause
-    carries an answer word. '' when no clause attributes an answer to anyone
-    but the household."""
-    allowed = _ACTOR_FILLER | {norm(n) for n in names} | {norm(n) + "'s" for n in names}
-    for clause in re.split(r"[.;:!?\n]|\s-\s", str(text or '')):
-        for hit in _THIRD_PARTY_ANSWER_RE.finditer(clause):
-            if not _ANSWER_WORD_RE.search(clause[hit.end():]):
-                continue
-            words = re.findall(r"[a-z]+(?:'s)?", clause[:hit.start()].lower())
-            for at_, w in reversed(list(enumerate(words))):
-                if w in _CLAUSE_JOINERS:
-                    words = words[at_ + 1:]
-                    break
-            pre = [w for w in words[-4:] if w not in allowed]
-            if pre:
-                return ' '.join(pre)
-    return ''
-
-
-def _reply_other_actor(q, m, names=()):
-    """Resolve the COMPLETE fresh reply, not the sentence the quote was cropped
-    from: when any clause of it gives attendance or an answer for somebody who
-    is not the household (the teacher, a friend, a nanny) and no clause gives
-    the household's own answer, the reply is not the family's RSVP. A reply
-    that gives both ("Yes, we'll be there. The teacher will come too.") is."""
-    if not m:
-        return False
-    head = reply_head(m)
-    if not head or norm(q) not in norm(head):
-        return False
-    if not (_attendance_actor_problem(head, names) or _answer_actor_problem(head, names)):
-        return False
-    for clause in re.split(r"[.;:!?\n]|\s-\s", head):
-        explicit = re.search(r"\b(?:we|i|us|our|my|me)\b|'ll\b|'re\b|'m\b", clause, re.I) or \
-            any(re.search(r'\b' + re.escape(norm(n)) + r'\b', norm(clause)) for n in names)
-        if explicit and (_ATTEND_STRONG_RE.search(clause) or _ATTEND_NO_RE.search(clause)) \
-                and not _attendance_actor_problem(clause, names) and not _answer_actor_problem(clause, names):
-            return False
-    return True
-
-
-def _statement_blocks_answer(q, m, conditional=True):
-    """The whole statement around an RSVP quote takes the answer back or is
-    not one: a hedge, a promise to answer later, an "if", or an
-    acknowledgment of receipt with no attendance in it ("Yes, I received your
-    message"). Returns True when it does."""
-    stmt = (statement_around(q, m) if m else '') or q
-    text = stmt if norm(q) in norm(stmt) else f'{q} {stmt}'
-    # "please let us know if there is anything to bring" asks the host something; it hedges nothing
-    text = _LET_ME_KNOW_IF_RE.sub(' ', text)
-    if _HEDGE_RE.search(text) or _PROMISE_TO_ANSWER_RE.search(text):
-        return True
-    if m and _reply_takes_back(q, m, conditional):
-        return True
-    if conditional and _CONDITIONAL_RE.search(text):
-        return True
-    if _RECEIPT_ACK_RE.search(text) and not _ATTEND_STRONG_RE.search(text) and not _ATTEND_NO_RE.search(text):
-        return True
-    return False
-
-
-# The verb phrase of an attendance statement, WITHOUT its subject ("will come",
-# "'ll be there", "cannot attend", "is coming"): the words just before it say
-# who is coming.
-_ATTEND_VERB_RE = re.compile(
-    r"(?:'ll|'re|'m|\b(?:will|would|can|could|cannot|can't|won't|am|is|are|unable to|not able to)\b)"
-    r"\s*(?:not\s+)?(?:be\s+)?(?:able\s+to\s+)?"
-    r"(?:come|coming|attend\w*|make it|be there|join(?:ing)?)\b|"
-    r"\bnot (?:coming|attending|going)\b", re.I)
-_CLAUSE_JOINERS = frozenset('and but so because since that then while though as when if'.split())
-_ACTOR_FILLER = frozenset((
-    'yes yep yeah no nope sorry unfortunately sadly thanks thank you so much but also definitely absolutely '
-    'certainly sure really just still hopefully well ok okay oh hi hello dear actually regretfully hey there '
-    'and the both all of we i us our my me myself family kids children husband wife partner spouse girls boys '
-    'daughter son twins').split())
-
-
-def _attendance_actor_problem(text, names=()):
-    """Who is coming? "The teacher cannot attend Maya's party." and "Sarah
-    will come." are somebody else's attendance, not the family's answer.
-    Returns the offending subject words, or '' when every attendance
-    statement in the text is the family's (we / I / us / my family / a
-    registered child / no stated subject at all). Judged clause by clause
-    over the whole text, never the first match only."""
-    allowed = _ACTOR_FILLER | {norm(n) for n in names} | {norm(n) + "'s" for n in names}
-    low = str(text or '')
-    for clause in re.split(r"[.,;:!?\n]|\s-\s", low):
-        for hit in _ATTEND_VERB_RE.finditer(clause):
-            # the subject: the few words right before the verb, after the last joining word
-            # ("... received your invitation and we will be there" -> "we")
-            words = re.findall(r"[a-z]+(?:'s)?", clause[:hit.start()].lower())
-            for at_, w in reversed(list(enumerate(words))):
-                if w in _CLAUSE_JOINERS:
-                    words = words[at_ + 1:]
-                    break
-            pre = [w for w in words[-4:] if w not in allowed]
-            if pre:
-                return ' '.join(pre)
-    return ''
-
-
-def owner_answers_rsvp(q, m=None, names=()):
-    """Her own sent words are an attendance answer: yes, no, we'll be there,
-    can't make it, count us in. Never a question, an acknowledgment, a hedge
-    or a promise to answer later, judged on the WHOLE statement the quote
-    sits in ("Maybe yes, but I need to check our plans" is not a yes), and
-    never somebody else's attendance ("The teacher cannot attend", "Sarah
-    will come"): the answer is the household's or a registered child's."""
-    if is_question_text(q, m):
-        return False
-    if _statement_blocks_answer(q, m):
-        return False
-    sentence = (sentence_around(q, m) if m else '') or ''
-    text = sentence if sentence and norm(q) in norm(sentence) else f'{q} {sentence}'.strip()
-    if _attendance_actor_problem(f'{q}. {text}', names) or _answer_actor_problem(f'{q}. {text}', names):
-        return False
-    if _reply_other_actor(q, m, names):
-        return False
-    if _ATTEND_NO_RE.search(text):
-        return True
-    return bool(_ATTEND_YES_RE.search(text)) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", text, re.I)
-
-
-def _says_done(q, owner, item=None, m=None, names=()):
-    """Does the quote SAY the thing is done? A status word counts only in a
-    clause with no negation, request or promise of something later. Her own
-    reply is the action for an RSVP or a reply (even "we'll be there"), but
-    for anything else it must say the thing was DONE: "I will send the form
-    next week" is a promise, not a completion."""
-    if _OPTOUT_RE.search(q):
-        return True
-    if owner:
-        want = title_kinds((item or {}).get('title')) if item else set()
-        if 'rsvp' in want:
-            if _STRICT_RSVP_TITLE_RE.search((item or {}).get('title') or ''):
-                return owner_answers_rsvp(q, m, names)
-            if is_question_text(q, m) and '?' in q:
-                return False
-            # (a reply that offers a time "if that works" is still her answer to a reply-to-pick-a-time)
-            if _statement_blocks_answer(q, m, conditional=False) or _reply_other_actor(q, m, names):
-                return False
-            answer = _DECLINE_PHRASES_RE.sub(' ', q)
-            return not _PROMISE_TO_ANSWER_RE.search(q) and not re.search(r"\b(?:not|never|no longer)\b|n't\b", answer, re.I)
-        for clause in _CLAUSE_SPLIT_RE.split(q):
-            if _PAST_DONE_RE.search(clause) and not _FUTURE_RE.search(clause) \
-                    and not _NEGATION_RE.search(clause):
-                return True
-        if want or item is None:
-            return False
-        # an item whose title names no kind: a reply-shaped word, but no promise of later
-        return bool(_OWNER_REPLY_RE.search(_ACK_RE.sub(' ', q))) and not _FUTURE_RE.search(q) \
-            and not _TODAY_RE.search(q) and not _PROMISE_TO_ANSWER_RE.search(q)
-    # a status quoted out of a sentence that says it has NOT happened is no status
-    stmt = (statement_around(q, m) if m else '') or ''
-    if stmt and _NOT_RECEIVED_RE.search(stmt):
-        return False
-    for clause in _CLAUSE_SPLIT_RE.split(q):
-        if _CLOSE_STATUS_RE.search(clause) and not _NEGATION_RE.search(clause):
-            return True
-    return False
-
-
-def kids_named(text, ctx):
-    """The registered kids a text names, by name or nickname."""
-    low = norm(re.sub(r'([a-z])([A-Z])', r'\1 \2', str(text or '')))
-    out = set()
-    for n in ctx.names:
-        if any(re.search(r'\b' + re.escape(a) + r'\b', low) for a in ctx.kid_aliases(n)):
-            out.add(norm(n))
-    return out
-
-
-def _same_obligation_siblings(item, store, ctx):
-    """Other OPEN items that are the same obligation as this one (same kind
-    of ask, same thing by title) for another kid or none."""
-    mine = norm(item.get('kid'))
-    out = []
-    for other in (store.get('items') or {}).values():
-        if other is item or other.get('id') == item.get('id') or other.get('status') != 'open':
-            continue
-        if norm(other.get('kid')) == mine:
-            continue
-        if (title_kinds(item.get('title')) & title_kinds(other.get('title'))
-                or not (title_kinds(item.get('title')) or title_kinds(other.get('title')))) \
-                and same_thing_words(item.get('title') or '', other.get('title') or '', ctx):
-            out.append(other)
-    return out
-
-
-_SEPARATE_CLAUSE_RE = re.compile(r";|:|\b(?:but|however|while|whereas|although|though|except|other than|and then)\b", re.I)
-_STILL_PENDING_RE = re.compile(
-    r"\b(?:needs?|needed|still|missing|not|yet|haven'?t|hasn'?t|isn'?t|aren'?t|waiting|outstanding|remaining|"
-    r"until|will|should|must|please|to (?:submit|send|return|sign|bring|pay)|follow\w*|late|overdue|"
-    r"incomplete|pending|only)\b|n't\b", re.I)
-
-
-def _children_done_together(q, m):
-    """A receipt that names several children is proof for each of them only
-    when it is ONE statement about all of them as a group ("The museum
-    permission forms for Jack and Lucie have been received."): no second
-    clause, and no word anywhere in the sentence that leaves one of them
-    still owing something ("Jack's is received; Lucie needs to submit hers")."""
-    stmt = sentence_around(q, m) if m else ''
-    stmt = stmt if stmt and norm(q) in norm(stmt) else f'{q} {stmt}'
-    return not (_SEPARATE_CLAUSE_RE.search(stmt) or _STILL_PENDING_RE.search(stmt))
-
-
-_COMPLETED_VERB_RE = re.compile(
-    r"\b(?:received|submitted|completed|confirmed|paid|signed|registered|returned|turned in|handed in|processed|"
-    r"approved|accepted|on file|in hand|got|came in|arrived|is in|are in|been in|all set|done|finished|filed)\b", re.I)
-_BOUNDARY_RE = re.compile(r"\s*(?:[;:,]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b|\bthough\b|"
-                          r"\bhowever\b|\bexcept\b|&)\s*", re.I)
-
-
-_SUBJECT_VERB_RE = (r"(?:\s+(?:also|then|just|already|later|finally)\b)?\s+(?P<verb>received|got|signed|returned|"
-                    r"submitted|completed|paid|turned in|handed in|brought|sent|mailed|took|picked up|filled out|"
-                    r"filled in|wrote|made|bought|lost|forgot|[a-z]+ed)\b(?P<rest>[^.;!?\n]*)")
-_BLANK_COPY_RE = re.compile(r"\b(?:blank|empty|new|another|extra|spare|replacement|unsigned|fresh|duplicate)\b", re.I)
-_OBLIGATION_STOP = {'the', 'for', 'and', 'with', 'from', 'this', 'that', 'your', 'return', 'submit', 'turn', 'send',
-                    'bring', 'pay', 'sign', 'complete', 'fill', 'give', 'hand', 'drop', 'please', 'out', 'off'}
-
-
-def _obligation_tokens(item, ctx):
-    names = {norm(n) for n in ctx.names} | {norm(a) for n in ctx.names for a in ctx.kid_aliases(n)}
-    toks = [_stem(w) for w in re.findall(r"[a-z]{3,}", norm((item or {}).get('title') or ''))
-            if w not in _OBLIGATION_STOP and w not in names and w.rstrip('s') not in names]
-    return toks
-
-
-def _says_obligation(rest, toks):
-    """Does `rest` (the words after a completed verb) speak of THIS obligation
-    ("the museum permission form"), or only stand in for it ("hers", "it")?"""
-    if not toks:
-        return True
-    have = {_stem(w) for w in re.findall(r"[a-z]{3,}", norm(rest))}
-    if toks[-1] in have or len(have & set(toks)) >= min(2, len(toks)):
-        return True
-    return bool(re.match(r"\s*(?:hers|his|theirs|it|them|one)\b", rest, re.I))
-
-
-def _child_acts_on_this_obligation(text, own, item, ctx):
-    """The child named as the SUBJECT of a verb ("Lucie received a blank copy",
-    "Lucie signed a birthday card") is done only when that clause is a
-    completed verb whose object is this obligation and not a blank or new copy
-    of it. A child named only as the form's owner ("the form for Jack and
-    Lucie", "Lucie's form") has no verb of her own to check."""
-    toks = _obligation_tokens(item, ctx)
-    for hit in re.finditer(rf"{own}{_SUBJECT_VERB_RE}", text, re.I):
-        rest = hit.group('rest')
-        if not _COMPLETED_VERB_RE.search(hit.group('verb')):
-            return False
-        if _BLANK_COPY_RE.search(rest) or not _says_obligation(rest, toks):
-            return False
-    return True
-
-
-def _child_bound_to_completion(stmt, child, ctx, item=None):
-    """True when, in the sentence `stmt`, the child's own words carry a
-    completed verb ("received", "submitted", "paid"...). The sentence is cut
-    at clause boundaries, except that children listed together ("Jack and
-    Lucie", "Jack, Lucie & Max") stay one phrase and share the verb they
-    share. Every clause that names the child must hold a completed verb and
-    nothing still owing; a child named with another action ("sent Lucie a
-    blank copy") is not done, and neither is one the sentence does not name."""
-    aliases = ctx.kid_aliases(child) if child else []
-    kid_names = [a for n in ctx.names for a in ctx.kid_aliases(n)]
-    if not aliases or not kid_names:
-        return False
-    alt = '|'.join(re.escape(a) for a in sorted(set(kid_names), key=len, reverse=True))
-    name = rf"(?:\b(?:{alt})\b(?:'s)?)"
-    text = str(stmt or '')
-    # children listed together become one phrase before the sentence is cut
-    text = re.sub(rf"{name}(?:\s*(?:,|&|\band\b)\s*{name})+",
-                  lambda mm: re.sub(r"\s*(?:,|&|\band\b)\s*", ' + ', mm.group(0), flags=re.I), text, flags=re.I)
-    own = r'\b(?:' + '|'.join(re.escape(a) for a in sorted(set(aliases), key=len, reverse=True)) + r')\b'
-    clauses = [c for c in _BOUNDARY_RE.split(text) if c and re.search(own, c, re.I)]
-    if not clauses:
-        return False
-    if not all(_COMPLETED_VERB_RE.search(c) and not _STILL_PENDING_RE.search(c) for c in clauses):
-        return False
-    return _child_acts_on_this_obligation(text, own, item, ctx)
-
-
-def participant_ok(item, store, q, m, ctx):
-    """A completion or receipt closes the item of the child it names. The
-    child is read from the COMPLETE message, nearest words first: the quote,
-    then its sentence; else the message's own fresh words (everything above
-    any quoted reply: "Your museum permission form has been received.
-    Participant: Jack."); else its subject. A layer that names exactly one
-    child decides. One that names several without the quote pinning one
-    (a subject "Forms for Jack and Lucie") is proof for neither alone.
-    Naming a different child does not close the item; naming nobody does not
-    when a sibling holds the same obligation (it could be either child's)."""
-    roster = {norm(n) for n in ctx.names}
-    kid = norm(item.get('kid'))
-    if kid not in roster:
-        kid = ''
-    sibs = _same_obligation_siblings(item, store, ctx)
-    # The child is the one the QUOTE names; only when the quote names nobody
-    # does the sentence it sits in decide. A receipt sentence that names two
-    # children ("We received Jack's form; Lucie needs to submit hers") is
-    # proof for the child its own quote pins and for nobody when the quote
-    # itself names both.
-    named = kids_named(q, ctx)
-    if not named:
-        named = kids_named(sentence_around(q, m) or '', ctx)
-    if len(named) > 1:
-        # several children named: the WHOLE sentence must be one receipt, and every child this
-        # item answers for must be bound to a completed verb in it (a child named with a
-        # different action, "sent Lucie a blank copy", is not done)
-        stmt = sentence_around(q, m) if m else ''
-        stmt = stmt if stmt and norm(q) in norm(stmt) else f'{q} {stmt}'
-        if not _children_done_together(q, m):
-            return False
-        owed = {kid} if kid in named else (named if not kid else set())
-        if not all(_child_bound_to_completion(stmt, c, ctx, item) for c in owed):
-            return False
-    if not named:
-        for layer in (reply_head(m), m.get('subject', '')):
-            named = kids_named(layer, ctx)
-            if named:
-                if len(named) > 1:
-                    # several children, and nothing in the quote says which: not proof of any one
-                    return False
-                break
-    if kid:
-        if named:
-            return kid in named
-        return not [o for o in sibs if norm(o.get('kid')) in roster]
-    if named:
-        # a family-wide item: a receipt for one child that has its own copy of
-        # the item is that copy's receipt, not this one's
-        return not [o for o in sibs if norm(o.get('kid')) in named]
-    return True
-
-
 def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
+    """RULE A. Mail never closes a to-do: not a school receipt, not the
+    parent's own sent reply, not an "unsubscribe". Only the parent's Done or
+    Hide (read from her actions) or the item's own day passing clears one, so
+    a `close` is refused for every item and a `cancel` of a to-do is too: the
+    item stays open. An EVENT is cancelled only by a message that says so."""
     items = store['items']
     iid = imap.get(ref)
     item = items.get(iid)
     if item is None:
         log['rejected'].append((ref, f'{act} of an unknown item'))
+        return
+    if act != 'cancel' or item.get('kind') == 'todo':
+        log['close_refused'].append((item['title'], act))
+        log['rejected'].append((item['title'], f'obligation_close_refused: mail does not {act} a '
+                                f'{"to-do" if item.get("kind") == "todo" else "item"}; it stays open'))
         return
     ev = (a.get('evidence') or {}).get('status')
     ev = ev if isinstance(ev, dict) else {}
@@ -3340,58 +2488,31 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
         ok, why = False, 'our own letter is never evidence'
     if ok and in_quoted_block(q, m):
         ok, why = False, 'quote is only inside quoted text'
-    owner = bool(ok and is_owner_sender(m.get('from'), ctx))
-    strict_rsvp = bool(owner and act == 'close' and _STRICT_RSVP_TITLE_RE.search(item.get('title') or ''))
-    if ok and owner and act == 'close' and '?' in f"{q} {sentence_around(q, m) or ''}":
-        ok, why = False, 'her own question is not an answer'
-    if ok and quote_in_question(q, m) and (act == 'cancel' or not owner or strict_rsvp):
-        # Her own reply may close a to-do even when it is worded as an offer
-        # ("I can chat at 12 if that works"); nobody's question cancels anything.
-        ok, why = False, 'a question cannot close or cancel anything'
+    if ok and quote_in_question(q, m):
+        ok, why = False, 'a question cannot cancel anything'
     if ok:
-        # The quote must SAY the thing happened, and be about THIS item.
-        if act == 'cancel':
-            said = _says_cancelled(q, m, item, ctx)
-        else:
-            said = _says_done(q, owner, item, m, tuple(ctx.names) + tuple(a for n in ctx.names for a in ctx.kid_aliases(n)))
-        if not said:
-            ok, why = False, 'the quote does not say it is ' + ('canceled' if act == 'cancel' else 'done')
+        # The quote must SAY the event is cancelled, and be about THIS item.
+        if not _says_cancelled(q, m, item, ctx):
+            ok, why = False, 'the quote does not say it is canceled'
         elif not tied_to_item(item, m, q, ctx, corpus):
             ok, why = False, 'the quote is not about this item'
-        elif act == 'close' and not title_kinds(item.get('title')) and not _shares_title_word(
-                item.get('title') or '',
-                (sentence_around(q, m) or q) if evidence_kinds(f"{q} {sentence_around(q, m) or ''}")
-                else f"{sentence_around(q, m) or q} {m.get('subject', '')}", ctx):
-            # An item that names no kind of obligation ("Bring snacks") needs words
-            # about it; sitting in its thread is not enough. A sentence that speaks
-            # of a definite form / payment / rsvp is about THAT obligation, so the
-            # subject cannot lend it to a kindless item (a done-reply about the
-            # permission form does not close the trip itself).
-            ok, why = False, 'the quote is not about this item (the thread alone is not identity)'
-        elif act == 'close' and not _OPTOUT_RE.search(q) and not (
-                owner and 'rsvp' in title_kinds(item.get('title'))) and not _kind_matches(item, q, m):
-            ok, why = False, ('the quote settles a different kind of obligation '
-                              '(a form receipt does not close a payment, an RSVP does not close a form)')
-        elif act == 'close' and not _OPTOUT_RE.search(q) and not participant_ok(item, store, q, m, ctx):
-            ok, why = False, ('the quote is about a different child (or none, with a sibling holding '
-                              'the same obligation)')
     if ok:
         times = [f.get('msg_time') for f in (item.get('facts') or {}).values() if f]
         if times and _utc(m['when']) < min(times):
-            ok, why = False, 'the closing email is older than the item'
+            ok, why = False, 'the cancelling email is older than the item'
     if not ok:
         log['rejected'].append((item['title'], f'{act} without valid quote: {why}'))
         return
-    if item['status'] in ('hidden',) and act == 'cancel':
+    if item['status'] == 'hidden':
         item['resurfaced'] = True
         log['resurfaced'].append(item['title'])
     if item['status'] in ('open', 'hidden', 'expired'):
-        item['status'] = 'done' if act == 'close' else 'cancelled'
+        item['status'] = 'cancelled'
         item['closed_on'] = today
         item['closed_by'] = 'email'
         item['close_quote'] = {'msg_id': m['id'], 'quote': q, 'msg_time': _utc(m['when'])}
         item.setdefault('history', []).append({'on': today, 'action': act, 'q': q[:160]})
-    _add_source(item, m['id'], 'close' if act == 'close' else 'cancel')
+    _add_source(item, m['id'], 'cancel')
     log['closed'].append((item['title'], act, q))
 
 
@@ -3515,14 +2636,14 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
             if fld in conflicts:
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
-                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, new_item=(old is None and not a.get('event_of')))
+                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days)
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
                     facts[fld] = rec_c
                     conflicts.pop(fld, None)
             continue
-        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, new_item=(old is None and not a.get('event_of')))
+        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days)
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
@@ -3530,6 +2651,8 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
             else:
                 log['blanked'].append((title, fld, val, why))
                 facts[fld] = None
+                if fld == 'deadline' and why.endswith('deadline not applied'):
+                    flags['deadline_to_confirm'] = True      # rule B: the row says so, it prints no day
             if why.startswith('weekday'):
                 certainty = 'planned'
                 note = (note + ' ' if note else '') + 'The email\'s weekday and date disagree.'
@@ -3573,6 +2696,8 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
             moves.append({'field': fld, 'from': old_rec.get('value'), 'to': val, 'on': today,
                           'q': rec['quote'][:160]})
         facts[fld] = rec
+    if facts.get('deadline'):
+        flags.pop('deadline_to_confirm', None)
     deadline_type = (old or {}).get('deadline_type')
     if facts.get('deadline') and (not old_facts.get('deadline')
                                   or facts['deadline'] is not old_facts.get('deadline')):
@@ -4057,6 +3182,9 @@ def display_rows(store, today):
                 due = None
                 uncertain.append('deadline')
                 parts.append(_conflict_text('Deadline', 'deadline', cdl))
+            elif not dl and (it.get('flags') or {}).get('deadline_to_confirm'):
+                uncertain.append('deadline')
+                parts.append('Deadline to confirm: the email names other dates.')
             elif dl and it.get('deadline_type') == 'before' and due:
                 parts.append(f'Due before {fmt_day(dl)} (so by {fmt_day(due.isoformat())}).')
             if due and due < today:
@@ -4855,7 +3983,8 @@ def store_summary(store):
 def _apply_report(report, log):
     for key in ('new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup',
                 'undecided_new_msgs', 'unsure_moves', 'weak_skips',
-                'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped'):
+                'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped',
+                'close_refused'):
         report[key] = len(log.get(key) or [])
     report['blanked'] = [list(map(str, b)) for b in (log.get('blanked') or [])][:60]
     report['rejected'] = [list(map(str, b)) for b in (log.get('rejected') or [])][:60]
@@ -5366,7 +4495,7 @@ def _run_tag(user_email):
 _REASON_CODES = (
     (r'^no evidence', 'no_evidence'), (r'^quote not in message', 'quote_not_in_message'),
     (r'^quote sits in a reply', 'quote_in_reply_header'), (r'^quote is only inside', 'quote_only_quoted'),
-    (r'^her own sent words', 'own_words'), (r'^a question or proposal', 'question'),
+    (r'^her own sent words', 'own_words'), (r'deadline not applied$', 'deadline_other_date_in_message'), (r'^a question or proposal', 'question'),
     (r'^our own letter', 'our_letter'), (r'^weekday ', 'weekday_mismatch'),
     (r'^deadline quote has no', 'no_deadline_word'), (r'is a deadline in the quote', 'deadline_not_event_day'),
     (r'is not the deadline in the quote', 'deadline_role_not_proven'),
@@ -5393,7 +4522,7 @@ _REPORT_KEEP = (
     'truncated_answer', 'unreadable_answer', 'note', 'pictures_not_read', 'batch_limit', 'batch_halved_to',
     'flagged_unreadable', 'thread_context', 'fetch_failed', 'flagged_fetch_failed', 'dry_run', 'skipped', 'reader', 'gather',
     'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',
-    'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped',
+    'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped', 'close_refused',
     'accounting', 'rerender', 'store', 'store_after')
 
 
@@ -5436,7 +4565,8 @@ def scrub_store(store):
             'kind': it.get('kind'), 'status': it.get('status'), 'certainty': it.get('certainty'),
             'first_seen': it.get('first_seen'), 'closed_on': it.get('closed_on'),
             'facts': sorted(k for k, f in (it.get('facts') or {}).items() if f),
-            'to_confirm': sorted(((it.get('flags') or {}).get('conflicts') or {}).keys()),
+            'to_confirm': sorted(set(((it.get('flags') or {}).get('conflicts') or {}).keys())
+                                 | ({'deadline'} if (it.get('flags') or {}).get('deadline_to_confirm') else set())),
             'sources': list(it.get('sources') or []), 'moves': len(it.get('moves') or []),
             'skipped_days': len(it.get('skip_dates') or [])}
     cold = store.get('cold') or {}

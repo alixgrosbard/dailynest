@@ -483,14 +483,15 @@
             "email": "f-2",
             "sentence": "Please RSVP by Nov 9"
           }
-        }
-      ],
-      "expect_absent": [
+        },
         {
+          "item": "avaform",
           "title_has": "return ava's museum permission form",
+          "date": "2026-11-06",
+          "kid": "Ava",
           "because": {
-            "email": "g-4",
-            "sentence": "We received the museum permission form for Ava"
+            "email": "f-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
           }
         }
       ],
@@ -505,18 +506,7 @@
               ]
             }
           ],
-          "items": [
-            {
-              "ref": "item:avaform",
-              "action": "close",
-              "evidence": {
-                "status": {
-                  "m": "email:g-4",
-                  "q": "We received the museum permission form for Ava"
-                }
-              }
-            }
-          ]
+          "items": []
         },
         "variants": [
           {
@@ -615,6 +605,33 @@
                 }
               }
             ]
+          },
+          {
+            "name": "model_closes_the_todo_from_an_email",
+            "why": "The model closes a to-do because mail seems to settle it (a receipt, a thank-you, her own sent reply). Mail never closes a to-do: code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:g-4",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:g-4",
+                      "q": "We received the museum permission form for Ava"
+                    }
+                  }
+                }
+              ]
+            }
           }
         ]
       }

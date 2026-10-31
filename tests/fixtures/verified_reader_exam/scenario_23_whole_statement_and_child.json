@@ -55,32 +55,50 @@
         {
           "item": "prsvp",
           "title_has": "rsvp to maya",
-          "date": "2026-11-09",
           "kid": "Ava",
           "because": {
             "email": "w-1",
             "sentence": "Please RSVP by Nov 9"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ]
         },
         {
           "item": "avaform",
           "title_has": "return ava's museum permission form",
-          "date": "2026-11-06",
           "kid": "Ava",
           "because": {
             "email": "w-1",
             "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-06"
+          ]
         },
         {
           "item": "benform",
           "title_has": "return ben's museum permission form",
-          "date": "2026-11-06",
           "kid": "Ben",
           "because": {
             "email": "w-1",
             "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-06"
+          ]
         }
       ],
       "reader": {
@@ -232,32 +250,50 @@
         {
           "item": "prsvp",
           "title_has": "rsvp to maya",
-          "date": "2026-11-09",
           "kid": "Ava",
           "because": {
             "email": "w-1",
             "sentence": "Please RSVP by Nov 9"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ]
         },
         {
           "item": "avaform",
           "title_has": "return ava's museum permission form",
-          "date": "2026-11-06",
           "kid": "Ava",
           "because": {
             "email": "w-1",
             "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-06"
+          ]
         },
         {
           "item": "benform",
           "title_has": "return ben's museum permission form",
-          "date": "2026-11-06",
           "kid": "Ben",
           "because": {
             "email": "w-1",
             "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-06"
+          ]
         }
       ],
       "reader": {
@@ -331,31 +367,50 @@
         {
           "item": "prsvp",
           "title_has": "rsvp to maya",
-          "date": "2026-11-09",
           "kid": "Ava",
           "because": {
             "email": "w-1",
             "sentence": "Please RSVP by Nov 9"
-          }
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-09"
+          ]
         },
         {
           "item": "avaform",
           "title_has": "return ava's museum permission form",
-          "date": "2026-11-06",
           "kid": "Ava",
           "because": {
             "email": "w-1",
             "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
-          }
-        }
-      ],
-      "expect_absent": [
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-06"
+          ]
+        },
         {
+          "item": "benform",
           "title_has": "return ben's museum permission form",
+          "kid": "Ben",
           "because": {
-            "email": "w-3",
-            "sentence": "Ben's museum permission form has been received."
-          }
+            "email": "w-1",
+            "sentence": "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+          },
+          "date_any_of": [
+            "to_confirm",
+            "none"
+          ],
+          "date_never": [
+            "2026-11-06"
+          ]
         }
       ],
       "reader": {
@@ -369,18 +424,7 @@
               ]
             }
           ],
-          "items": [
-            {
-              "ref": "item:benform",
-              "action": "close",
-              "evidence": {
-                "status": {
-                  "m": "email:w-3",
-                  "q": "Ben's museum permission form has been received"
-                }
-              }
-            }
-          ]
+          "items": []
         },
         "variants": [
           {
@@ -452,6 +496,33 @@
                 }
               }
             ]
+          },
+          {
+            "name": "model_closes_the_todo_from_an_email",
+            "why": "The model closes a to-do because mail seems to settle it (a receipt, a thank-you, her own sent reply). Mail never closes a to-do: code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:w-3",
+                  "decision": "items",
+                  "items": [
+                    "item:benform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:benform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:w-3",
+                      "q": "Ben's museum permission form has been received"
+                    }
+                  }
+                }
+              ]
+            }
           }
         ]
       }
