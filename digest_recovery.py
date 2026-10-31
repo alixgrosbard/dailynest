@@ -204,14 +204,23 @@ def _tz(user):
         return pytz.timezone('America/New_York')
 
 
-def scheduled_send_local(user, now):
-    """Today's expected FIRST send, as an aware datetime in their tz."""
-    tz = _tz(user)
+def first_slot_hm(user):
+    """The customer's configured FIRST slot as (hour, minute); 07:00 when
+    unset or unreadable. One parse for every slot calculation, so a day
+    whose slot was shifted by a clock change (02:30 -> 03:30 on spring
+    forward) never leaks that shifted hour into the following day."""
     raw = ((user or {}).get('digest_time') or '07:00').split(',')[0].strip()
     try:
         hour, minute = (int(p) for p in raw.split(':')[:2])
     except (TypeError, ValueError):
         hour, minute = 7, 0
+    return hour, minute
+
+
+def scheduled_send_local(user, now):
+    """Today's expected FIRST send, as an aware datetime in their tz."""
+    tz = _tz(user)
+    hour, minute = first_slot_hm(user)
     local = now.astimezone(tz)
     return localize_wall(tz, local.date(), hour, minute)
 
@@ -237,13 +246,16 @@ def localize_wall(tz, day, hour, minute=0):
 
 
 def next_day_slot_local(user, slot):
-    """The same wall-clock slot on the next local day, re-localized so a
+    """The customer's first slot on the next local day, re-localized so a
     clock change between the two days moves the offset, not the hour.
-    `slot` is an aware datetime (normally from scheduled_send_local)."""
+    `slot` is an aware datetime (normally from scheduled_send_local); only
+    its DATE is used. The hour and minute come from the configured slot,
+    not from `slot`, because on a spring-forward day a nonexistent 02:30
+    is normalized to 03:30 and the next day must still be 02:30."""
     tz = _tz(user)
     local = slot.astimezone(tz)
-    return localize_wall(tz, local.date() + timedelta(days=1),
-                         local.hour, local.minute)
+    hour, minute = first_slot_hm(user)
+    return localize_wall(tz, local.date() + timedelta(days=1), hour, minute)
 
 
 def send_time_passed(user, now):

@@ -110,3 +110,30 @@ def test_ledger_scheduled_letter_day_across_fall_back():
     # After Oct 31's slot: the next served day is Nov 1.
     assert letter_ledger_live._scheduled_letter_day(
         _DB(), 1, _utc(2026, 10, 31, 12, 52)) == '2026-11-01'
+
+
+# ---- next day's slot comes from the configured slot, not the shifted one
+
+def test_gap_day_slot_does_not_leak_into_the_following_day():
+    user = {'digest_time': '02:30', 'timezone': 'America/New_York'}
+    # 2027-03-14 02:30 does not exist: today's slot is 03:30 EDT.
+    gap_slot = digest_recovery.scheduled_send_local(user, _utc(2027, 3, 14, 5, 0))
+    assert (gap_slot.hour, gap_slot.minute) == (3, 30)
+    nxt = digest_recovery.next_day_slot_local(user, gap_slot)
+    assert (nxt.hour, nxt.minute) == (2, 30)
+    assert nxt.astimezone(timezone.utc) == _utc(2027, 3, 15, 6, 30)
+
+
+def test_slot_and_release_after_gap_day_slot_has_passed():
+    user = {'digest_time': '02:30', 'timezone': 'America/New_York'}
+    slot_iso, release_iso = first_letter_freeze.slot_and_release_at_for(
+        user, _utc(2027, 3, 14, 8, 0))
+    assert slot_iso == '2027-03-15T06:30:00+00:00'
+    assert release_iso == '2027-03-15T06:31:00+00:00'
+
+
+def test_first_slot_hm_matches_first_of_a_list_and_defaults():
+    assert digest_recovery.first_slot_hm(
+        {'digest_time': '07:15,19:00'}) == (7, 15)
+    assert digest_recovery.first_slot_hm({'digest_time': 'junk'}) == (7, 0)
+    assert digest_recovery.first_slot_hm({}) == (7, 0)
