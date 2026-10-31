@@ -1457,10 +1457,64 @@ def evidence_kinds(text):
     return {k for k, rx in _EVIDENCE_KIND_RES if rx.search(t)}
 
 
+def _absolute_spans(qr, anchor):
+    """Every calendar date the text writes in full ("Nov 14", "Nov 14, 2027",
+    "11/14"): [(start, end, iso)] with the year resolved. A relative word or a
+    bare weekday is not a calendar date and is left out."""
+    out = []
+    try:
+        hits = date_reader.find_dates(qr, anchor=anchor)
+    except Exception:
+        hits = []
+    for hit in hits:
+        if hit.get('date'):
+            out.append((hit['start'], hit['start'] + len(hit['raw']), hit['date'][:10]))
+    return sorted(out)
+
+
+# "by", "before", "due", "until" ... right before a date, a weekday between
+# them and the date allowed ("by Wed, Nov 4", "due on Nov 4").
+_DATE_CUE_BEFORE_RE = re.compile(
+    r'\b(?:by|before|prior to|due|until|till|no later than|on or before|deadline(?: is)?|closes?|closing|'
+    r'expires?|rsvp by|rsvp(?: date)?\s*:)\s*(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?$', re.I)
+_DATE_CUE_AFTER_RE = re.compile(r'^\W*(?:is\s+)?(?:the\s+)?(?:\w+\s+){0,2}?(?:deadline|due)\b', re.I)
+
+
+def _is_deadline_date(qr, a, b):
+    """True when the date written at a..b is itself called a deadline."""
+    head = qr[:a]
+    wd = re.search(r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*$', head, re.I)
+    # "by Wed, Nov 4": the comma after the weekday is not a clause break
+    before = (_CLAUSE_BREAK_RE.split(head[:wd.start()])[-1] + wd.group(0)) if wd \
+        else _CLAUSE_BREAK_RE.split(head)[-1]
+    after = _CLAUSE_BREAK_RE.split(qr[b:])[0]
+    return bool(_DATE_CUE_BEFORE_RE.search(before.rstrip()[-40:])
+                or _DATE_CUE_AFTER_RE.search(after[:40]))
+
+
+def _clause_bounds(text, a, b):
+    """(start, end) of the clause of `text` that holds the span a..b, cut
+    only at clause breaks (never at another date)."""
+    start = 0
+    for mm in _CLAUSE_BREAK_RE.finditer(text):
+        if mm.end() <= a:
+            start = mm.end()
+        elif mm.start() >= b:
+            return start, mm.start()
+    return start, len(text)
+
+
+def _clause_around(text, a, b):
+    """The clause of `text` that holds the span a..b."""
+    c0, c1 = _clause_bounds(text, a, b)
+    return text[c0:c1]
+
+
 def _value_mentions(qr, value, anchor):
     """Every place `qr` writes the day `value`: [(cued, clause)]. `cued` is
     True when a deadline cue governs it in its own clause ("please RSVP by
-    Nov 4", "Nov 4 is the deadline"); `clause` is the words of that clause."""
+    Nov 4", "Nov 4 is the deadline"); `clause` is the words of that clause,
+    and (a, b) where the day sits in `qr`."""
     out = []
     prev_end = 0
     for a, b, d in _date_spans(qr, anchor):
@@ -1468,12 +1522,27 @@ def _value_mentions(qr, value, anchor):
             seg = _CLAUSE_BREAK_RE.split(qr[prev_end:a])[-1]
             after = _CLAUSE_BREAK_RE.split(qr[b:])[0]
             cued = bool(_DEADLINE_ROLE_BEFORE_RE.search(seg[-70:]) or _DEADLINE_ROLE_AFTER_RE.search(after[:40]))
-            out.append((cued, seg + qr[a:b] + after))
+            out.append((cued, seg + qr[a:b] + after, (a, b)))
         prev_end = b
     return out
 
 
-def deadline_governed(qr, value, anchor, title=None):
+def _clause_is_another_event(title, clause, whole_clause, ctx, anchor):
+    """True when the deadline clause is about another event than this item's
+    or another occurrence of it: it names an event noun the item's title lacks
+    (the museum FUNDRAISER is not the museum TRIP; a picnic's RSVP is not a
+    trip's), or a different session, part of the day, clock time or weekday
+    ("session 2", "1 PM"). Read over the clause and the whole sentence the day
+    sits in."""
+    for text in (clause, whole_clause):
+        if names_foreign_event(title, text) or names_other_occurrence(title, text, anchor=anchor):
+            return True
+        if ctx is not None and names_other_obligation(title, text, ctx):
+            return True
+    return False
+
+
+def deadline_governed(qr, value, anchor, title=None, ctx=None):
     """True when the quote writes `value` AS A DEADLINE: a deadline cue
     governs it in its own clause ("please RSVP by Nov 4"), and the kind of ask
     in that clause (rsvp / payment / form / registration) is the kind this
@@ -1482,13 +1551,13 @@ def deadline_governed(qr, value, anchor, title=None):
     quote writes that cannot be placed in the text is not a deadline. Which
     OCCURRENCE the deadline belongs to is not decided here: see
     `deadline_message_problem`."""
-    for cued, clause in _value_mentions(qr, value, anchor):
+    for cued, clause, (a, b) in _value_mentions(qr, value, anchor):
         if cued:
             tk, ck = title_kinds(title), evidence_kinds(clause)
             if tk and ck and not (tk & ck):
                 continue
-            if title and names_foreign_event(title, clause):
-                continue                      # the ask is about another kind of event
+            if title and _clause_is_another_event(title, clause, _clause_around(qr, a, b), ctx, anchor):
+                continue                      # the ask is about another event or another session / time
             return True
     return False
 
@@ -1559,7 +1628,7 @@ def deadline_message_problem(m, value, anchor, event_days):
     if extra:
         return ('the message names ' + ', '.join(extra) +
                 " besides the deadline and this item's own days: deadline not applied")
-    if event_days and value not in set(event_days) and not all(c for c, _clause in _value_mentions(text, value, anchor)):
+    if event_days and value not in set(event_days) and not all(c for c, _clause, _at in _value_mentions(text, value, anchor)):
         return (f'the message also writes {value} as something other than the deadline: deadline not applied')
     return ''
 
@@ -1654,7 +1723,7 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
         if fld == 'deadline':
             if not CUE.search(q):
                 return False, 'deadline quote has no deadline word', None
-            if not deadline_governed(qr, value, anchor, title=title):
+            if not deadline_governed(qr, value, anchor, title=title, ctx=ctx):
                 return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
             why_msg = deadline_message_problem(m, value, anchor, event_days)
             if why_msg:
@@ -1885,6 +1954,85 @@ def names_extra_event(title, text):
     te = event_nouns(title)
     extra = event_nouns(text) - te
     return bool(extra - _DESCRIPTOR_NOUNS) if not te else bool(extra)
+
+
+_PART_OF_DAY_RE = re.compile(r'\b(morning|afternoon|evening|night)\b', re.I)
+_SESSION_RE = re.compile(r'\b(?:session|group|section|shift)\s+(\w{1,2})\b|\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+'
+                         r'(?:session|group|section|shift)\b|\bweek\s+(\d{1,2})\b', re.I)
+_WEEKDAY_WORD_RE = re.compile(
+    r'\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?\b\.?', re.I)
+# A weekday or clock time right after a deadline cue is WHEN the answer is due
+# ("by Friday", "before 5 pm", "by Wed, Nov 4"), not which occurrence it is.
+_DEADLINE_TAIL_RE = re.compile(
+    r'\b(?:by|before|until|till|due|deadline(?: is)?|no later than|on or before|closes?)\s+'
+    r'(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\b)?', re.I)
+_WEEKDAY_BEFORE_DATE_RE = re.compile(
+    r'\b(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s+(?=(?:[a-z]{3,9}\.?\s+\d{1,2}|\d{1,2}/\d{1,2}))', re.I)
+
+
+def _occurrence_marks(text, anchor=None):
+    """What says WHICH occurrence of an event a text is about: a part of the
+    day, a session / group / week number, a clock time, a weekday. Dates and
+    the deadline's own weekday or clock ("by Friday", "before 5 pm") are not
+    marks. Returns {class: set}."""
+    t = str(text or '')
+    marks = {}
+    if anchor is not None:
+        # Calendar dates (year resolved) say which occurrence it is; the date
+        # a deadline cue governs is the deadline, not the occurrence.
+        days = {d for x, y, d in _absolute_spans(t, anchor) if not _is_deadline_date(t, x, y)}
+        if days:
+            marks['date'] = days
+    t = _DEADLINE_TAIL_RE.sub(' ', t)
+    t = _WEEKDAY_BEFORE_DATE_RE.sub(' ', t)
+    # the clock right after a date ("by Nov 4 at 5 PM") is that date's own time
+    t = re.sub(r'(?<=\d)\s*,?\s*(?:at|@)?\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?|noon)', ' ', t, flags=re.I)
+    pod = {m.lower() for m in _PART_OF_DAY_RE.findall(t)}
+    if pod:
+        marks['part'] = pod
+    ses = set()
+    for a, b, c in _SESSION_RE.findall(t):
+        v = (a or b or c).lower()
+        v = {'first': '1', '1st': '1', 'second': '2', '2nd': '2', 'third': '3', '3rd': '3',
+             'fourth': '4', '4th': '4'}.get(v, v)
+        ses.add(v)
+    if ses:
+        marks['session'] = ses
+    try:
+        clocks = set(sl._clock_minutes(t))
+    except Exception:
+        clocks = set()
+    if clocks:
+        marks['clock'] = clocks
+    days = {m.group(1).lower()[:3] for m in _WEEKDAY_WORD_RE.finditer(t)}
+    if days:
+        marks['weekday'] = days
+    return marks
+
+
+def names_other_occurrence(title, text, anchor=None):
+    """True when the text names a different occurrence than the title does:
+    in some class both say something (a part of the day, a session, a clock
+    time, a weekday) and the two do not overlap. "Morning session" is not the
+    afternoon one; Friday is not Saturday."""
+    a, b = _occurrence_marks(title, anchor), _occurrence_marks(text, anchor)
+    return any(a[k] and b[k] and not (a[k] & b[k]) for k in a.keys() & b.keys())
+
+
+def names_other_obligation(title, text, ctx):
+    """True when the title names an event and the text names a DIFFERENT one
+    beside it without the title's own (the museum FUNDRAISER is not the
+    museum TRIP). One shared word ("museum") is never enough: the text must
+    carry the item's own event nouns (its head noun, "trip") or every
+    distinctive word of the title."""
+    te, xe = event_nouns(title), event_nouns(text)
+    if not te or not (xe - te):
+        return False
+    if te <= xe:
+        return False
+    want = {_stem(w) for w in _title_words(title, ctx)}
+    have = {_stem(w) for w in re.findall(r'[a-z]{4,}', norm(text))}
+    return not (want and want <= have)
 
 
 def day_names_item(title, sentence):

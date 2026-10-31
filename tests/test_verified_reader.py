@@ -4457,3 +4457,76 @@ def test_the_run_report_counts_refused_closes():
     report = {}
     vr._apply_report(report, log)
     assert report['close_refused'] == 2 and vr.scrub_report(report)['close_refused'] == 2
+
+
+# --- restored (Oct 31): rule B does not replace the which-event / which-session checks ---
+
+def test_a_museum_fundraiser_deadline_is_not_the_museum_trips_deadline():
+    quote = 'Please RSVP to the museum fundraiser by Nov 4'
+    ok, why, _ = _deadline('2026-11-04', quote, title=MUSEUM, subject='School news')
+    assert not ok and 'deadline' in why
+    # the trip's own words, in any ordering or with extra words, still carry it
+    for own in ('Please RSVP to the museum trip by Nov 4', 'Please RSVP for the museum field trip by Nov 4',
+                'RSVP by Wed, Nov 4 for the museum trip', 'Please RSVP to the museum trip fundraiser lunch by Nov 4'):
+        assert _deadline('2026-11-04', own, title=MUSEUM, subject='School news')[0], own
+    # a different place with the same kind of event is a different trip
+    ok2, _w, _r = _deadline('2026-11-04', 'Please RSVP to the aquarium trip by Nov 4', title=MUSEUM, subject='News')
+    assert not ok2
+    # a title that names no event of its own is still tied by its own words
+    assert _deadline('2026-11-04', 'Please return the permission slip for the zoo trip by Nov 4',
+                     title='Return the permission slip', subject='News')[0]
+
+
+def test_a_different_occurrence_in_the_clause_refuses_the_deadline():
+    title = 'RSVP for the museum trip (morning session)'
+    assert not _deadline('2026-11-04', 'Please RSVP for the museum trip afternoon session by Nov 4', title=title)[0]
+    assert _deadline('2026-11-04', 'Please RSVP for the museum trip morning session by Nov 4', title=title)[0]
+    # a clock time, a session number, a weekday
+    assert not _deadline('2026-11-04', 'Please RSVP for the 1 PM museum trip by Nov 4',
+                         title='RSVP for the 9 AM museum trip')[0]
+    assert _deadline('2026-11-04', 'Please RSVP for the 9 AM museum trip by Nov 4',
+                     title='RSVP for the 9 AM museum trip')[0]
+    assert not _deadline('2026-11-04', 'RSVP for the museum trip session 2 by Nov 4',
+                         title='RSVP for the museum trip session 1')[0]
+    assert not _deadline('2026-11-04', 'RSVP for the Saturday museum trip by Nov 4',
+                         title='RSVP for the Friday museum trip')[0]
+    # the deadline's own weekday or clock is not an occurrence ("by Friday", "before 5 pm")
+    assert _deadline('2026-11-04', 'Please RSVP for the museum trip by Wed, Nov 4 at 5 PM',
+                     title='RSVP for the 9 AM museum trip')[0]
+
+
+def test_calendar_dates_are_occurrence_marks():
+    anchor = at(20).date()
+    assert vr.names_other_occurrence('RSVP for the Nov 7 museum trip', 'RSVP for the Nov 14 museum trip by Nov 10',
+                                     anchor=anchor)
+    assert not vr.names_other_occurrence('RSVP for the Nov 7 museum trip', 'RSVP for the Nov 7 museum trip by Nov 5',
+                                         anchor=anchor)
+    assert vr.names_other_occurrence('Museum trip Nov 7, 2026', 'Museum trip Nov 7, 2027', anchor=anchor)
+    # a deadline's own date is not an occurrence
+    assert not vr.names_other_occurrence('RSVP for the Nov 7 museum trip', 'RSVP by Nov 4 for the museum trip',
+                                         anchor=anchor)
+
+
+def test_a_one_date_fundraiser_message_leaves_the_museum_trip_rsvp_undated_end_to_end():
+    """Coordinator's probe: the whole body is one sentence about the museum FUNDRAISER and has one date."""
+    body = 'Please RSVP to the museum fundraiser by Nov 4.'
+    store = _trip_store()
+    it = _update_rsvp_in(store, body, 'Please RSVP to the museum fundraiser by Nov 4', subject='', date='2026-11-04')
+    assert it['status'] == 'open' and not it['facts'].get('deadline')
+    store = json.loads(json.dumps(store))
+    for day in (TODAY, TODAY + timedelta(days=1)):
+        parsed, meta, rows, html, text = _render_rows(store, day)
+        printed = {r['title']: r for r in vr.rendered_rows(html)}
+        assert printed['RSVP for the museum trip']['md'] is None
+        assert '20261104' not in html.replace('&amp;', '&')
+    # and the trip's own words, one date, still date it
+    store = _trip_store()
+    it = _update_rsvp_in(store, 'Please RSVP to the museum trip by Nov 4.', 'Please RSVP to the museum trip by Nov 4',
+                         subject='', date='2026-11-04')
+    assert it['facts']['deadline']['value'] == '2026-11-04'
+    # a different session or clock time in the clause refuses it too, end to end
+    store = _trip_store()
+    store['items']['it0002']['title'] = 'RSVP for the museum trip session 1'
+    it = _update_rsvp_in(store, 'RSVP for the museum trip session 2 by Nov 4.', 'RSVP for the museum trip session 2 by Nov 4',
+                         subject='', date='2026-11-04')
+    assert not it['facts'].get('deadline')
