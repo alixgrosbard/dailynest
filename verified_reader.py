@@ -1526,16 +1526,29 @@ def _absolute_spans(qr, anchor):
 # them and the date allowed ("by Wed, Nov 4", "due on Nov 4").
 _DATE_CUE_BEFORE_RE = re.compile(
     r'\b(?:by|before|prior to|due|until|till|no later than|on or before|deadline(?: is)?|closes?|closing|'
-    r'expires?|rsvp by)\s*(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?$', re.I)
+    r'expires?|rsvp by|rsvp(?: date)?\s*:)\s*(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)\w*\.?,?\s*)?$', re.I)
 _DATE_CUE_AFTER_RE = re.compile(r'^\W*(?:is\s+)?(?:the\s+)?(?:\w+\s+){0,2}?(?:deadline|due)\b', re.I)
 
 
 def _is_deadline_date(qr, a, b):
     """True when the date written at a..b is itself called a deadline."""
-    before = _CLAUSE_BREAK_RE.split(qr[:a])[-1]
+    head = qr[:a]
+    wd = re.search(r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*$', head, re.I)
+    # "by Wed, Nov 4": the comma after the weekday is not a clause break
+    before = (_CLAUSE_BREAK_RE.split(head[:wd.start()])[-1] + wd.group(0)) if wd \
+        else _CLAUSE_BREAK_RE.split(head)[-1]
     after = _CLAUSE_BREAK_RE.split(qr[b:])[0]
     return bool(_DATE_CUE_BEFORE_RE.search(before.rstrip()[-40:])
                 or _DATE_CUE_AFTER_RE.search(after[:40]))
+
+
+def _is_event_day_mention(qr, a, b):
+    """True when the date written at qr[a:b] is an EVENT day: a date mention
+    that its own phrase does not call a deadline ("trip on Nov 14", "Nov 14:
+    museum trip"). The role comes from the phrase around each mention, never
+    from the date's value, so "Museum trip on Nov 14. Please RSVP by Nov 14."
+    holds one event day and one deadline though both write the same day."""
+    return not _is_deadline_date(qr, a, b)
 
 
 def _event_days_agree(qr, a, b, value, anchor, event_days):
@@ -1549,17 +1562,17 @@ def _event_days_agree(qr, a, b, value, anchor, event_days):
     commas and colons) may not name an event day at all. (With the day
     known, the WHOLE quote is read: "The museum trip is Nov 14; please RSVP
     by Nov 10" is the Nov 14 trip's, split by a semicolon or not.)"""
-    if event_days:
-        clause = qr
-    else:
+    lo_at, hi_at = 0, len(qr)
+    if not event_days:
         c0, c1 = _clause_bounds(qr, a, b)
         clause = qr[c0:c1]
         p0, p1 = a - c0, b - c0
         lo = max([m_.end() for m_ in re.finditer(r'[,:]', clause) if m_.end() <= p0] or [0])
         hi = min([m_.start() for m_ in re.finditer(r'[,:]', clause) if m_.start() >= p1] or [len(clause)])
-        clause = clause[lo:hi]
-    named = {d for x, y, d in _absolute_spans(clause, anchor)
-             if d != value and not _is_deadline_date(clause, x, y)}
+        lo_at, hi_at = c0 + lo, c0 + hi
+    # each mention's role is read from the full text around it, though only the phrase's mentions count
+    named = {d for x, y, d in _absolute_spans(qr, anchor)
+             if lo_at <= x and y <= hi_at and _is_event_day_mention(qr, x, y)}
     if not named:
         return True
     return bool(event_days) and named <= set(event_days)
@@ -1739,7 +1752,7 @@ def deadline_context_problem(q, m, value, anchor, title, event_days, new_item=Fa
     if title and names_foreign_event(title, cur):
         return 'the full sentence the quote was cropped from is about another event'
     days = {d for x, y, d in _absolute_spans(scope, anchor)
-            if d != value and not _is_deadline_date(scope, x, y)}
+            if _is_event_day_mention(scope, x, y)}
     if not days:
         return ''
     if event_days and days <= set(event_days):
@@ -1747,7 +1760,7 @@ def deadline_context_problem(q, m, value, anchor, title, event_days, new_item=Fa
     if new_item and not event_days and len(days) == 1:
         whole = reply_head(m, cap=20000) or msg_text(m)
         every = {d for x, y, d in _absolute_spans(whole, anchor)
-                 if d != value and not _is_deadline_date(whole, x, y)}
+                 if _is_event_day_mention(whole, x, y)}
         day_sentences = [sent for sent in _SENTENCE_SPLIT_RE.split(f"{m.get('subject', '')}. {whole}")
                          if any(d in days for _x, _y, d in _absolute_spans(sent, anchor))]
         if every == days and day_sentences and all(_own_event_words(title, sent) for sent in day_sentences):
@@ -1788,7 +1801,7 @@ def deadline_occurrence_problem(m, value, anchor, title, event_days, new_item=Fa
         if not sent.strip() or not _sentence_is_item_event(title, sent):
             continue
         for x, y, d in _absolute_spans(sent, anchor):
-            if d != value and not _is_deadline_date(sent, x, y):
+            if _is_event_day_mention(sent, x, y):
                 named.add(d)
     if not named:
         return ''
@@ -2911,6 +2924,22 @@ _ANSWER_TOPIC_RE = re.compile(
     r"check(?:ing)? (?:with|on)|ask(?:ing)? (?:my|the|our)|talk(?:ing)? (?:to|with)|find(?:ing)? out)\b", re.I)
 
 
+# A question in the family's reply is a plain logistics question only when it is
+# one of these: parking, what to bring, when or where, who may come, what to
+# wear. Any OTHER question is unproven, and an unproven question keeps the RSVP
+# open: "Would it be okay to leave this tentative?" is no answer.
+_LOGISTICS_QUESTION_RE = re.compile(
+    r"\b(?:park\w*|bring\w*|salad|food|dish|snacks?|drinks?|dessert|gifts?|presents?|carpool\w*|rides?|"
+    r"directions?|address|location|where|what time|when (?:should|do|does|is|are|will)|arrive|start\w*|begin\w*|end|ends|finish\w*|dress(?: code)?|wear|"
+    r"attire|siblings?|brothers?|sisters?|kids|children|strollers?|allerg\w*|head ?count|how long|cost|fee)\b", re.I)
+# Words that make a sentence tentative whatever else it says; a logistics question
+# that carries one is not logistics. "maybe"/"try" are left to the statement test
+# (below), so "Maybe we can carpool?" stays a question about the party.
+_TENTATIVE_RE = re.compile(
+    r"\b(?:tentative\w*|penc[il]\w*|hold(?:ing)?\s+(?:a\s+|the\s+|our\s+|us\b|this\b|it\b|my\b|spot|place|open)|"
+    r"on hold|until|settle[sd]?|settling|plans?|hopefully|hoping|might|may change|keep (?:this|it) open)\b", re.I)
+
+
 def _reply_takes_back(q, m, conditional=True):
     """Does ANY sentence of the whole reply the quote sits in condition or
     defer the attendance decision? "Yes, we will come. But only if our plans
@@ -2933,10 +2962,12 @@ def _reply_takes_back(q, m, conditional=True):
         if not sent:
             continue
         if '?' in sent:
-            if _QUALIFYING_QUESTION_RE.search(sent) or _ANSWER_TOPIC_RE.search(sent):
+            if _QUALIFYING_QUESTION_RE.search(sent) or _ANSWER_TOPIC_RE.search(sent) or _TENTATIVE_RE.search(sent):
                 return True
-            continue
-        if _HEDGE_RE.search(sent) or _PROMISE_TO_ANSWER_RE.search(sent):
+            if _LOGISTICS_QUESTION_RE.search(sent):
+                continue
+            return True                  # an unrecognised question is unproven, so the RSVP stays open
+        if _HEDGE_RE.search(sent) or _PROMISE_TO_ANSWER_RE.search(sent) or _TENTATIVE_RE.search(sent):
             return True
         if conditional and (_LATER_CONDITION_RE.search(sent)
                             or (re.match(r"(?:but\W+)?(?:if|unless)\b", sent, re.I)
@@ -3170,7 +3201,49 @@ _BOUNDARY_RE = re.compile(r"\s*(?:[;:,]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b|\b
                           r"\bhowever\b|\bexcept\b|&)\s*", re.I)
 
 
-def _child_bound_to_completion(stmt, child, ctx):
+_SUBJECT_VERB_RE = (r"(?:\s+(?:also|then|just|already|later|finally)\b)?\s+(?P<verb>received|got|signed|returned|"
+                    r"submitted|completed|paid|turned in|handed in|brought|sent|mailed|took|picked up|filled out|"
+                    r"filled in|wrote|made|bought|lost|forgot|[a-z]+ed)\b(?P<rest>[^.;!?\n]*)")
+_BLANK_COPY_RE = re.compile(r"\b(?:blank|empty|new|another|extra|spare|replacement|unsigned|fresh|duplicate)\b", re.I)
+_OBLIGATION_STOP = {'the', 'for', 'and', 'with', 'from', 'this', 'that', 'your', 'return', 'submit', 'turn', 'send',
+                    'bring', 'pay', 'sign', 'complete', 'fill', 'give', 'hand', 'drop', 'please', 'out', 'off'}
+
+
+def _obligation_tokens(item, ctx):
+    names = {norm(n) for n in ctx.names} | {norm(a) for n in ctx.names for a in ctx.kid_aliases(n)}
+    toks = [_stem(w) for w in re.findall(r"[a-z]{3,}", norm((item or {}).get('title') or ''))
+            if w not in _OBLIGATION_STOP and w not in names and w.rstrip('s') not in names]
+    return toks
+
+
+def _says_obligation(rest, toks):
+    """Does `rest` (the words after a completed verb) speak of THIS obligation
+    ("the museum permission form"), or only stand in for it ("hers", "it")?"""
+    if not toks:
+        return True
+    have = {_stem(w) for w in re.findall(r"[a-z]{3,}", norm(rest))}
+    if toks[-1] in have or len(have & set(toks)) >= min(2, len(toks)):
+        return True
+    return bool(re.match(r"\s*(?:hers|his|theirs|it|them|one)\b", rest, re.I))
+
+
+def _child_acts_on_this_obligation(text, own, item, ctx):
+    """The child named as the SUBJECT of a verb ("Lucie received a blank copy",
+    "Lucie signed a birthday card") is done only when that clause is a
+    completed verb whose object is this obligation and not a blank or new copy
+    of it. A child named only as the form's owner ("the form for Jack and
+    Lucie", "Lucie's form") has no verb of her own to check."""
+    toks = _obligation_tokens(item, ctx)
+    for hit in re.finditer(rf"{own}{_SUBJECT_VERB_RE}", text, re.I):
+        rest = hit.group('rest')
+        if not _COMPLETED_VERB_RE.search(hit.group('verb')):
+            return False
+        if _BLANK_COPY_RE.search(rest) or not _says_obligation(rest, toks):
+            return False
+    return True
+
+
+def _child_bound_to_completion(stmt, child, ctx, item=None):
     """True when, in the sentence `stmt`, the child's own words carry a
     completed verb ("received", "submitted", "paid"...). The sentence is cut
     at clause boundaries, except that children listed together ("Jack and
@@ -3192,7 +3265,9 @@ def _child_bound_to_completion(stmt, child, ctx):
     clauses = [c for c in _BOUNDARY_RE.split(text) if c and re.search(own, c, re.I)]
     if not clauses:
         return False
-    return all(_COMPLETED_VERB_RE.search(c) and not _STILL_PENDING_RE.search(c) for c in clauses)
+    if not all(_COMPLETED_VERB_RE.search(c) and not _STILL_PENDING_RE.search(c) for c in clauses):
+        return False
+    return _child_acts_on_this_obligation(text, own, item, ctx)
 
 
 def participant_ok(item, store, q, m, ctx):
@@ -3227,7 +3302,7 @@ def participant_ok(item, store, q, m, ctx):
         if not _children_done_together(q, m):
             return False
         owed = {kid} if kid in named else (named if not kid else set())
-        if not all(_child_bound_to_completion(stmt, c, ctx) for c in owed):
+        if not all(_child_bound_to_completion(stmt, c, ctx, item) for c in owed):
             return False
     if not named:
         for layer in (reply_head(m), m.get('subject', '')):

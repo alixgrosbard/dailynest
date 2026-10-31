@@ -391,3 +391,61 @@ def test_the_full_context_scenario_passes_on_the_real_reader(exam):
         'long_reply_condition_after_the_first_thousand_characters',
         'a_third_persons_attendance_is_taken_for_her_answer', 'a_question_asking_leave_to_check_is_ignored'))
     assert 'different child' in why['receipt_naming_two_children_closes_the_other_childs_form']
+
+
+# ---------------------------------------------------------------------------
+# Astra's seventh review: the exam may not ask the production helper for the answer
+# ---------------------------------------------------------------------------
+
+def _camp_scenario():
+    return [s for s in SCENARIOS if s['id'] == 'camp_week_calendar_span']
+
+
+def _run_camp_exam():
+    boom = RuntimeError('the exam must not call a model or read mail')
+    with patch.object(vr, 'call_reader', side_effect=boom), patch.object(vr, 'make_client', side_effect=boom), \
+            patch.object(vr, '_default_fetch_original', side_effect=boom), \
+            patch.object(vr, '_default_gather_new', side_effect=boom), \
+            patch.object(vr, '_default_gather_cold', side_effect=boom):
+        return ex.run_all(_camp_scenario(), xfail={})
+
+
+def test_the_camp_week_scenario_passes_on_the_unmodified_calendar_helper():
+    assert _camp_scenario()
+    res = _run_camp_exam()
+    for d in res['days']:
+        assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (ex.case_id(d), d['detail'])
+
+
+def test_a_producer_that_shortens_the_camp_fails_the_exam_though_every_producer_path_agrees():
+    # the injected regression: calendar_dates.calendar_interval (the helper the reader's runtime check, the
+    # renderer's link builder and the old exam grader all imported) turns the Nov 2-6 camp into Nov 2, 9-10 am
+    import calendar_dates
+    import digest_sender
+    real = calendar_dates.calendar_interval
+
+    def shortened(start, end=None, all_day=False):
+        iv = real(start, end, all_day)
+        if iv.all_day and iv.start == '2026-11-02' and iv.end == '2026-11-07':
+            return calendar_dates.CalendarInterval(False, '2026-11-02 09:00', '2026-11-02 10:00')
+        return iv
+    with patch.object(calendar_dates, 'calendar_interval', shortened), \
+            patch.object(digest_sender, 'calendar_interval', shortened):
+        res = _run_camp_exam()
+    camp = [d for d in res['days'] if d.get('wrong_date')]
+    assert camp and any('calendar link' in str(x) for d in camp for x in d['detail'])
+
+
+def test_the_exams_expected_interval_is_its_own_rule():
+    d = date(2026, 11, 2)
+    all_day = ex._expected_interval(d, '2026-11-06', None)
+    assert (all_day.all_day, all_day.start, all_day.end) == (True, '2026-11-02', '2026-11-07')
+    # a start clock with a later last DATE is the same all-day span
+    assert ex._expected_interval(d, '2026-11-06', 9 * 60) == all_day
+    one = ex._expected_interval(d, '', None)
+    assert (one.all_day, one.start, one.end) == (True, '2026-11-02', '2026-11-03')
+    timed = ex._expected_interval(d, '', 18 * 60)
+    assert timed.all_day is False and timed.end - timed.start == timedelta(hours=1)
+    # the exam module does not import the production rule
+    src = open(ex.__file__).read()
+    assert 'import calendar_interval' not in src and 'calendar_dates.calendar_interval(' not in src

@@ -4706,3 +4706,94 @@ def test_a_qualifying_question_or_another_persons_answer_keeps_the_rsvp_open():
                         ('Yes. Thanks for inviting us.', 'Yes'),
                         ("No, we can't make it. Is there parking?", "No, we can't make it")):
         assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'done', (body, quote)
+
+
+# ---------------------------------------------------------------------------
+# Astra's seventh review of PR 706 (head 5fad1f6c, Oct 30 2:55 a.m.): three
+# more strict defaults. Each case failed on 5fad1f6c; each has a neighbour that
+# keeps passing.
+# ---------------------------------------------------------------------------
+
+def test_an_event_day_equal_to_the_deadline_value_is_still_an_event_day():
+    # the stored trip is Nov 7; the message dates ANOTHER trip Nov 14 and asks for an RSVP by the same Nov 14.
+    # The Nov 14 in "on Nov 14" is an event day, the Nov 14 in "by Nov 14" is a deadline: two roles, one number.
+    cases = (
+        ('Museum trip on Nov 14. Please RSVP for the museum trip by Nov 14.',
+         'Please RSVP for the museum trip by Nov 14.'),
+        ('Museum trip on Nov 14. Please RSVP by Nov 14.', 'Please RSVP by Nov 14.'),
+        ('Museum trip on Nov 14. The bus leaves at 8:30. Bring a bag lunch. Please RSVP for the museum trip by Nov 14.',
+         'Please RSVP for the museum trip by Nov 14.'),
+        ('Please RSVP for the museum trip on Nov 14 by Nov 14.', 'by Nov 14.'),
+        ('The museum trip is Nov 14.\n\nLunch is provided.\n\nPlease RSVP for the museum trip by Nov 14',
+         'Please RSVP for the museum trip by Nov 14'),
+        ('Nov 14: museum trip. Please RSVP for the museum trip by Nov 14.', 'Please RSVP for the museum trip by Nov 14.'),
+    )
+    for body, quote in cases:
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, date='2026-11-14')
+        assert it['status'] == 'open' and not it['facts'].get('deadline'), (body, quote)
+        parsed, meta, rows, html, text = _render_rows(store)
+        assert 'Nov 14' not in html and '20261114' not in html.replace('&amp;', '&'), (body, quote)
+        assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok'], (body, quote)
+    # neighbours: the item's own trip stated on its own day, with a stated deadline on that same day, keeps it
+    for body, quote in (('Museum trip on Nov 7. Please RSVP for the museum trip by Nov 7.',
+                         'Please RSVP for the museum trip by Nov 7.'),
+                        ('Museum trip on Nov 7. The bus leaves at 8:30. Please RSVP by Nov 7.', 'Please RSVP by Nov 7.'),
+                        ('Please RSVP for the museum trip by Nov 7.', 'Please RSVP for the museum trip by Nov 7.')):
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, date='2026-11-07')
+        assert it['facts']['deadline']['value'] == '2026-11-07', (body, quote)
+
+
+MUSEUM_FORM = 'Return the museum permission form'
+
+
+def test_a_completed_verb_must_be_about_this_form_and_received_from_the_child():
+    # Astra, Oct 30 2:55 am: the verb is bound to Lucie's name, but the thing received is a blank copy
+    # (or Lucie signed something else). Neither is Lucie's form coming back.
+    for body in ('We received the museum permission form for Jack and Lucie received a blank copy.',
+                 'We received the museum permission form for Jack and Lucie signed a birthday card.',
+                 'We received the museum permission form for Jack and Lucie returned a library book.',
+                 'We received the museum permission form for Jack and Lucie paid for lunch.',
+                 'We received the museum permission form for Jack and Lucie got a new copy.'):
+        assert _receipt_trial('Lucie', body, siblings=('Jack',))['it0001'] == 'open', body
+        assert _receipt_trial('', body, siblings=('Jack', 'Lucie'))['it0001'] == 'open', body
+    # neighbours: Jack's form is closed by the same sentences; genuine group receipts still close both
+    assert _receipt_trial('Jack', 'We received the museum permission form for Jack and Lucie signed a birthday card.',
+                          siblings=('Lucie',)) == {'it0001': 'done', 'it0002': 'open'}
+    for body in ('We received the museum permission form for Jack and Lucie.',
+                 'We received the museum permission forms for Jack and Lucie.',
+                 'The museum permission forms for Jack and Lucie were received.',
+                 'The museum permission form for Jack and Lucie has been submitted.'):
+        assert _receipt_trial('Lucie', body, siblings=('Jack',))['it0001'] == 'done', body
+
+
+def test_any_question_or_tentative_word_in_the_reply_keeps_the_rsvp_open():
+    cases = (
+        ('Yes, we will come. Would it be okay to leave this tentative for now?', 'Yes, we will come'),
+        ('Yes, we will come. Could you pencil us in until our travel plans settle?', 'Yes, we will come'),
+        ('Yes, we will come. Could you pencil us in until our travel plans settle?', 'Yes'),
+        ('Yes, we will come. Can you hold a spot until Friday?', 'Yes, we will come'),
+        ('Yes, we will come. Is it all right if we confirm the numbers later?', 'Yes, we will come'),
+        ('Yes, we will come. Please pencil us in.', 'Yes, we will come'),
+        ('Yes, we will come. Our plans may change.', 'Yes, we will come'),
+        ('Yes, we will come. Hopefully the flight lands in time.', 'Yes, we will come'),
+        ("Yes, we'll be there. We will try to be on time.", "Yes, we'll be there"),
+        ('Yes, we will come. Does that work for you?', 'Yes, we will come'),
+        ('Yes. Are you able to keep this open until my plans settle?', 'Yes'),
+    )
+    for body, quote in cases:
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'open', (body, quote)
+    # neighbours: plain logistics questions and genuine accepts and declines close it
+    for body, quote in (('Yes, we will come. Is there parking?', 'Yes, we will come'),
+                        ('Yes, we will come. Can we bring a salad?', 'Yes, we will come'),
+                        ('Yes, we will come. What time should we arrive?', 'Yes, we will come'),
+                        ('Yes, we will come. Where is the party?', 'Yes, we will come'),
+                        ('Yes, we will come. Can the siblings come too?', 'Yes, we will come'),
+                        ('Yes, we will come. Is there a dress code?', 'Yes, we will come'),
+                        ('Yes, we will come. What should we bring?', 'Yes, we will come'),
+                        ("Yes, we'll be there. What's the address?", "Yes, we'll be there"),
+                        ("Yes, we'll be there. The teacher will come too.", "Yes, we'll be there"),
+                        ("No, we can't make it.", "No, we can't make it"),
+                        ('Yes, we will come.', 'Yes, we will come')):
+        assert _closing_trial(RSVP_T, body, OWNER, RSVP_SUBJECT, thread='ta', quote=quote) == 'done', (body, quote)

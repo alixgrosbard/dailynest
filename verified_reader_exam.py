@@ -61,6 +61,7 @@ import os
 import re
 import sys
 import tempfile
+from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -425,10 +426,38 @@ def _date_state(row):
     return 'to_confirm' if _DATE_UNSURE_RE.search(row['text']) else 'none'
 
 
+_Interval = namedtuple('_Interval', 'all_day start end')
+
+
+def _expected_interval(first, last, want):
+    """The calendar interval the answer key's own facts give, worked out HERE
+    and not by importing calendar_dates.calendar_interval: the exam grades the
+    production helper, so it may not ask the helper for the answer (a helper
+    that shortens a camp would then agree with itself). The rules, from
+    Google Calendar's own all-day convention and the product's decisions:
+
+      * no start clock: an all-day span from `first` through the day AFTER the
+        last day (Google's all-day end is exclusive); no last day is one day.
+      * a start clock and a later last DATE: the same all-day span (a clock on
+        the first day does not make a five-day camp a one-hour event).
+      * a start clock and no later last day: a timed event, one hour long.
+
+    `first` is a date, `last` an ISO date string or '', `want` minutes since
+    midnight or None. Returns (all_day, start, end); an all-day start and end
+    are ISO dates, a timed one is a datetime pair."""
+    end_day = date.fromisoformat(last) if last else first
+    if end_day < first:
+        end_day = first
+    if want is None or end_day > first:
+        return _Interval(True, first.isoformat(), (end_day + timedelta(days=1)).isoformat())
+    start = datetime.combine(first, datetime.min.time()) + timedelta(minutes=want)
+    return _Interval(False, start, start + timedelta(hours=1))
+
+
 def _calendar_interval_problem(exp, row, days_ok):
     """The "+ Calendar" link must equal, exactly, the interval the answer key's
-    own facts give, computed by calendar_dates.calendar_interval (the one rule
-    every outbound calendar path uses). Google's all-day end is exclusive, so
+    own facts give, computed independently of the production helper by
+    `_expected_interval` above. Google's all-day end is exclusive, so
     a Nov 2-6 camp is 20261102/20261107 whether or not it has a start clock
     (a start clock with only a last DATE is the same all-day span), and a
     single day Nov 2 is 20261102/20261103. A timed single-day item is its
@@ -440,14 +469,10 @@ def _calendar_interval_problem(exp, row, days_ok):
         return ''
     if ce is None:
         return f'the calendar link starts {cs.isoformat()} and has no end day'
-    from calendar_dates import calendar_interval
     first = date.fromisoformat(exp['date']) if exp.get('date') else cs
     last = exp.get('end') or ''
     want = _clock_of(exp.get('link_time') or exp.get('time_has') or '')
-    if want is None:
-        iv = calendar_interval(first.isoformat(), last, True)
-    else:
-        iv = calendar_interval(f'{first.isoformat()} {want // 60:02d}:{want % 60:02d}', last, False)
+    iv = _expected_interval(first, last, want)
     st, et = row.get('cal_start_t'), row.get('cal_end_t')
     if iv.all_day:
         if st is not None or et is not None:
