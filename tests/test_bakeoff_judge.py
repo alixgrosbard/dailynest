@@ -2455,14 +2455,20 @@ def test_an_audit_that_raises_means_the_simple_letter_is_not_a_pass(
         def get_user_digest_history(self, uid, limit=1):
             return []
 
+    # The concert is always a week out, so the letter never drops it as
+    # already past (a fixed Oct 29 date started failing on Oct 30).
+    import datetime as _dt
+    day = _dt.date.today() + _dt.timedelta(days=7)
+    sent_day = _dt.date.today() - _dt.timedelta(days=2)
+    spoken = '%s, %s %d' % (day.strftime('%A'), day.strftime('%b'), day.day)
     concert = _email(1, subject='Fall concert', body=(
-        'The fall concert is Thursday, Oct 29 at 7:00 PM in the '
-        'Auditorium.'), sent='Tue, 20 Oct 2026 11:00:00 -0400')
+        'The fall concert is %s at 7:00 PM in the Auditorium.' % spoken),
+        sent=sent_day.strftime('%a, %d %b %Y 11:00:00 -0400'))
     reply = json.dumps({'items': [{
         'kind': 'event', 'title': 'Fall Concert', 'kid': 'Lucie',
-        'date': '2026-10-29', 'time': '7:00 PM', 'place': 'Auditorium',
+        'date': day.isoformat(), 'time': '7:00 PM', 'place': 'Auditorium',
         'note': '', 'email': 1, 'role': 'event_day', 'status': 'current',
-        'date_quote': 'The fall concert is Thursday, Oct 29 at 7:00 PM'}]})
+        'date_quote': 'The fall concert is %s at 7:00 PM' % spoken}]})
     monkeypatch.setattr(od, '_oneshot_client', lambda m: _FakeJudge(reply))
     monkeypatch.setattr(od, '_oneshot_model', lambda m: 'fake')
     monkeypatch.setattr(od, '_messages_create',
@@ -2482,7 +2488,7 @@ def test_an_audit_that_raises_means_the_simple_letter_is_not_a_pass(
         lambda *a, **k: {'_shadow_html': '<html/>', 'events': [],
                          'action_items': [], '_email_count': 1})
     monkeypatch.setattr(od, 'bakeoff_final_rows', lambda *a, **k: [
-        _row('Fall Concert', date='2026-10-29', time='7:00 PM',
+        _row('Fall Concert', date=day.isoformat(), time='7:00 PM',
              source_id='g1')])
     monkeypatch.setattr(od, 'bakeoff_rows', lambda html: [
         {'title': 'Fall Concert', 'child': '', 'time': '7:00 PM',
