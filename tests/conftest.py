@@ -233,6 +233,22 @@ def _ensure_mock_module(name):
     return mock
 
 
+# The live-writer gate must call the installed SDK, never the unit-test mock.
+# Import it before the mock list (and before mocked SDK dependencies).
+if os.environ.get('LETTER_FACTS_LIVE_WRITER') == '1':
+    try:
+        import anthropic as _live_anthropic
+    except ImportError as exc:
+        raise RuntimeError(
+            'LETTER_FACTS_LIVE_WRITER=1 requires the installed anthropic SDK; '
+            'live writer checks cannot use a mock.') from exc
+    if (not isinstance(_live_anthropic, types.ModuleType)
+            or not isinstance(getattr(_live_anthropic, 'Anthropic', None), type)):
+        raise RuntimeError(
+            'LETTER_FACTS_LIVE_WRITER=1 requires the real anthropic SDK; '
+            'anthropic is already mocked.')
+
+
 _MISSING_MODULES = [
     # google namespace
     "google",
