@@ -560,7 +560,7 @@ def slot_and_release_at_for(user, now=None):
         if prebuild_enabled() and user_on_prebuild(user):
             release = now + timedelta(seconds=RELEASE_DELAY_SECONDS)
         else:
-            intended_slot = slot + timedelta(days=1)
+            intended_slot = digest_recovery.next_day_slot_local(user, slot)
             release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
     else:
         release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)

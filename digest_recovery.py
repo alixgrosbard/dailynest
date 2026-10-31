@@ -213,7 +213,37 @@ def scheduled_send_local(user, now):
     except (TypeError, ValueError):
         hour, minute = 7, 0
     local = now.astimezone(tz)
-    return local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return localize_wall(tz, local.date(), hour, minute)
+
+
+def localize_wall(tz, day, hour, minute=0):
+    """The wall-clock time `hour:minute` on `day` in `tz`, with the offset
+    that applies ON THAT DAY.
+
+    pytz's ``datetime.replace`` / ``+ timedelta(days=1)`` keep the offset of
+    the datetime they start from, so on a clock-change day a slot built off
+    an earlier moment is an hour out (07:00-04:00 is 06:00 EST). Localizing
+    the naive wall time picks the right offset. A time that does not exist
+    (spring forward) lands an hour later, a time that happens twice (fall
+    back) takes the second, standard-time pass."""
+    naive = datetime(day.year, day.month, day.day, hour, minute)
+    try:
+        return tz.localize(naive, is_dst=None)
+    except Exception:
+        # pytz.AmbiguousTimeError / NonExistentTimeError: is_dst=False is
+        # the standard-time reading; normalize() moves a nonexistent time
+        # forward onto the real clock.
+        return tz.normalize(tz.localize(naive, is_dst=False))
+
+
+def next_day_slot_local(user, slot):
+    """The same wall-clock slot on the next local day, re-localized so a
+    clock change between the two days moves the offset, not the hour.
+    `slot` is an aware datetime (normally from scheduled_send_local)."""
+    tz = _tz(user)
+    local = slot.astimezone(tz)
+    return localize_wall(tz, local.date() + timedelta(days=1),
+                         local.hour, local.minute)
 
 
 def send_time_passed(user, now):

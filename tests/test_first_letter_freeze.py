@@ -367,7 +367,8 @@ class TestEligibility:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
-            slot = slot + timedelta(days=1)
+            slot = digest_recovery.scheduled_send_local(
+                user, now + timedelta(days=1))
         return (slot - timedelta(minutes=minutes_before)) \
             .astimezone(timezone.utc)
 
@@ -1153,7 +1154,8 @@ class TestDiscardLever:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
-            slot += timedelta(days=1)
+            slot = digest_recovery.scheduled_send_local(
+                user, now + timedelta(days=1))
         now = (slot - timedelta(hours=2)).astimezone(timezone.utc)
         hid = _park(
             db, uid, 'frozen@example.com',
@@ -1324,7 +1326,8 @@ class TestPrebuild:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
-            slot = slot + timedelta(days=1)
+            slot = digest_recovery.scheduled_send_local(
+                user, now + timedelta(days=1))
         return (slot - timedelta(minutes=minutes_before)) \
             .astimezone(timezone.utc)
 

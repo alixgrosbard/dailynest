@@ -390,7 +390,7 @@ def _scheduled_letter_day(db, user_id, now=None):
     user = db.get_user(user_id) or {}
     slot = digest_recovery.scheduled_send_local(user, now)
     if slot <= now.astimezone(slot.tzinfo):
-        slot = slot + timedelta(days=1)
+        slot = digest_recovery.next_day_slot_local(user, slot)
     return slot.strftime('%Y-%m-%d')
 
 
