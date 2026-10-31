@@ -16,8 +16,12 @@ def sender(monkeypatch):
 
 
 def _links(rendered):
-    return [(html.unescape(label), html.unescape(url)) for url, label in
-            re.findall(r'<a href="([^"]+)" class="dn-quiet-link">([^<]+)</a>', rendered)]
+    # +Calendar, the Did it button and the gray links carry their own
+    # classes since the 2026-10-29 button redesign; "Did it ✓" reads as Did it.
+    return [(html.unescape(label).replace(' \u2713', ''), html.unescape(url))
+            for url, label in re.findall(
+                r'<a href="([^"]+)" class="dn-(?:quiet-link|cal-link|did-it)">'
+                r'([^<]+)</a>', rendered)]
 
 
 def _row(**changes):
@@ -33,7 +37,8 @@ def _row(**changes):
 @pytest.mark.parametrize('kind,todo,expected', [
     ('event', False, ['+Calendar', 'See email', 'Hide']),
     ('action', False, ['+Calendar', 'See email', 'Hide']),
-    ('action', True, ['+Calendar', 'See email', 'Hide', 'Did it']),
+    # Did it leads as its own button (founder 2026-10-31).
+    ('action', True, ['Did it', '+Calendar', 'See email', 'Hide']),
 ])
 def test_row_controls_match_section_and_order(sender, kind, todo, expected):
     links = _links(sender._v2_one_brain_row(_row(), kind, todo=todo))
@@ -208,7 +213,7 @@ def test_event_control_contract_ignores_flags_source_and_state(
         source=source, source_label='View school calendar',
         source_url='https://school.example/calendar', _state_status=state), 'event')
     controls = BeautifulSoup(rendered, 'html.parser').select(
-        'a.dn-quiet-link, [aria-disabled="true"]')
+        'a.dn-quiet-link, a.dn-cal-link, a.dn-did-it, [aria-disabled="true"]')
     expected_source = 'See source' if source == 'school_calendar' else 'See email'
     assert [control.get_text() for control in controls] == [
         '+Calendar', expected_source, 'Hide']
