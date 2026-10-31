@@ -1236,7 +1236,7 @@ def test_unfinished_task_survives_next_day_in_html_links_and_controls(tmp_path):
         assert calendar['text'] == ['Pay on site for the inspection']
         assert calendar['dates'] == ['20261020/20261021']
         assert source_id in links['See email']
-        assert original_id in links['Did it']
+        assert original_id in links['Did it \u2713']
         assert original_id in links['Hide']
         assert data['action_items'][0]['_action_id'] == original_id
         assert data['action_items'][0]['source_email_id'] == original_source
