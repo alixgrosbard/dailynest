@@ -236,12 +236,14 @@ class TestServerErrorKeepsSignupProgress:
 # ------------------------------------------------- 3. Google above the fold
 
 class TestConnectButtonComesFirst:
-    def test_on_google_button_sits_above_the_animation(self, client, on):
+    def test_on_google_button_precedes_secondary_kid_details(self, client, on):
         _type_kid(client)
         html = _body(client.get('/onboard/connect', headers={'User-Agent': CHROME}))
-        assert html.count('Continue with Google') == 1
-        assert html.index('Continue with Google') < html.index('sv2a-card')
-        assert html.index('Maya') < html.index('Continue with Google')
+        assert html.count('class="connect-primary"') == 1
+        assert 'sv2a-card' not in html
+        assert html.index('SAMPLE · NOT YOUR INBOX') < html.index('class="connect-primary"')
+        assert html.index('class="connect-primary"') < html.index('Maya')
+        assert 'href="/auth/google" class="connect-primary"' in html
 
     def test_off_page_keeps_one_google_button_after_the_note(self, client):
         client.post('/onboard/kids', data={'name': 'Emma', 'school': 'PS 234',
