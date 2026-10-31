@@ -123,6 +123,68 @@ def test_recovery_consent_isolated_from_earlier_same_day_episode():
     assert row['messages'][0]['account_bound_button_visit_at'] is None
 
 
+@pytest.mark.parametrize('episode',['synthetic-disconnect-episode','2026-11-10'])
+def test_legacy_reconnect_receipt_is_visible_without_renewal_consent_attribution(episode):
+    data = source()
+    sent(data, 'reconnect', 'reconnect_1', episode, provider='legacy-provider')
+    data['sends'][0].update(template_version='reconnect_v1', trigger='reauth')
+    data['events'] = [
+        {'resend_message_id': 'legacy-provider', 'user_id': 'u1',
+         'recipient_email': 'parent@example.com', 'event_type': 'email.delivered',
+         'occurred_at': '2026-10-14T14:00:02Z'},
+        {'resend_message_id': 'legacy-provider', 'user_id': 'u1',
+         'recipient_email': 'parent@example.com', 'event_type': 'email.clicked',
+         'occurred_at': '2026-10-14T14:00:03Z'},
+    ]
+    data['cycles'] = [{'user_id': 'u1', 'expiry_date': '2026-11-10',
+                       'link_opened_at': '2026-10-15T12:00:00Z',
+                       'consent_completed_at': '2026-10-15T12:01:00Z'}]
+    row = build(data)['rows'][0]
+    assert len(row['messages']) == 1
+    message = row['messages'][0]
+    assert (message['campaign'], message['stage'], message['episode_id']) == (
+        'reconnect', 'reconnect_1', episode)
+    assert message['template_version'] == 'reconnect_v1'
+    assert message['trigger'] == 'reauth'
+    assert message['sent_at'] == '2026-10-14T14:00:00Z'
+    assert message['status'] == 'sent'
+    assert message['provider_delivery']['delivered_at'] == '2026-10-14T14:00:02Z'
+    assert message['engagement']['reported_all_link_clicks'] == 1
+    assert message['account_bound_button_visit_at'] is None
+    assert message['bound_consent_completed_at'] is None
+    assert message['button_visit_scope'] == 'unattributed_legacy_episode'
+    assert row['consent_history'][0]['completed_at'] == '2026-10-15T12:01:00Z'
+    assert data['sends'][0]['campaign'] == 'reconnect'
+
+
+def test_loader_includes_only_account_matched_legacy_provider_evidence(temp_db):
+    from gmail_renewal_customer_tracker import build_customer_tracker, load_customer_tracker_source
+    uid = temp_db.create_user('synthetic@example.com', 'google-synthetic')
+    other = temp_db.create_user('other@example.com', 'google-other')
+    temp_db.insert_lifecycle_send(id='legacy-send', user_id=uid, campaign='reconnect',
+        step='reconnect_1', episode_id='synthetic-disconnect-episode', send_status='sent',
+        provider_message_id='legacy-provider', template_version='reconnect_v1',
+        trigger='reauth', created_at='2026-10-14T14:00:00Z')
+    with temp_db._connection() as conn:
+        conn.execute("UPDATE users SET onboarding_complete=1, stripe_subscription_id='sub_synthetic', created_at='2026-05-10T12:00:00Z', reauth_required_at='2026-10-14T13:00:00Z' WHERE id=?", (uid,))
+        conn.executemany("INSERT INTO email_events(event_type,resend_message_id,user_id,recipient_email,occurred_at) VALUES(?,'legacy-provider',?,?,?)", [
+            ('email.delivered', uid, 'synthetic@example.com', '2026-10-14T14:00:02Z'),
+            ('email.opened', other, 'synthetic@example.com', '2026-10-14T14:00:03Z'),
+            ('email.clicked', uid, 'other@example.com', '2026-10-14T14:00:04Z'),
+        ])
+    snapshot = load_customer_tracker_source(temp_db)
+    assert any(event['resend_message_id'] == 'legacy-provider' for event in snapshot['events'])
+    row = next(row for row in build_customer_tracker(snapshot, now=NOW)['rows'] if row['user_id'] == uid)
+    message = row['messages'][0]
+    assert message['provider_message_id'] == 'legacy-provider'
+    assert message['provider_delivery']['event_counts'] == {'email.delivered': 1}
+    assert message['engagement']['reported_opens'] is None
+    assert message['engagement']['reported_all_link_clicks'] is None
+    assert message['bound_consent_completed_at'] is None
+    # Existing fourteen-day legacy spacing remains in the real sender preview.
+    assert row['next_plan']['local_send_at'].startswith('2026-10-28T10:00:00')
+
+
 def test_weekend_preview_keeps_unresolved_help_due():
     data = source()
     data['users'][0]['reauth_required_at'] = '2026-10-20T14:00:00Z'
@@ -251,7 +313,7 @@ def test_select_only_loader_all_accounts_matches_sender_entitlement_and_plan(tmp
         conn.execute("UPDATE users SET is_active=0,reauth_required_at='2026-10-20T12:00:00Z' WHERE id=?", (inactive,))
         conn.execute("INSERT INTO digest_history(user_id,sent_at,resend_message_id) VALUES(?, ?, ?)",
                      (uid, '2026-10-25T12:00:00Z', 'synthetic-brief'))
-        conn.execute("INSERT INTO email_events(event_type,resend_message_id,user_id) VALUES('email.delivered',?,?)",
+        conn.execute("INSERT INTO email_events(event_type,resend_message_id,user_id,occurred_at) VALUES('email.delivered',?,?,'2026-10-25T12:00:01Z')",
                      ('synthetic-brief', uid))
     queries = []
     from contextlib import contextmanager

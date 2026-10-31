@@ -1277,7 +1277,10 @@ class PostgresDatabase:
         if bool(row[0]):
             return True
         user = self.get_user(user_id)
-        return bool(user and complimentary.is_complimentary(user.get('email')))
+        if user and complimentary.is_complimentary(user.get('email')):
+            return True
+        from outreach_service import read_current_reader_service
+        return read_current_reader_service(self, user)
 
     def find_gmail_renewal_send(self, user_id: str, step: str,
                               expiry_date: str) -> Optional[Dict]:

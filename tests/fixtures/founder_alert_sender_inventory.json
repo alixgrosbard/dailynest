@@ -468,6 +468,14 @@
       "policy": "Automatic customer renewal notice only within the account's local 10 a.m. window. Recheck service, Gmail connection, opt-out, prior consent, stage approval and duplicate receipt before using the account-specific link; hold uncertain provider outcomes for review. Never send to the founder as an alert."
     },
     {
+      "module": "gmail_renewal_personal_help.py",
+      "qualname": "deliver_personal_help",
+      "callee": "send_customer_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Deliberately approved, single-recipient personal Gmail reconnection help TO the frozen customer, never a founder alert or manual test. Default preview is read-only; execution requires the exact approved account/episode, recipient, manifest and copy hashes, fresh consent/opt-out/suppression/service checks, permanent-campaign recovery ownership, local business-day 10 a.m., 24-hour spacing and no imminent approved reminder. Shared access reservation, immutable help receipt and stable provider idempotency hold uncertain outcomes for review without blind retry. Manual admin/QA access sends must not run concurrently; help outcomes appear in existing customer history and the ordinary founder recap, without sending a separate founder incident alert."
+    },
+    {
       "module": "letter_change_alarm.py",
       "qualname": "run_alarm_tick",
       "callee": "send_alert_email",

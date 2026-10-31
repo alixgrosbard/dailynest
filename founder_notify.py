@@ -127,9 +127,150 @@ def _safe(value):
     return html.escape(str(value or ''), quote=True)
 
 
-def recovery_plan(db, user, status):
+def _account_access_evidence(db, user):
+    """Account-only metadata SELECTs; no token values, URLs or provider calls."""
+    from gmail_renewal_customer_tracker import _begin_consistent_read
+    uid = user['id']
+    def read(conn, sql):
+        cursor = conn.execute(sql, (uid,))
+        keys = [column[0] for column in cursor.description]
+        return [dict(zip(keys, row)) for row in cursor.fetchall()]
+    with db._connection() as conn:
+        _begin_consistent_read(conn, 'postgres' if getattr(db, 'dsn', None) else 'sqlite')
+        sends = read(conn, """SELECT campaign,step,episode_id,send_status,
+            provider_message_id,created_at FROM lifecycle_sends WHERE user_id=?
+            AND campaign IN ('gmail_renewal','gmail_renewal_recovery',
+            'gmail_renewal_personal_help','reconnect','gmail_access_reservation')
+            ORDER BY created_at, campaign, step""")
+        events = read(conn, """SELECT e.resend_message_id,e.user_id,e.recipient_email,
+            e.event_type,e.occurred_at FROM email_events e WHERE EXISTS
+            (SELECT 1 FROM lifecycle_sends s WHERE s.user_id=?
+             AND s.provider_message_id=e.resend_message_id)""")
+        completed = read(conn, """SELECT expiry_date,consent_completed_at
+            FROM gmail_renewal_outreach WHERE user_id=?""")
+        # Keep the two completion tables independent, with the same account bind.
+        cursor = conn.execute('SELECT expiry_date,consent_completed_at FROM gmail_renewal_cycles WHERE user_id=?', (uid,))
+        completed += [dict(zip(('expiry_date','consent_completed_at'), row)) for row in cursor.fetchall()]
+    return sends, events, completed
+
+
+def _established_recovery_plan(db, user, now):
+    """Explain this account's actual writers without executing their send paths."""
+    import lifecycle
+    import gmail_access_delivery as delivery
+    import gmail_renewal_outreach as renewal
+    from gmail_renewal_customer_tracker import _event_matches_account
+    user = db.get_user(user['id'])
+    if not user:
+        raise ValueError('account unavailable')
+    sends, events, completed = _account_access_evidence(db, user)
+    event = delivery.timestamp(user.get('reauth_required_at'))
+    episode = str(user.get('reauth_required_at') or '')
+    if not event:
+        return ('Current disconnect episode is unverified. DailyNest operations must '
+                'review the account before any recovery action; no send is promised.')
+    try:
+        zone = ZoneInfo(user.get('timezone') or '')
+        zone_note = ''
+    except (ValueError, KeyError):
+        # These legacy writers explicitly use New York for absent/invalid zones.
+        zone = _ET
+        zone_note = ' Legacy timing uses its New York fallback; the account timezone needs review.'
+    local = now.astimezone(zone)
+    lines = []
+    mail = [s for s in sends if s['campaign'] != delivery.CAMPAIGN]
+    if not mail:
+        lines.append('No prior access-email receipt recorded.')
+    labels = {'gmail_renewal':'preventive renewal', 'gmail_renewal_recovery':'renewal recovery',
+              'gmail_renewal_personal_help':'personal help', 'reconnect':'legacy reconnect'}
+    for row in mail:
+        accepted = row.get('send_status') == 'sent' and bool(row.get('provider_message_id'))
+        matched = [e for e in events if e.get('resend_message_id') == row.get('provider_message_id')
+                   and row.get('provider_message_id') and _event_matches_account(e,user['id'],user.get('email'))
+                   and delivery.timestamp(e.get('occurred_at')) is not None
+                   and delivery.timestamp(e['occurred_at']) <= now]
+        delivered = any(e.get('event_type') == 'email.delivered' for e in matched)
+        failed = sorted({str(e['event_type']) for e in matched if e.get('event_type') in ('email.failed','email.bounced','email.complained')})
+        opened = sum(e.get('event_type') == 'email.opened' for e in matched)
+        clicked = sum(e.get('event_type') == 'email.clicked' for e in matched)
+        at = delivery.timestamp(row.get('created_at'))
+        when = _et_stamp(at) if at else 'time unverified'
+        proof = 'provider accepted' if accepted else f"{row.get('send_status') or 'unknown'} record; provider acceptance unconfirmed"
+        lines.append(f"Previous access message: {labels[row['campaign']]} {row['step']} at {when}; {proof}; "
+                     f"{'delivery confirmed' if delivered else 'delivery unmeasured'}; "
+                     f"reported opens: {opened or 'unmeasured'}; reported link clicks: {clicked or 'unmeasured'}."
+                     + (f" Failure evidence: {', '.join(failed)}." if failed else ''))
+    if any(s['campaign']=='reconnect' and s.get('send_status')=='sent' and not s.get('provider_message_id') for s in mail):
+        lines.append('A Gmail reconnect reminder was submitted according to the legacy record; delivery is unconfirmed.')
+    current = [s for s in mail if s['campaign'] in ('gmail_renewal_recovery','gmail_renewal_personal_help','reconnect')
+               and str(s.get('episode_id') or '') == (str(user.get('reconnect_episode_id') or episode) if s['campaign']=='reconnect' else episode)
+               and delivery.timestamp(s.get('created_at')) and event <= delivery.timestamp(s['created_at']) <= now]
+    accepted = sum(s.get('send_status') == 'sent' and bool(s.get('provider_message_id')) for s in current)
+    lines.append(f'Provider-accepted reconnect messages for this disconnect episode: {accepted}.' if accepted else
+                 'No provider-accepted reconnect for this disconnect episode.')
+    expiry = event.astimezone(zone).date().isoformat()
+    callbacks = [delivery.timestamp(c.get('consent_completed_at')) for c in completed if str(c.get('expiry_date'))==expiry]
+    callbacks = [c for c in callbacks if c and event <= c <= now]
+    lines.append('Bound completion recorded for this disconnect episode at '+_et_stamp(max(callbacks))+'.' if callbacks else
+                 'No bound completion recorded for this disconnect episode. Opens and clicks do not prove completion.')
+    owned = renewal.owns_recovery(db,user)
+    if owned:
+        lines.append('Renewal recovery owns this account; legacy automatic reconnect is suppressed.')
+        base = local.date() + timedelta(days=bool(local.hour > 10 or local.hour==10 and local.minute >= renewal.SEND_MINUTE_LIMIT))
+        state = renewal._recovery_state(db,user,base,now)
+        holds = [state['hold_reason']] if state['hold_reason'] else []
+        shared = next((s for s in sends if s['campaign']==delivery.CAMPAIGN),None)
+        if shared and shared['send_status'] in ('claimed','unknown'):
+            holds.append('access_reservation_needs_review')
+        # The real writer claims this same account-wide slot after its preview.
+        with db._connection() as conn:
+            guard = delivery.history_hold(delivery.access_history(conn,user['id']),now)
+        if guard:
+            holds.append(guard)
+        if holds:
+            lines.append('Next recovery held: '+', '.join(dict.fromkeys(holds))+'.')
+        elif state['stage']:
+            day = renewal.next_business_day(max(base,state['due']))
+            at = datetime.combine(day,datetime.min.time().replace(hour=10),zone)
+            lines.append(f"Next conditional renewal recovery {state['stage']}: {_et_stamp(at)}, "
+                         '10:00 through 10:09 recipient local time on an allowed business day; not a scheduled send. Fresh checks run at send time.')
+        else:
+            lines.append('No further automatic recovery stage is currently due.')
+    else:
+        reason = 'service_not_active' if not db.has_continuing_service_for_outreach(user['id']) else 'automation_disabled_or_identity_not_owned'
+        lines.append('Renewal recovery does not own this account: '+reason+'.')
+        money = lifecycle.money_protection_enabled()
+        from email_service import reauth_rescue_enabled, reauth_rescue_allows
+        enabled = money or reauth_rescue_enabled() and reauth_rescue_allows(user.get('email'))
+        legacy_stamp = delivery.timestamp(user.get('reauth_email_sent_at'))
+        if legacy_stamp and legacy_stamp >= event and not money:
+            lines.append('A Gmail reconnect reminder was submitted according to the legacy timestamp; delivery is unconfirmed. Automatic reminders have stopped.')
+        elif not enabled:
+            lines.append('Legacy reconnect route held: disabled or this account is outside its named list.')
+        elif lifecycle._inactive(user) or lifecycle._non_gmail_waitlist_opt_out(db,user):
+            lines.append('Legacy reconnect route held: inactive account or non-Gmail opt-out.')
+        elif any(s.get('send_status') in ('claimed','unknown','suppressed') or s.get('send_status')=='sent' and not s.get('provider_message_id') for s in current):
+            lines.append('A Gmail reconnect reminder was submitted or claimed; delivery is unconfirmed. Legacy reconnect route needs receipt review.')
+        else:
+            step = lifecycle.next_reconnect_step(db,user,now=now.replace(tzinfo=None)) if money else 1
+            if step is None:
+                lines.append('Legacy reconnect route is waiting on its existing sequence delay or has stopped; no immediate send is promised.')
+            else:
+                day = local.date()+timedelta(days=local.hour>=12)
+                at = datetime.combine(day,datetime.min.time().replace(hour=10),zone)
+                lines.append(f"Legacy reconnect route: conditional reminder {step}, earliest eligible window {_et_stamp(at)}; "
+                             '10:00 through 11:59 recipient local time, including weekends; not a scheduled send. Fresh route and suppression checks still apply.'+zone_note)
+    lines.append('DailyNest operations owns internal follow-up: verify the next allowed attempt and its delivery, or review the stated hold. This alert requests no founder action.')
+    return ' '.join(lines)
+
+
+def recovery_plan(db, user, status, *, now=None):
     """Snapshot the recovery history and the currently enabled next action."""
     uid = user.get('id')
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc)
 
     def _history(campaign, steps, episode):
         rows = []
@@ -261,9 +402,10 @@ def recovery_plan(db, user, status):
             return 'DailyNest could not verify the Gmail setup reminder history.'
     if status == 'established_disconnected':
         try:
-            return _reconnect_plan()
+            return _established_recovery_plan(db, user, now)
         except Exception:
-            return 'DailyNest could not verify the Gmail reconnect reminder history.'
+            return ('DailyNest could not verify this account recovery history or eligibility. '
+                    'DailyNest operations must review it; no automatic send is promised.')
     return 'DailyNest could not confirm the recovery configuration.'
 
 def build_account_alert(payload):
@@ -344,13 +486,14 @@ def build_account_alert(payload):
                 'bounced': 'The email service reported that it did not reach the customer.',
                 'failed': 'The email service reported that it did not reach the customer.',
             }.get(p.get('delivery_status'), 'Needs review.')))
+    followup_label = 'Internal follow-up' if p.get('followup_owner') else 'What you need to do'
     lines = [
         f"What happened: {happened}",
         f"What DailyNest did: {did}",
         f"Gmail status: {status_label}",
         f"Customer email: {email}",
         f"When: {when}",
-        f"What you need to do: {next_step}",
+        f"{followup_label}: {next_step}",
         f"Work record: {ADMIN_URL}",
     ]
     if kind == 'signup':
@@ -362,7 +505,7 @@ def build_account_alert(payload):
         for label, value in (
             ('What happened', happened), ('What DailyNest did', did),
             ('Gmail status', status_label), ('Customer email', email),
-            ('When', when), ('What you need to do', next_step),
+            ('When', when), (followup_label, next_step),
         ) + tuple(extra))
     html_body = (
         '<div style="font-family:-apple-system,Segoe UI,sans-serif;padding:20px;max-width:560px">'
@@ -605,7 +748,9 @@ def queue_gmail_status_alert(db, user, *, status=None, action=None,
         'user_id': user.get('id') or user.get('email') or 'unknown',
         'kind': 'gmail_status', 'email': user.get('email') or '',
         'display_name': user.get('display_name') or '', 'gmail_status': status,
-        'action': action or recovery_plan(db, user, status), 'next_step': next_step,
+        'action': action or recovery_plan(db, user, status),
+        'next_step': ('DailyNest operations: ' + (next_step or 'Review account-specific holds and verify the next allowed recovery attempt and delivery.') + ' No founder action is requested.' if status == 'established_disconnected' else next_step),
+        'followup_owner': 'DailyNest operations' if status == 'established_disconnected' else None,
     }
     return enqueue_account_alert(db, payload, step='gmail_status',
                                  episode_id=str(episode_id), trigger='gmail_status',

@@ -2444,6 +2444,8 @@ def test_a_zoned_missing_time_is_filled_with_the_converted_clock():
 def test_an_audit_that_raises_means_the_simple_letter_is_not_a_pass(
         monkeypatch):
     import simple_letter as sl
+    # Keep the concert current so this tests audit failure, not past-row removal.
+    monkeypatch.setattr(od, '_family_today_iso', lambda user: '2026-10-28')
 
     class DB:
         def get_user(self, uid):
