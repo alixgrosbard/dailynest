@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
 import threading
+import pytest
 
 NOW=datetime(2026,10,29,14,tzinfo=timezone.utc)
 
@@ -27,14 +28,30 @@ def test_unknown_reservation_never_times_out_into_retry(temp_db):
     assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='help',now=NOW+timedelta(days=30)) is None
 
 
-def test_completed_reservation_spaces_other_campaign_but_not_same_attempt(temp_db):
+@pytest.mark.parametrize('provider_response_at,last_blocked_at,first_allowed_at',[
+    (datetime(2026,10,29,13,59,tzinfo=timezone.utc),
+     datetime(2026,10,30,13,59,59,tzinfo=timezone.utc),
+     datetime(2026,10,30,14,tzinfo=timezone.utc)),
+    (datetime(2026,10,30,14,1,tzinfo=timezone.utc),
+     datetime(2026,10,31,14,0,59,tzinfo=timezone.utc),
+     datetime(2026,10,31,14,1,tzinfo=timezone.utc)),
+],ids=['clock-before-claim','delayed-provider-response'])
+def test_completed_reservation_spaces_other_campaign_but_not_same_attempt(
+        temp_db,monkeypatch,provider_response_at,last_blocked_at,first_allowed_at):
+    import gmail_access_delivery as delivery
     from gmail_access_delivery import claim_access_send,finish_access_send
+    class AcceptedClock(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return provider_response_at.astimezone(tz)
+    monkeypatch.setattr(delivery,'datetime',AcceptedClock)
     uid=temp_db.create_user('synthetic@example.com','google-synthetic')
     claim=claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='automatic',now=NOW)
     assert finish_access_send(temp_db,claim,'sent',provider_message_id='synthetic-provider')
-    assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='help',now=NOW+timedelta(hours=23)) is None
-    assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='automatic',now=NOW+timedelta(days=2)) is None
-    assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='help',now=NOW+timedelta(days=2))
+    # A delayed acceptance extends the hold; a backward clock cannot shorten it.
+    assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='help',now=last_blocked_at) is None
+    assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='automatic',now=NOW+timedelta(days=30)) is None
+    assert claim_access_send(temp_db,user_id=uid,episode_id='episode',attempt_id='help',now=first_allowed_at)
 
 
 def test_historical_uncertain_receipt_blocks_new_writer(temp_db):
@@ -67,9 +84,6 @@ def test_real_automatic_writer_obeys_existing_help_reservation(temp_db,monkeypat
     assert claim_access_send(temp_db,user_id=uid,episode_id='help-episode',attempt_id='help',now=NOW)
     result=automatic.send_due_renewals(temp_db,now=NOW)
     assert result['sent']==0 and result['held']>=1
-
-
-import pytest
 
 
 @pytest.mark.parametrize('status',['claimed','unknown'])
