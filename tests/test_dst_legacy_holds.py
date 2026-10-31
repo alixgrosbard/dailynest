@@ -189,3 +189,19 @@ def test_partial_release_never_takes_the_correction(db, monkeypatch):
     sweep = _Sweep(db, monkeypatch)
     sweep.at(_utc(2026, 11, 1, 11, 1))
     assert all(u is None for u in seen)
+
+
+def test_overdue_check_uses_the_same_correction():
+    """The late-letter guard and the watchdog must not call a legacy hold
+    late an hour before the releaser will actually send it."""
+    import first_letter_freeze as flf
+    from datetime import datetime, timezone
+    user = {'timezone': 'America/New_York', 'digest_time': '07:00'}
+    reason = flf.REASON_PREFIX + '|' + json.dumps({
+        'slot_at': '2026-11-01T11:00:00+00:00',
+        'release_at': '2026-11-01T11:01:00+00:00'})
+    at = datetime(2026, 11, 1, 11, 30, tzinfo=timezone.utc)
+    assert flf.freeze_overdue_by(reason, 15, now=at) is True
+    assert flf.freeze_overdue_by(reason, 15, now=at, user=user) is False
+    later = datetime(2026, 11, 1, 12, 20, tzinfo=timezone.utc)
+    assert flf.freeze_overdue_by(reason, 15, now=later, user=user) is True

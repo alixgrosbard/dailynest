@@ -449,7 +449,16 @@ def freeze_due(reason, now=None, user=None) -> bool:
     return now >= release_at
 
 
-def freeze_overdue_by(reason, minutes, now=None) -> bool:
+def _user_for_dst(db, user_id):
+    """The account row for the clock-change correction, or None (fail-open
+    to the stored release time)."""
+    try:
+        return db.get_user(user_id) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def freeze_overdue_by(reason, minutes, now=None, user=None) -> bool:
     """True when a freeze/advance-snapshot hold's OWN release_at is more
     than `minutes` in the past. Unlike `freeze_due` (which only asks
     "has release started"), this measures HOW overdue a still-unsent
@@ -476,6 +485,16 @@ def freeze_overdue_by(reason, minutes, now=None) -> bool:
             release_at = release_at.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return True
+    if user is not None:
+        # Same clock-change correction as freeze_due, so a legacy hold
+        # parked an hour early is not called late (or discarded) an hour
+        # before the releaser will actually send it.
+        try:
+            corrected = dst_corrected_release_at(freeze_meta(reason), user)
+        except Exception:  # noqa: BLE001
+            corrected = None
+        if corrected is not None:
+            release_at = corrected
     return now > release_at + timedelta(minutes=minutes)
 
 
@@ -1344,7 +1363,9 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
             if (_llg.enabled()
                     and (hold.get('status') or '') == 'held'
                     and freeze_meta(reason).get('release_at')
-                    and freeze_overdue_by(reason, _llg.STALE_PARK_MINUTES)):
+                    and freeze_overdue_by(
+                        reason, _llg.STALE_PARK_MINUTES,
+                        user=_user_for_dst(db, user_id))):
                 if db.transition_held_digest_status(
                         hold.get('id'), 'held', 'superseded'):
                     print(f"[freeze] hold_id={hold.get('id')} discarded: "
