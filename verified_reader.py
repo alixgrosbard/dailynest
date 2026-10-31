@@ -50,6 +50,7 @@ a shadow artifact. Flag ``VERIFIED_READER_SHADOW`` (default OFF).
 `run_step` is the one entry the runner calls. It never raises: it returns a
 report dict, with ``error`` set on failure.
 """
+import copy
 import json
 import math
 import os
@@ -1562,6 +1563,57 @@ def deadline_governed(qr, value, anchor, title=None, ctx=None):
     return False
 
 
+_SENT_END_CHARS = '.!?\n'
+
+
+def _quote_contexts(q, m):
+    """Every place the quote sits in the message's OWN words (subject and body
+    above any quoted reply), each with the sentence or sentences it was cut
+    from: [(sentence text, quote start, quote end)], offsets inside that text.
+    A quote that is a crop of a longer sentence ("by Nov 4") is read in the
+    whole sentence it came from, never alone. Empty when the quote cannot be
+    located (it then proves nothing)."""
+    raw = fresh_text(m)
+    words = [re.escape(w) for w in _flat_raw(q).split()]
+    if not words:
+        return []
+    out = []
+    for hit in re.finditer(r'\s+'.join(words), raw, re.I):
+        start = max(raw.rfind(c, 0, hit.start()) for c in _SENT_END_CHARS) + 1
+        if raw[hit.end() - 1] in _SENT_END_CHARS:
+            end = hit.end()                    # the quote already carries its own full stop
+        else:
+            ends = [e for e in (raw.find(c, hit.end()) for c in _SENT_END_CHARS) if e >= 0]
+            end = (min(ends) + 1) if ends else len(raw)
+        out.append((raw[start:end], hit.start() - start, hit.end() - start))
+    return out
+
+
+def deadline_context_problem(sentence, qa, qb, value, anchor, title=None, ctx=None):
+    """Why a deadline cropped from `sentence` (the quote sits at qa..qb) does
+    not belong to this item ('' when it does). The quote is read in the
+    complete clause AND sentence it was cut from: the deadline cue must govern
+    the day there, the kind of ask must be the item's, and neither may name
+    another event or another session / part of the day / clock time / weekday
+    than the item's own. Cropping the same sentence never changes the answer."""
+    sr = re.sub(r'([A-Za-z])(\d)', r'\1 \2', sentence)
+    lead = len(re.sub(r'([A-Za-z])(\d)', r'\1 \2', sentence[:qa]))
+    trail = len(re.sub(r'([A-Za-z])(\d)', r'\1 \2', sentence[:qb]))
+    mentions = _value_mentions(sr, value, anchor)
+    mine = [x for x in mentions if x[2][0] < trail and lead < x[2][1]] or mentions
+    for cued, clause, (a, b) in mine:
+        if not cued:
+            continue
+        tk, ck = title_kinds(title), evidence_kinds(clause)
+        if tk and ck and not (tk & ck):
+            continue
+        if title and _clause_is_another_event(title, clause, sr, ctx, anchor):
+            continue
+        return ''
+    return (f'date {value} is not the deadline of this item in the sentence the quote was cut from '
+            '(no deadline cue governs it there, or it is about another event or occurrence)')
+
+
 def fresh_text(m):
     """Everything the message says in its own voice: its subject and the body
     above any quoted reply (an attachment's text counts), without "> " lines
@@ -1725,6 +1777,15 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
                 return False, 'deadline quote has no deadline word', None
             if not deadline_governed(qr, value, anchor, title=title, ctx=ctx):
                 return False, f'date {value} is not the deadline in the quote (no deadline cue governs it)', None
+            # The quote may be a crop ("by Nov 4"): read it in every place it sits in the
+            # message's own words, as part of the whole sentence it was cut from.
+            places = _quote_contexts(q, m)
+            if not places:
+                return False, 'the deadline quote could not be located in the message\'s own words', None
+            for sent_, qa_, qb_ in places:
+                why_ctx = deadline_context_problem(sent_, qa_, qb_, value, anchor, title=title, ctx=ctx)
+                if why_ctx:
+                    return False, why_ctx, None
             why_msg = deadline_message_problem(m, value, anchor, event_days)
             if why_msg:
                 return False, why_msg, None
@@ -2313,7 +2374,8 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     log = {'blanked': [], 'rejected': [], 'new': [], 'updated': [], 'closed': [], 'moves': [],
            'same_as': [], 'omitted_open': [], 'undecided_new_msgs': [], 'possible_dup': [],
            'weak_skips': [], 'unsure_moves': [], 'kid_blanked': [], 'corrected': [],
-           'resurfaced': [], 'decided': [], 'conflicts': [], 'wording_stripped': [], 'close_refused': []}
+           'resurfaced': [], 'decided': [], 'conflicts': [], 'wording_stripped': [], 'close_refused': [],
+           'kind_change_refused': []}
     nlabel = {}
     seen_refs = set()
     touched = set()                    # ids of items created or updated this run
@@ -2609,6 +2671,14 @@ def _says_cancelled(q, m=None, item=None, ctx=None):
     return True
 
 
+def is_obligation(item):
+    """True when this item is something the family has to DO: a to-do, or an
+    item that was ever stored as one (`obligation`, stamped the day it is
+    created). Rule A reads this, never the kind field alone, so no route can
+    turn a required form into something a cancellation may remove."""
+    return item.get('kind') == 'todo' or bool(item.get('obligation'))
+
+
 def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     """RULE A. Mail never closes a to-do: not a school receipt, not the
     parent's own sent reply, not an "unsubscribe". Only the parent's Done or
@@ -2621,10 +2691,10 @@ def _apply_close(store, a, ref, act, imap, mmap, corpus, ctx, today, log):
     if item is None:
         log['rejected'].append((ref, f'{act} of an unknown item'))
         return
-    if act != 'cancel' or item.get('kind') == 'todo':
+    if act != 'cancel' or is_obligation(item):
         log['close_refused'].append((item['title'], act))
         log['rejected'].append((item['title'], f'obligation_close_refused: mail does not {act} a '
-                                f'{"to-do" if item.get("kind") == "todo" else "item"}; it stays open'))
+                                f'{"to-do" if is_obligation(item) else "item"}; it stays open'))
         return
     ev = (a.get('evidence') or {}).get('status')
     ev = ev if isinstance(ev, dict) else {}
@@ -2880,25 +2950,45 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
             iid = f"it{store['next_id']:04d}"
             store['next_id'] += 1
     srcs_before = set((old or {}).get('sources', []))
-    rec = {'id': iid, 'kind': a.get('kind') or (old or {}).get('kind') or 'event', 'title': title,
-           'kid': kid, 'status': 'open', 'certainty': certainty, 'facts': facts,
-           'deadline_type': deadline_type, 'event_of': a.get('event_of') or (old or {}).get('event_of'),
-           'note': note, 'sources': list(srcs_before), 'source_roles': dict((old or {}).get('source_roles') or {}),
-           'first_seen': (old or {}).get('first_seen', today), 'updated': today, 'moves': moves,
-           'flags': (dict(flags, conflicts=conflicts) if conflicts
-                     else {k: v for k, v in flags.items() if k != 'conflicts'}),
-           'history': list((old or {}).get('history') or []) + [{'on': today, 'action': 'update' if old else 'new'}]}
+    # An item's kind is fixed the day it is stored: a mail update may add facts
+    # to it but never turn a to-do into an event (or back), so Rule A's
+    # protection of a required form cannot be walked around by reclassifying it.
+    old_kind = (old or {}).get('kind') if (old or {}).get('kind') in ('event', 'todo') else None
+    if old_kind and a.get('kind') and a['kind'] != old_kind:
+        log['kind_change_refused'].append((title, old_kind, a['kind']))
+        log['rejected'].append((title, f"kind_change_refused: an item stays a {old_kind}; "
+                                       f"the {a['kind']} reading was not applied"))
+    kind = old_kind or a.get('kind') or 'event'
+    # An update is merged INTO the stored record: every field the parent owns
+    # (her Hide / Done, the days she skipped on a weekly series, undo marks) and
+    # anything else this function does not deliberately change comes through
+    # untouched, so an ordinary reminder can never erase her choice.
+    rec = copy.deepcopy(old) if old else {}
+    rec.pop('resurfaced', None)
+    rec.update({
+        'id': iid, 'kind': kind, 'title': title, 'kid': kid, 'status': 'open', 'certainty': certainty,
+        'facts': facts, 'deadline_type': deadline_type, 'event_of': a.get('event_of') or (old or {}).get('event_of'),
+        'note': note, 'sources': list(srcs_before), 'source_roles': dict((old or {}).get('source_roles') or {}),
+        'first_seen': (old or {}).get('first_seen', today), 'updated': today, 'moves': moves,
+        'flags': (dict(flags, conflicts=conflicts) if conflicts
+                  else {k: v for k, v in flags.items() if k != 'conflicts'}),
+        'history': list((old or {}).get('history') or []) + [{'on': today, 'action': 'update' if old else 'new'}]})
+    if kind == 'todo' or (old or {}).get('obligation'):
+        rec['obligation'] = True
     if old and old['status'] == 'hidden' and any(m['on'] == today for m in moves):
+        # Deliberate transition: a newer email MOVED a hidden item, so it comes back.
         rec['resurfaced'] = True
         rec['closed_by'] = None
+        rec.pop('closed_on', None)
+        rec.pop('parent_action', None)
         log['resurfaced'].append(title)
     elif old and old['status'] == 'hidden':
-        rec['status'] = 'hidden'              # a parent's Hide wins
-        rec['closed_by'] = old.get('closed_by')
-        rec['closed_on'] = old.get('closed_on')
-    if old and old['status'] == 'expired' and item_over(rec, date.fromisoformat(today), store.get('items')):
+        rec['status'] = 'hidden'              # a parent's Hide wins (closed_by / closed_on / parent_action kept)
+    elif old and old['status'] == 'expired' and item_over(rec, date.fromisoformat(today), store.get('items')):
         rec['status'] = 'expired'
-        rec['closed_on'] = old.get('closed_on')
+    elif old and old['status'] == 'expired':
+        rec.pop('closed_on', None)            # no longer over: it is open again
+        rec.pop('closed_by', None)
     for fld, f in facts.items():
         if f and f.get('msg_id') and f['msg_id'] not in srcs_before:
             _add_source(rec, f['msg_id'], 'origin' if not srcs_before and not rec['sources'] else 'update')
@@ -4132,7 +4222,7 @@ def _apply_report(report, log):
     for key in ('new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup',
                 'undecided_new_msgs', 'unsure_moves', 'weak_skips',
                 'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped',
-                'close_refused'):
+                'close_refused', 'kind_change_refused'):
         report[key] = len(log.get(key) or [])
     report['blanked'] = [list(map(str, b)) for b in (log.get('blanked') or [])][:60]
     report['rejected'] = [list(map(str, b)) for b in (log.get('rejected') or [])][:60]
@@ -4671,7 +4761,7 @@ _REPORT_KEEP = (
     'flagged_unreadable', 'thread_context', 'fetch_failed', 'flagged_fetch_failed', 'dry_run', 'skipped', 'reader', 'gather',
     'new', 'updated', 'closed', 'moves', 'same_as', 'possible_dup', 'undecided_new_msgs', 'unsure_moves',
     'weak_skips', 'resurfaced', 'kid_blanked', 'corrected', 'conflicts', 'wording_stripped', 'close_refused',
-    'accounting', 'rerender', 'store', 'store_after')
+    'kind_change_refused', 'accounting', 'rerender', 'store', 'store_after')
 
 
 def scrub_report(report):

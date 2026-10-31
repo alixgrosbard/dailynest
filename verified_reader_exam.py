@@ -756,6 +756,15 @@ def _run_path(scenario, stop_day, variant):
             fam = fams[day['family']]
             use_var = variant if (variant is not None and di == stop_day) else None
             answer = (use_var or {}).get('answer') if use_var else (day.get('reader') or {}).get('correct')
+            # A variant may say an EARLIER day was answered with one of that day's own wrong answers
+            # ("replay_days": {"2": "variant name"}): the wrong answers of two different days, one
+            # after the other, which a single-day variant cannot express. Those earlier days are
+            # replayed, not graded.
+            earlier = ((variant or {}).get('replay_days') or {}).get(str(di + 1))
+            if earlier and not use_var:
+                pick = [v for v in (day.get('reader') or {}).get('variants') or [] if v.get('name') == earlier]
+                if pick:
+                    answer = pick[0].get('answer')
             calls_before = fam.calls
             try:
                 r = _run_day(db, fam, day, answer, fail_render_first=bool(day.get('render_fails_first')) and use_var is None)

@@ -449,3 +449,42 @@ def test_the_exams_expected_interval_is_its_own_rule():
     # the exam module does not import the production rule
     src = open(ex.__file__).read()
     assert 'import calendar_interval' not in src and 'calendar_dates.calendar_interval(' not in src
+
+
+# ---------------------------------------------------------------------------
+# Astra's re-review of 81b62785: a cropped quote, a reclassified to-do, and a
+# mail update that must keep what the parent chose
+# ---------------------------------------------------------------------------
+
+def test_the_rereview_scenarios_pass_on_the_real_reader(exam):
+    ids = {'cropped_quote_other_events_deadline', 'reclassified_form_cannot_be_cancelled',
+           'mail_update_keeps_a_hide_so_undo_still_works', 'mail_update_keeps_the_one_day_she_hid'}
+    assert ids <= {s['id'] for s in SCENARIOS}
+    got = {cid: d for cid, d in exam['by_case'].items() if cid.split('/')[0] in ids}
+    assert len(got) == 4 + 4 + 4 + 4 + 8 + 1, sorted(got)    # every day, plus each wrong answer
+    for cid, d in got.items():
+        assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
+    why = {cid.split('/')[-1]: str(d.get('reader_log') or {}) for cid, d in got.items() if d.get('variant')}
+    assert 'deadline of this item in the sentence' in why['cropped_to_by_nov_4_given_to_the_trip_rsvp']
+    assert 'kind_change_refused' not in why['cancel_after_the_reclassification']   # the refusal was on day 2 (replayed)
+    assert 'obligation_close_refused' in why['cancel_after_the_reclassification']
+    assert 'obligation_close_refused' in why['reclassify_and_cancel_in_one_answer']
+    assert 'kind_change_refused' in why['reclassify_and_cancel_in_one_answer']
+
+
+def test_a_variant_can_replay_an_earlier_days_wrong_answer():
+    sc = [s for s in SCENARIOS if s['id'] == 'reclassified_form_cannot_be_cancelled'][0]
+    var = [v for v in sc['days'][2]['reader']['variants'] if v['name'] == 'cancel_after_the_reclassification'][0]
+    assert var['replay_days'] == {'2': 'reclassify_the_form_as_an_event'}
+    boom = RuntimeError('no model')
+    with patch.object(vr, 'call_reader', side_effect=boom), patch.object(vr, 'make_client', side_effect=boom):
+        days = ex.run_scenario(sc, only_variant='cancel_after_the_reclassification')
+    assert len(days) == 1 and days[0]['variant'] == 'cancel_after_the_reclassification'
+    assert any('kind_change_refused' in str(x) for x in (days[0].get('reader_log') or {}).get('rejected', [])) or \
+        any('obligation_close_refused' in str(x) for x in (days[0].get('reader_log') or {}).get('rejected', []))
+    # without the replay the cancel meets a plain to-do: the same refusal, but the earlier route is not exercised
+    plain = copy.deepcopy(sc)
+    plain['days'][2]['reader']['variants'][0].pop('replay_days')
+    with patch.object(vr, 'call_reader', side_effect=boom), patch.object(vr, 'make_client', side_effect=boom):
+        days2 = ex.run_scenario(plain, only_variant='cancel_after_the_reclassification')
+    assert not any(days2[0].get(k) for k in ex.HARD_FAILS)

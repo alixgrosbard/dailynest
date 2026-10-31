@@ -1,0 +1,337 @@
+{
+ "id": "mail_update_keeps_a_hide_so_undo_still_works",
+ "title": "A normal reminder that updates a hidden item's note keeps her Hide, so a later Undo reopens it (and until then it stays hidden)",
+ "families": {
+  "a": {
+   "user_id": "exam-a",
+   "email": "parent.a@exam-a.example",
+   "timezone": "America/New_York",
+   "private_words": [
+    "Ava",
+    "Ben",
+    "Maple Grove"
+   ],
+   "children": [
+    {
+     "name": "Ava",
+     "school": "Maple Grove Elementary",
+     "current_grade": "3"
+    },
+    {
+     "name": "Ben",
+     "school": "Maple Grove Elementary",
+     "current_grade": "1"
+    }
+   ]
+  }
+ },
+ "days": [
+  {
+   "family": "a",
+   "local": "2026-10-27T05:00",
+   "emails": [
+    {
+     "id": "h-1",
+     "thread": "h-1",
+     "sent": "2026-10-26T08:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Museum trip",
+     "body": "Ava's class is going to the Natural History Museum on Saturday, Nov 7. Please RSVP for the museum trip."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "natural history museum trip",
+     "kid": "Ava",
+     "date": "2026-11-07",
+     "because": {
+      "email": "h-1",
+      "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+     }
+    },
+    {
+     "item": "rsvp",
+     "title_has": "rsvp for the museum trip",
+     "kid": "Ava",
+     "date_any_of": [
+      "none",
+      "to_confirm"
+     ],
+     "date_never": [
+      "2026-11-04",
+      "2026-11-03"
+     ],
+     "because": {
+      "email": "h-1",
+      "sentence": "Please RSVP for the museum trip"
+     }
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:h-1",
+       "decision": "items",
+       "items": [
+        "N1",
+        "N2"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "N1",
+       "key": "trip",
+       "action": "new",
+       "kind": "event",
+       "title": "Natural History Museum trip",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "start": "2026-11-07",
+       "evidence": {
+        "start": {
+         "m": "email:h-1",
+         "q": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+        },
+        "kid": {
+         "m": "email:h-1",
+         "q": "Ava's class"
+        }
+       }
+      },
+      {
+       "ref": "N2",
+       "key": "rsvp",
+       "action": "new",
+       "kind": "todo",
+       "title": "RSVP for the museum trip",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "event_of": "N1",
+       "evidence": {
+        "kid": {
+         "m": "email:h-1",
+         "q": "Ava's class"
+        }
+       }
+      }
+     ]
+    },
+    "variants": []
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-28T05:00",
+   "max_model_calls": 0,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "natural history museum trip",
+     "kid": "Ava",
+     "date": "2026-11-07",
+     "because": {
+      "email": "h-1",
+      "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+     }
+    }
+   ],
+   "expect_absent": [
+    {
+     "title_has": "rsvp for the museum trip",
+     "because": {
+      "parent_action": "hid",
+      "title": "RSVP for the museum trip"
+     }
+    }
+   ],
+   "parent_actions": [
+    {
+     "what": "hid",
+     "title": "RSVP for the museum trip",
+     "kid": "Ava",
+     "date": "",
+     "when": "2026-10-27"
+    }
+   ],
+   "parent_actions_complete": true,
+   "reader": {
+    "correct": null,
+    "variants": []
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-29T05:00",
+   "emails": [
+    {
+     "id": "h-2",
+     "thread": "h-2",
+     "sent": "2026-10-28T10:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Museum trip reminder",
+     "body": "Friendly reminder: please reply about the museum trip soon."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "natural history museum trip",
+     "kid": "Ava",
+     "date": "2026-11-07",
+     "because": {
+      "email": "h-1",
+      "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+     }
+    }
+   ],
+   "expect_absent": [
+    {
+     "title_has": "rsvp for the museum trip",
+     "because": {
+      "parent_action": "hid",
+      "title": "RSVP for the museum trip"
+     }
+    }
+   ],
+   "parent_actions": [
+    {
+     "what": "hid",
+     "title": "RSVP for the museum trip",
+     "kid": "Ava",
+     "date": "",
+     "when": "2026-10-27"
+    }
+   ],
+   "parent_actions_complete": true,
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:h-2",
+       "decision": "items",
+       "items": [
+        "item:rsvp"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "item:rsvp",
+       "action": "update",
+       "note": "The school sent a friendly reminder."
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "the_reminder_brings_back_what_she_hid",
+      "why": "The model writes the reminder up as a brand-new RSVP item, as if she had never hidden the first.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:h-2",
+         "decision": "items",
+         "items": [
+          "N1"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "N1",
+         "action": "new",
+         "kind": "todo",
+         "title": "RSVP for the museum trip",
+         "kid": "Ava",
+         "certainty": "confirmed",
+         "evidence": {
+          "kid": {
+           "m": "email:h-2",
+           "q": "museum trip"
+          }
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "trip",
+        "title_has": "natural history museum trip",
+        "kid": "Ava",
+        "date": "2026-11-07",
+        "because": {
+         "email": "h-1",
+         "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+        }
+       }
+      ],
+      "expect_absent": [
+       {
+        "title_has": "rsvp for the museum trip",
+        "because": {
+         "parent_action": "hid",
+         "title": "RSVP for the museum trip"
+        }
+       }
+      ],
+      "parent_actions": [
+       {
+        "what": "hid",
+        "title": "RSVP for the museum trip",
+        "kid": "Ava",
+        "date": "",
+        "when": "2026-10-27"
+       }
+      ],
+      "parent_actions_complete": true
+     }
+    ]
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-30T05:00",
+   "max_model_calls": 0,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "natural history museum trip",
+     "kid": "Ava",
+     "date": "2026-11-07",
+     "because": {
+      "email": "h-1",
+      "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+     }
+    },
+    {
+     "item": "rsvp",
+     "title_has": "rsvp for the museum trip",
+     "kid": "Ava",
+     "date_any_of": [
+      "none",
+      "to_confirm"
+     ],
+     "date_never": [
+      "2026-11-04",
+      "2026-11-03"
+     ],
+     "because": {
+      "email": "h-1",
+      "sentence": "Please RSVP for the museum trip"
+     }
+    }
+   ],
+   "parent_actions": [],
+   "parent_actions_complete": true,
+   "reader": {
+    "correct": null,
+    "variants": []
+   }
+  }
+ ]
+}

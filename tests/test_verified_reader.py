@@ -4530,3 +4530,297 @@ def test_a_one_date_fundraiser_message_leaves_the_museum_trip_rsvp_undated_end_t
     it = _update_rsvp_in(store, 'RSVP for the museum trip session 2 by Nov 4.', 'RSVP for the museum trip session 2 by Nov 4',
                          subject='', date='2026-11-04')
     assert not it['facts'].get('deadline')
+
+
+# ===========================================================================
+# Astra's re-review of 81b62785 (Oct 31): three blockers
+# ===========================================================================
+
+# --- 1. a cropped quote is read in the sentence it was cropped from -----------
+
+FUNDRAISER_BODY = 'Please RSVP to the museum fundraiser by Nov 4.'
+FUNDRAISER_QUOTES = (
+    'Please RSVP to the museum fundraiser by Nov 4.',      # the whole sentence
+    'Please RSVP to the museum fundraiser by Nov 4',
+    'RSVP to the museum fundraiser by Nov 4',
+    'fundraiser by Nov 4',
+    'by Nov 4',                                            # the crop
+)
+TRIP_BODY = 'Please RSVP for the museum trip by Nov 3.'
+TRIP_QUOTES = (
+    'Please RSVP for the museum trip by Nov 3.',
+    'RSVP for the museum trip by Nov 3',
+    'trip by Nov 3',
+    'by Nov 3',
+)
+
+
+@pytest.mark.parametrize('quote', FUNDRAISER_QUOTES)
+def test_another_events_deadline_is_refused_whatever_part_of_its_sentence_is_quoted(quote):
+    store = _trip_store()
+    it = _update_rsvp_in(store, FUNDRAISER_BODY, quote, subject='', date='2026-11-04')
+    assert it['status'] == 'open' and not it['facts'].get('deadline'), quote
+    store = json.loads(json.dumps(store))
+    for day in (TODAY, TODAY + timedelta(days=1)):
+        parsed, meta, rows, html, text = _render_rows(store, day)
+        printed = {r['title']: r for r in vr.rendered_rows(html)}
+        assert printed['RSVP for the museum trip']['md'] is None, quote
+        assert '20261104' not in html.replace('&amp;', '&'), quote
+
+
+@pytest.mark.parametrize('quote', TRIP_QUOTES)
+def test_the_same_events_deadline_applies_whether_the_sentence_or_a_crop_of_it_is_quoted(quote):
+    store = _trip_store()
+    it = _update_rsvp_in(store, TRIP_BODY, quote, subject='', date='2026-11-03')
+    assert it['facts']['deadline']['value'] == '2026-11-03', quote
+    parsed, meta, rows, html, text = _render_rows(store)
+    printed = {r['title']: r for r in vr.rendered_rows(html)}
+    assert printed['RSVP for the museum trip']['md'] is not None
+
+
+def test_cropping_the_sentence_never_changes_the_answer_for_other_wrong_event_shapes():
+    cases = (
+        # (title, body, date, crops): all must give the same answer as the whole sentence
+        ('RSVP for the museum trip', 'Please RSVP for the aquarium trip by Nov 4.', '2026-11-04',
+         ('Please RSVP for the aquarium trip by Nov 4', 'by Nov 4'), False),
+        ('RSVP for the museum trip session 1', 'RSVP for the museum trip session 2 by Nov 4.', '2026-11-04',
+         ('RSVP for the museum trip session 2 by Nov 4', 'by Nov 4'), False),
+        ('RSVP for the 9 AM museum trip', 'Please RSVP for the 1 PM museum trip by Nov 4.', '2026-11-04',
+         ('Please RSVP for the 1 PM museum trip by Nov 4', 'by Nov 4'), False),
+        ('RSVP for the museum trip session 1', 'RSVP for the museum trip session 1 by Nov 4.', '2026-11-04',
+         ('RSVP for the museum trip session 1 by Nov 4', 'by Nov 4'), True),
+        # a later sentence about the other event does not poison this sentence's own deadline
+        ('RSVP for the museum trip', 'Please RSVP for the museum trip by Nov 3. The museum fundraiser is open to all.',
+         '2026-11-03', ('Please RSVP for the museum trip by Nov 3', 'by Nov 3'), True),
+        # and the other event's sentence next door does not lend its words to this one
+        ('RSVP for the museum trip', 'The fundraiser lunch is on the lawn. Please RSVP for the museum trip by Nov 3.',
+         '2026-11-03', ('Please RSVP for the museum trip by Nov 3', 'by Nov 3'), True),
+    )
+    for title, body, date, crops, applies in cases:
+        for quote in crops:
+            store = _trip_store()
+            store['items']['it0002']['title'] = title
+            it = _update_rsvp_in(store, body, quote, subject='', date=date)
+            assert bool(it['facts'].get('deadline')) is applies, (title, body, quote)
+
+
+def test_a_quote_that_cannot_be_located_in_the_fresh_message_is_refused(monkeypatch):
+    m = msg('d1', at(20), subject='', body=TRIP_BODY)
+    corpus, mmap = world(m)
+    ok, _w, _r = vr.check_fact('deadline', '2026-11-03', {'m': 'M1', 'q': 'by Nov 3'}, corpus, mmap, ctx(),
+                               title=MUSEUM, event_days={'2026-11-07'})
+    assert ok
+    monkeypatch.setattr(vr, '_quote_contexts', lambda q, m: [])
+    ok, why, _r = vr.check_fact('deadline', '2026-11-03', {'m': 'M1', 'q': 'by Nov 3'}, corpus, mmap, ctx(),
+                                title=MUSEUM, event_days={'2026-11-07'})
+    assert not ok and 'locate' in why
+
+
+def test_a_quote_that_appears_twice_must_pass_in_every_place_it_appears():
+    body = 'Please RSVP to the museum fundraiser by Nov 4. Please RSVP for the museum trip by Nov 4.'
+    store = _trip_store()
+    it = _update_rsvp_in(store, body, 'by Nov 4', subject='', date='2026-11-04')
+    assert not it['facts'].get('deadline')
+    # both sentences about the trip: the crop is unambiguous
+    body2 = 'Please RSVP for the museum trip by Nov 4. Reminder: RSVP for the museum trip by Nov 4.'
+    store = _trip_store()
+    it = _update_rsvp_in(store, body2, 'by Nov 4', subject='', date='2026-11-04')
+    assert it['facts']['deadline']['value'] == '2026-11-04'
+
+
+# --- 2. an item's kind never changes, so Rule A cannot be walked around ---------
+
+FORM = 'Return museum permission form'
+
+
+def _form_store(kind='todo'):
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = _todo('it0001', FORM, deadline='2026-11-05', kid='Lucie')
+    store['items']['it0001']['kind'] = kind
+    return store
+
+
+def _apply_to_form(store, body, answer_item, subject='Museum', day=21):
+    m = msg(f'k{day}', at(day), subject=subject, body=body)
+    corpus, mmap = world(m)
+    answer = {'items': [dict(answer_item, ref='I1')],
+              'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I1']}]}
+    return run_answer(store, corpus, mmap, answer, imap={'I1': 'it0001'}, new=[m['id']])
+
+
+CANCEL_BODY = 'The museum permission form drop-off is cancelled.'
+CANCEL_ITEM = {'action': 'cancel', 'evidence': {'status': {'m': 'M1', 'q': 'The museum permission form drop-off is cancelled'}}}
+RECLASSIFY = {'action': 'update', 'kind': 'event', 'note': 'Drop-off is at the front office.'}
+
+
+def test_an_update_may_not_change_what_kind_of_item_it_is():
+    store = _form_store()
+    log = _apply_to_form(store, 'Drop-off is at the front office.', RECLASSIFY)
+    it = store['items']['it0001']
+    assert it['kind'] == 'todo' and it['status'] == 'open'
+    assert it['note'] == 'Drop-off is at the front office.'               # the other verified update is kept
+    assert any('kind_change_refused' in r[1] for r in log['rejected']) and log['kind_change_refused']
+    # and an event does not turn into a to-do either
+    store2 = _form_store(kind='event')
+    store2['items']['it0001']['obligation'] = False
+    _apply_to_form(store2, 'Drop-off is at the front office.', dict(RECLASSIFY, kind='todo'))
+    assert store2['items']['it0001']['kind'] == 'event'
+
+
+def test_a_cancel_the_day_after_a_reclassifying_update_cannot_cancel_the_required_form():
+    store = _form_store()
+    _apply_to_form(store, 'Drop-off is at the front office.', RECLASSIFY, day=21)
+    store = json.loads(json.dumps(store))                                   # saved and loaded
+    log = _apply_to_form(store, CANCEL_BODY, CANCEL_ITEM, day=22)
+    it = store['items']['it0001']
+    assert it['status'] == 'open' and not it.get('closed_by')
+    assert log['close_refused'] == [(FORM, 'cancel')]
+    for day in (TODAY, TODAY + timedelta(days=1)):
+        parsed, meta, rows, html, text = _render_rows(store, day)
+        assert FORM in {r['title'] for r in vr.rendered_rows(html)}
+
+
+def test_a_reclassify_and_a_cancel_in_one_answer_cannot_cancel_the_form_either():
+    for order in (0, 1):
+        store = _form_store()
+        m = msg('k21', at(21), subject='Museum', body=CANCEL_BODY)
+        corpus, mmap = world(m)
+        a_up = dict(RECLASSIFY, ref='I1')
+        a_cancel = dict(CANCEL_ITEM, ref='I1')
+        items = [a_up, a_cancel] if order == 0 else [a_cancel, a_up]
+        run_answer(store, corpus, mmap, {'items': items, 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I1']}]},
+                   imap={'I1': 'it0001'}, new=['k21'])
+        assert store['items']['it0001']['status'] == 'open' and store['items']['it0001']['kind'] == 'todo', order
+
+
+def test_rule_a_reads_the_persisted_obligation_not_just_the_kind_field():
+    # a to-do an earlier build already turned into an event keeps its obligation mark
+    store = _form_store(kind='event')
+    store['items']['it0001']['obligation'] = True
+    log = _apply_to_form(store, CANCEL_BODY, CANCEL_ITEM)
+    assert store['items']['it0001']['status'] == 'open' and log['close_refused']
+    # and a new to-do carries the mark from the day it is created
+    store = vr.new_store(USER_ID, OWNER)
+    m = msg('n1', at(21), subject='Form', body='Please return the museum permission form by Nov 5.')
+    corpus, mmap = world(m)
+    new = {'ref': 'N1', 'action': 'new', 'kind': 'todo', 'title': FORM, 'kid': '', 'certainty': 'confirmed',
+           'deadline': {'date': '2026-11-05', 'type': 'by'},
+           'evidence': {'deadline': {'m': 'M1', 'q': 'return the museum permission form by Nov 5'}}}
+    run_answer(store, corpus, mmap, {'items': [new], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N1']}]})
+    (it,) = store['items'].values()
+    assert it['kind'] == 'todo' and it['obligation'] is True
+
+
+def test_a_genuine_event_cancellation_still_works_after_an_update():
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0001'] = _event('it0001', 'Museum trip', start='2026-11-07')
+    log = _apply_to_form(store, 'The museum trip is cancelled.',
+                         {'action': 'update', 'kind': 'event', 'note': 'Bus leaves at noon.'})
+    assert store['items']['it0001']['kind'] == 'event' and not log['kind_change_refused']
+    _apply_to_form(store, 'The museum trip is cancelled.',
+                   {'action': 'cancel', 'evidence': {'status': {'m': 'M1', 'q': 'The museum trip is cancelled'}}}, day=22)
+    assert store['items']['it0001']['status'] == 'cancelled'
+
+
+# --- 3. an ordinary mail update keeps everything the parent owns ----------------
+
+RSVP_TITLE = 'RSVP for the museum trip'
+HID_RSVP = {'what': 'hid', 'title': RSVP_TITLE, 'kid': 'Jack', 'when': '2026-10-27'}
+NOTE_UPDATE = {'action': 'update', 'note': 'This is a friendly reminder.'}
+
+
+def _note_mail(store, imap_id='it0002', day=21, item=NOTE_UPDATE, body='Friendly reminder: please reply soon.'):
+    m = msg(f'u{day}', at(day), subject='School news', body=body)
+    corpus, mmap = world(m)
+    return run_answer(store, corpus, mmap,
+                      {'items': [dict(item, ref='I1')], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I1']}]},
+                      imap={'I1': imap_id}, new=[m['id']])
+
+
+def test_a_mail_update_between_hide_and_undo_does_not_lose_the_undo():
+    store = _trip_store()
+    assert vr.mark_parent_decisions(store, _actions(HID_RSVP), '2026-10-27') == 1
+    rsvp = store['items']['it0002']
+    assert rsvp['status'] == 'hidden' and rsvp['closed_by'] == 'parent'
+    _note_mail(store)                                                       # a normal reminder updates its note
+    rsvp = store['items']['it0002']
+    assert rsvp['note'] == 'This is a friendly reminder.'
+    assert rsvp['status'] == 'hidden' and rsvp['closed_by'] == 'parent' and rsvp['parent_action']['what'] == 'hid'
+    store = json.loads(json.dumps(store))                                   # saved, loaded
+    # still hidden while the Hide is in the app
+    assert vr.reopen_undone_parent_actions(store, _actions(HID_RSVP), '2026-10-28') == 0
+    # the parent taps Undo: the next complete read reopens it
+    assert vr.reopen_undone_parent_actions(store, _actions(), '2026-10-29') == 1
+    assert store['items']['it0002']['status'] == 'open'
+    parsed, meta, rows, html, text = _render_rows(store, TODAY + timedelta(days=1))
+    assert RSVP_TITLE in {r['title'] for r in vr.rendered_rows(html)}
+
+
+def test_a_mail_update_keeps_a_hidden_item_hidden_in_both_days_letters():
+    store = _trip_store()
+    vr.mark_parent_decisions(store, _actions(HID_RSVP), '2026-10-27')
+    _note_mail(store)
+    store = json.loads(json.dumps(store))
+    for day in (TODAY, TODAY + timedelta(days=1)):
+        parsed, meta, rows, html, text = _render_rows(store, day)
+        assert RSVP_TITLE not in {r['title'] for r in vr.rendered_rows(html)}
+
+
+def _series_store():
+    store = vr.new_store(USER_ID, OWNER)
+    soc = _event('it0001', "Jack's soccer practice", start=None, kid='Jack')
+    soc['facts']['repeat'] = _fact({'weekdays': ['Mon'], 'from': '2026-10-26', 'until': '2026-12-14'}, 'old1',
+                                   'every Monday', '2026-10-20T13:00:00+00:00')
+    soc['facts']['time'] = _fact('4:00 PM', 'old1', 'at 4:00 PM', '2026-10-20T13:00:00+00:00')
+    store['items']['it0001'] = soc
+    return store
+
+
+HID_NOV2 = {'what': 'hid', 'title': "Jack's soccer practice", 'kid': 'Jack', 'date': '2026-11-02', 'when': '2026-10-27'}
+SOCCER_PLACE = {'action': 'update', 'place': 'school gym',
+                'evidence': {'place': {'m': 'M1', 'q': 'practice moves to the school gym'}}}
+
+
+def _series_days(store):
+    out = []
+    for day in (TODAY, TODAY + timedelta(days=1), TODAY + timedelta(days=5)):
+        parsed, meta, rows, html, text = _render_rows(store, day)
+        out.append([r for r in vr.rendered_rows(html) if 'soccer' in r['title'].lower()])
+    return out
+
+
+def test_a_mail_update_to_a_weekly_series_keeps_the_one_day_the_parent_hid():
+    store = _series_store()
+    assert vr.mark_parent_decisions(store, _actions(HID_NOV2), '2026-10-27') == 1
+    assert store['items']['it0001']['skip_dates'] == ['2026-11-02']
+    before = [[r['md'] for r in rows] for rows in _series_days(store)]
+    _note_mail(store, imap_id='it0001', item=SOCCER_PLACE, body='Jack: practice moves to the school gym.')
+    it = store['items']['it0001']
+    assert it['facts']['place']['value'] == 'school gym'                    # the verified update was applied
+    assert it['skip_dates'] == ['2026-11-02'] and it['skip_records']['2026-11-02']['what'] == 'hid'
+    store = json.loads(json.dumps(store))
+    after = [[r['md'] for r in rows] for rows in _series_days(store)]
+    assert after == before                                                   # Nov 2 is still not shown
+    for rows in _series_days(store):
+        assert all(r['md'] != (11, 2) for r in rows)
+    # undoing that one day removes exactly that exception
+    assert vr.reopen_undone_parent_actions(store, _actions(), '2026-10-29') == 1
+    assert store['items']['it0001']['skip_dates'] == []
+
+
+def test_an_update_keeps_every_field_it_did_not_deliberately_change():
+    store = _trip_store()
+    vr.mark_parent_decisions(store, _actions(HID_RSVP), '2026-10-27')
+    rsvp = store['items']['it0002']
+    rsvp.update(parent_undone='2026-10-20', mentions=['x1'], skip_dates=[], close_quote=None, extra_marker='keep me')
+    before = json.loads(json.dumps(rsvp))
+    _note_mail(store)
+    after = store['items']['it0002']
+    for key, value in before.items():
+        if key in ('note', 'updated', 'history', 'sources', 'source_roles', 'flags', 'mentions'):
+            continue
+        if key == 'facts':
+            assert {k: v for k, v in after[key].items() if v} == {k: v for k, v in value.items() if v}
+            continue
+        assert after.get(key) == value, key
+    assert after['mentions'] and 'x1' in after['mentions']
