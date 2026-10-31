@@ -15,7 +15,8 @@ from gmail_renewal_tracking import grant_tracking_rows, six_month_date
 
 
 HELP_CAMPAIGN = 'gmail_renewal_personal_help'
-CAMPAIGNS = (sender.CAMPAIGN, sender.RECOVERY_CAMPAIGN, HELP_CAMPAIGN)
+LEGACY_CAMPAIGN = 'reconnect'
+CAMPAIGNS = (sender.CAMPAIGN, sender.RECOVERY_CAMPAIGN, HELP_CAMPAIGN, LEGACY_CAMPAIGN)
 
 
 def _stamp(value):
@@ -132,7 +133,7 @@ def load_customer_tracker_source(db):
             e.event_type, e.occurred_at FROM email_events e
             WHERE EXISTS (SELECT 1 FROM lifecycle_sends s
                WHERE s.provider_message_id=e.resend_message_id
-                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help'))""")
+                 AND s.campaign IN ('gmail_renewal','gmail_renewal_recovery','gmail_renewal_personal_help','reconnect'))""")
         # Exact provider delivery evidence, without loading rendered family letters.
         deliveries = _read(conn, """SELECT h.user_id,h.sent_at,h.resend_message_id,
                    h.digest_state,e.occurred_at AS delivered_at
@@ -301,12 +302,15 @@ def _message_history(db, user_id, zone):
         if send.get('campaign') not in CAMPAIGNS:
             continue
         episode = str(send.get('episode_id') or '')
+        legacy = send.get('campaign') == LEGACY_CAMPAIGN
         recovery = (send.get('campaign') == sender.RECOVERY_CAMPAIGN or
                     send.get('campaign') == HELP_CAMPAIGN and len(episode) > 10)
         episode_at = _stamp(episode) if recovery else None
         expiry = episode_at.astimezone(zone).date().isoformat() if episode_at else episode
-        evidence = [db.get_gmail_renewal_cycle(user_id, expiry) or {},
-                    db.get_gmail_renewal_outreach(user_id, expiry) or {}]
+        # Legacy reconnect episodes are not renewal dates. Their receipt and
+        # provider events prove mail, never a matching renewal visit/callback.
+        evidence = [] if legacy else [db.get_gmail_renewal_cycle(user_id, expiry) or {},
+                                      db.get_gmail_renewal_outreach(user_id, expiry) or {}]
         events = [e for e in db.events.get(str(send.get('provider_message_id')), [])
                   if _event_matches_account(e, user_id, db.users[str(user_id)].get('email'))]
         event_counts = defaultdict(int)
@@ -345,7 +349,8 @@ def _message_history(db, user_id, zone):
                 'reported_all_link_clicks': counts['email.clicked'] or None,
                 'note': 'Reported events may include security scanners. Missing events are unmeasured.'},
             'account_bound_button_visit_at': None if recovery else max(visits, default=None),
-            'button_visit_scope': 'date_only_unattributed' if recovery and visits else 'cycle',
+            'button_visit_scope': ('unattributed_legacy_episode' if legacy else
+                                   'date_only_unattributed' if recovery and visits else 'cycle'),
             'bound_consent_completed_at': max(completed, default=None),
         })
     return sorted(messages, key=lambda m: (m['sent_at'] or '', m['campaign'], m['stage'] or ''), reverse=True)
