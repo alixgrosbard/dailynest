@@ -242,7 +242,10 @@ class TestConnectButtonComesFirst:
         assert html.count('class="connect-primary"') == 1
         assert 'sv2a-card' not in html
         assert html.index('SAMPLE · NOT YOUR INBOX') < html.index('class="connect-primary"')
-        assert html.index('class="connect-primary"') < html.index('Maya')
+        family_start = html.index('<details class="connect-details connect-family">')
+        family_end = html.index('</details>', family_start)
+        assert html.index('class="connect-primary"') < family_start
+        assert 'Maya' in html[family_start:family_end]
         assert 'href="/auth/google" class="connect-primary"' in html
 
     def test_off_page_keeps_one_google_button_after_the_note(self, client):

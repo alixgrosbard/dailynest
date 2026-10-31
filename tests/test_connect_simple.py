@@ -38,6 +38,21 @@ def test_normal_connect_uses_existing_actions_and_visible_sample():
     assert html.count('<form') == 1
 
 
+def test_family_order_check_ignores_a_child_name_in_earlier_page_metadata():
+    app = preview.create_app()
+    with app.test_request_context('/onboard/connect?utm_source=Maya'):
+        context = preview.context_for()
+        context['pending_kids'] = [dict(name='Maya', grade=2, school='Sample School')]
+        html = render_template('login.html', **context)
+    button_start = html.index('class="connect-primary"')
+    # The base template's canonical URL includes the name before any page UI.
+    assert html.index('Maya') < button_start
+    family_start = html.index('<details class="connect-details connect-family">')
+    family_end = html.index('</details>', family_start)
+    assert button_start < family_start
+    assert 'Maya' in html[family_start:family_end]
+
+
 @pytest.mark.parametrize('state,expected,href', [
     ('retry', 'We still need Gmail', '/auth/google'),
     ('reconnect', 'Reconnect Gmail', '/auth/google?force_consent=1'),
