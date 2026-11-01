@@ -8527,6 +8527,58 @@ class DigestSender:
             print(f'[weather] text skipped (non-fatal): {e}')
             return []
 
+    def _one_brain_renewal_banner(self):
+        """RENEWAL_BANNER (Alix 2026-11-01): Google's six-month check-in,
+        said inside the letter from three weeks out, with the family's own
+        one-tap button. See `renewal_banner.py`.
+
+        Computed ONCE per render and cached on self so the HTML and the
+        plain-text twin carry the same block (the surface-parity rule).
+        The observed-renewal mark is written only from a live build that
+        just read the inbox: never from a preview, a parked re-render or
+        a strict shadow."""
+        if hasattr(self, '_one_brain_renewal_banner_cache'):
+            return self._one_brain_renewal_banner_cache
+        banner = None
+        try:
+            if self._is_oneshot_render() and self.db and self.user_id:
+                import renewal_banner
+                user = self.db.get_user(self.user_id) or {}
+                live_read = bool(
+                    getattr(self, '_oneshot_path', False)
+                    and not getattr(self, '_strict_shadow_render', False)
+                    and not getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_no_model_render', False))
+                banner = renewal_banner.evaluate(
+                    self.db, user, self._v2_now_local().date(),
+                    base_url=self.base_url, allow_write=live_read)
+                if banner:
+                    print('[renewal-banner] %s: due %s (%s), %s'
+                          % (user.get('email') or self.user_id,
+                             banner['expiry'], banner['source'],
+                             'urgent' if banner['urgent'] else 'reminder'))
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] skipped (non-fatal): {e}')
+            banner = None
+        self._one_brain_renewal_banner_cache = banner
+        return banner
+
+    def _one_brain_renewal_banner_html(self) -> str:
+        try:
+            import renewal_banner
+            return renewal_banner.render_html(self._one_brain_renewal_banner())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_renewal_banner_text(self) -> list:
+        try:
+            import renewal_banner
+            return renewal_banner.render_text(self._one_brain_renewal_banner())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] text skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
         if not self._one_brain_sunday_planning_active():
             return []
@@ -8619,6 +8671,9 @@ class DigestSender:
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
         lines.extend(self._one_brain_weather_text())
+        # RENEWAL BANNER: same block as the HTML, same place (under the
+        # weather, above everything else). renewal_banner.py.
+        lines.extend(self._one_brain_renewal_banner_text())
         sections = self._one_brain_chronological_sections(parsed_data)
         # TOMORROW PREP (founder-only): one line under the weather, same
         # place as the HTML (tomorrow_prep.py).
@@ -28049,6 +28104,7 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
+            f'{self._one_brain_renewal_banner_html()}'
             f'{self._one_brain_tomorrow_prep_html(since_rows)}'
             f'{changes_html}{since_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'

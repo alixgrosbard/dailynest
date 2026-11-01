@@ -32,6 +32,14 @@ class FakeDB:
         self.sends = {}
         self.claims = 0
         self.latest_reconnect = None
+        self.suppressed = False
+        self.app_state = {}
+
+    def get_app_state(self, key):
+        return self.app_state.get(key)
+
+    def set_app_state(self, key, value):
+        self.app_state[key] = value
 
     def get_latest_reconnect_send(self, user_id):
         return self.latest_reconnect
@@ -76,7 +84,7 @@ class FakeDB:
         return True
 
     def is_email_suppressed(self, email):
-        return False
+        return self.suppressed
 
     def get_user_tokens(self, user_id):
         return {'refresh_token': 'encrypted-refresh'}
@@ -224,8 +232,13 @@ def test_risk_roster_keeps_recovery_suppression_and_unknown_deadlines_visible(mo
     assert row['status'] == 'planned'
     assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['status'] == 'planned'
     db.user['reauth_required_at'] = None
+    # A marketing opt-out no longer holds the access warning (Alix
+    # 2026-11-01: it is a service notice); a suppressed ADDRESS still does.
     db.user['email_unsubscribed_at'] = '2026-09-01'
+    assert outreach.renewal_risk_roster(db)[0]['hold_reason'] != 'opted_out_or_suppressed'
+    db.suppressed = True
     assert outreach.renewal_risk_roster(db)[0]['hold_reason'] == 'opted_out_or_suppressed'
+    db.suppressed = False
     db.user['created_at'] = None
     assert outreach.renewal_risk_roster(db)[0]['hold_reason'] == 'deadline_unknown'
     db.user['google_id'] = 'pending:waitlist'
@@ -348,6 +361,8 @@ def test_recovery_respects_recent_reconnect_unknown_receipt_and_completed_callba
     assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] == 'renewal_completed'
     db.outreach = None
     db.user['email_unsubscribed_at'] = '2026-07-01'
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] != 'opted_out_or_suppressed'
+    db.suppressed = True
     assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] == 'opted_out_or_suppressed'
 
 

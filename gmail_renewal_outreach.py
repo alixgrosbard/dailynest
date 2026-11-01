@@ -245,7 +245,11 @@ def _reason(db, user, expiry, stage, now):
             or not user.get('google_id') or
             str(user.get('google_id')).startswith('pending:')):
         return 'inactive_or_not_onboarded'
-    if user.get('email_unsubscribed_at') or db.is_email_suppressed(user['email']):
+    # A marketing opt-out does not stop this mail (Alix 2026-11-01): the
+    # access warning is a service notice about the briefing she pays for,
+    # the same class as a billing notice. A suppressed ADDRESS (bounce,
+    # complaint, explicit address opt-out) still holds.
+    if db.is_email_suppressed(user['email']):
         return 'opted_out_or_suppressed'
     if user.get('reauth_required_at') or user.get('digests_stopped_at'):
         return 'gmail_disconnected_or_service_stopped'
@@ -254,22 +258,24 @@ def _reason(db, user, expiry, stage, now):
         return 'gmail_not_connected'
     if not db.has_continuing_service_for_outreach(user['id']):
         return 'service_not_active'
+    # A family with no briefing ever delivered has nothing to lose yet. A
+    # family whose last briefing is older than 30 days (a vacation pause)
+    # used to be skipped too; Alix 2026-11-01: a paused family still owns
+    # a working connection and still loses it on the deadline, so warn her.
     last = db.get_last_delivered_digest_snapshot(user['id'])
     if not last or not last.get('sent_at'):
         return 'no_delivered_briefing'
-    try:
-        sent_at = datetime.fromisoformat(str(last['sent_at']).replace('Z', '+00:00'))
-        if sent_at.tzinfo is None:
-            sent_at = sent_at.replace(tzinfo=timezone.utc)
-        if now - sent_at.astimezone(timezone.utc) > timedelta(days=30):
-            return 'no_recent_delivered_briefing'
-    except (TypeError, ValueError):
-        return 'unreadable_briefing_time'
     notice = db.get_gmail_renewal_cycle(user['id'], expiry.isoformat())
     outreach = db.get_gmail_renewal_outreach(user['id'], expiry.isoformat())
     if (notice and notice.get('consent_completed_at') or
             outreach and outreach.get('consent_completed_at')):
         return 'renewal_completed'
+    # The deadline passed and a live letter was still built from the inbox:
+    # that is what a renewal through Google's own email looks like from
+    # here (renewal_banner.py). No more reminders for this cycle.
+    from renewal_banner import observed_working
+    if observed_working(db, user['id'], expiry.isoformat()):
+        return 'renewal_observed'
     if record and record.get('send_status') == 'sent':
         return ('already_sent' if record.get('provider_message_id')
                 else 'send_needs_review')
@@ -299,7 +305,8 @@ def _recovery_state(db, user, target_day, now):
     elif (not user.get('is_active') or not user.get('onboarding_complete') or
           not user.get('google_id') or str(user.get('google_id')).startswith('pending:')):
         reason = 'inactive_or_not_onboarded'
-    elif user.get('email_unsubscribed_at') or db.is_email_suppressed(user['email']):
+    elif db.is_email_suppressed(user['email']):
+        # Service notice: a marketing opt-out does not hold it (2026-11-01).
         reason = 'opted_out_or_suppressed'
     elif not db.has_continuing_service_for_outreach(user['id']):
         reason = 'service_not_active'
@@ -477,8 +484,14 @@ def renewal_risk_roster(db, *, now=None):
             completed = bool(notice.get('consent_completed_at') or outreach.get('consent_completed_at'))
             row.update(opened=engagement['opened'], clicked=engagement['clicked'],
                        fresh_google_consent=completed)
+            from renewal_banner import observed_working
             if completed:
                 row.update(status='consent_observed', hold_reason='renewal_completed')
+            elif observed_working(db, user['id'], expiry.isoformat()):
+                # Deadline passed, inbox still reads: renewed through
+                # Google's own email. Not a bound callback, so the consent
+                # column stays False; the case is closed, not open.
+                row.update(status='consent_observed', hold_reason='renewal_observed')
             elif not zone:
                 row['hold_reason'] = 'missing_email_or_timezone'
             else:

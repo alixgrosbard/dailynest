@@ -4373,6 +4373,53 @@ def auth_google():
     return resp
 
 
+def _renew_gmail_dead_end_page() -> str:
+    """A too-old or unreadable renewal link still lands on a working
+    button. Before 2026-11-01 it was one line of plain text telling the
+    parent to email us, which is a dead end at the one moment she is
+    trying to do the right thing. The sign-in route asks Google for
+    consent for whichever account she picks; the callback keeps the
+    existing connection if she abandons it."""
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Keep DailyNest coming</title></head>'
+        '<body style="margin:0;background:#FDF8F3;font-family:Nunito,Arial,'
+        'sans-serif;color:#1A1A1F;">'
+        '<div style="max-width:480px;margin:48px auto;padding:0 24px;">'
+        '<h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;'
+        'font-size:28px;color:#E8726A;margin:0 0 14px 0;">That link is a '
+        'little too old.</h1>'
+        '<p style="font-size:16px;line-height:1.5;margin:0 0 18px 0;">'
+        'No problem. Tap below, pick the Gmail account you use with '
+        'DailyNest, and confirm with Google. Your kids, settings and '
+        'schedule are all saved.</p>'
+        '<a href="/auth/google?force_consent=1" style="display:inline-block;'
+        'background:#4A7AE5;color:#fff;padding:12px 22px;border-radius:999px;'
+        'text-decoration:none;font-weight:700;font-size:15px;">'
+        'Keep DailyNest coming &rarr;</a>'
+        '<p style="font-size:13px;color:#8A8A94;margin:22px 0 0 0;">'
+        'Questions? Email hi@dailynest.io.</p></div></body></html>')
+
+
+@app.context_processor
+def _inject_gmail_renewal_button():
+    """`gmail_renewal_button_url(user_id)` for the dashboard's reconnect
+    card: the same signed, account-bound link the warning emails and the
+    in-letter banner use, so every surface opens Google's screen for the
+    right account. Falls back to the generic sign-in route if a link
+    cannot be minted (no secret key), which is the pre-2026-11-01 button."""
+    def gmail_renewal_button_url(user_id):
+        try:
+            from email_service import gmail_renewal_link
+            if user_id:
+                return gmail_renewal_link(str(user_id), base_url='')
+        except Exception:
+            pass
+        return '/auth/google?force_consent=1'
+    return {'gmail_renewal_button_url': gmail_renewal_button_url}
+
+
 @app.route('/renew-gmail/<token>')
 def renew_gmail(token):
     """Take the account named in a signed email straight to Google consent."""
@@ -4380,15 +4427,20 @@ def renew_gmail(token):
 
     serializer = URLSafeTimedSerializer(app.secret_key, salt='gmail-renewal-v1')
     try:
-        payload = serializer.loads(token, max_age=30 * 24 * 60 * 60)
+        # 120 days, not 30 (Alix 2026-11-01): the first warning goes out
+        # 27 days before the deadline, so a 30-day link died three days
+        # after it, which is exactly when a parent finally taps the old
+        # email. The link only ever opens Google's screen for its own
+        # account, and the callback refuses any other account.
+        payload = serializer.loads(token, max_age=120 * 24 * 60 * 60)
     except (BadSignature, SignatureExpired):
-        return "This link has expired. Please contact hi@dailynest.io for a new one.", 400
+        return _renew_gmail_dead_end_page(), 400
     user_id = payload.get('user_id') if isinstance(payload, dict) else payload
     expiry_date = payload.get('expiry_date') if isinstance(payload, dict) else None
     db = Database()
     user = db.get_user(user_id)
     if not user or not user.get('email'):
-        return "This link is unavailable. Please contact hi@dailynest.io.", 404
+        return _renew_gmail_dead_end_page(), 404
 
     # The first manual cohort used a signed, account-bound link without a
     # deadline. Once its provider receipt has been reconciled, bind that
@@ -47194,6 +47246,16 @@ _KNOWN_FLAGS = (
     #     wrong-day line, then widen to every family with a ZIP; delete
     #     the flag when it is the default. Keep the ZIP field forever.
     ('WEATHER_LINE_ENABLED', 'bool', None),
+    #   RENEWAL_BANNER (2026-11-01, kill switch, unset = ON) — Google's
+    #     six-month Gmail check-in said inside the one-brain letter from
+    #     21 days before the family's deadline, with the family's own
+    #     one-tap button; red in the last 5 days. Exact date only from
+    #     Google's notice or a reported grant, "around" for an estimate.
+    #     Also records a passed deadline with a still-working inbox as a
+    #     renewal done through Google's own email, so reminders stop.
+    #     Set 0 for the byte-identical letter. SUNSET: delete after two
+    #     clean fleet weeks graded off delivered HTML; keep the rule.
+    ('RENEWAL_BANNER', 'killsw', None),
     #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
     #     which town the morning weather line is guessing, where the
     #     guess came from (her own typed ZIP, our best guess, or a
