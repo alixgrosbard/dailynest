@@ -2190,17 +2190,26 @@ def _names_only_another_kid(text, item_kid, ctx):
     named = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r"(?:'s)?\b", low)}
     if bool(named - mine) and not (named & mine):
         return True
-    # "For Ben's class only" / "Ben only" scopes the ask to Ben even when Ava is mentioned elsewhere.
-    for other in named - mine:
-        o = re.escape(norm(other))
-        if re.search(o + r"(?:'s)?\b[^.!?\n]{0,40}\bonly\b", low) or re.search(r"\bonly\b[^.!?\n]{0,20}\b" + o + r"\b", low):
+    # A sentence that scopes the ask ("... only", "only for ...") to another child or another grade,
+    # and does not name this child or this child's grade, makes the deadline theirs, whatever the
+    # rest of the message mentions ("Ava's class details will follow").
+    child = None
+    if len(mine) == 1:
+        child = next((c for c in (getattr(ctx, 'children', None) or [])
+                      if norm(c.get('name')) == norm(next(iter(mine)))), None)
+    pats = grade_patterns(child) if child else []
+    for sent in re.split(r'(?<=[.!?:;])\s+|\n+', low):
+        if not re.search(r'\bonly\b', sent):
+            continue
+        names_here = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r"(?:'s)?\b", sent)}
+        own_here = bool(names_here & mine) or any(re.search(p, sent) for p in pats)
+        if own_here:
+            continue
+        if names_here - mine or (pats and _ANY_GRADE_RE.search(sent)):
             return True
     # A grade the message is for that is not this child's grade ("For grade 1 families only" on a 3rd grader).
-    if len(mine) == 1:
-        child = next((c for c in (getattr(ctx, 'children', None) or []) if norm(c.get('name')) == norm(next(iter(mine)))), None)
-        pats = grade_patterns(child) if child else []
-        if pats and _ANY_GRADE_RE.search(low) and not any(re.search(p, low) for p in pats):
-            return True
+    if pats and _ANY_GRADE_RE.search(low) and not any(re.search(p, low) for p in pats):
+        return True
     return False
 
 
@@ -2568,6 +2577,18 @@ def _linked_event_days(a, old, items, imap, nlabel, answer):
     return set()
 
 
+def _linked_event_kid(a, old, items, imap, nlabel):
+    """The child of the stored event a to-do is linked to: a new RSVP for Ava's
+    verified trip is Ava's for the deadline check, whatever child the reader
+    proposes for it."""
+    eo = a.get('event_of') or (old or {}).get('event_of')
+    if not eo:
+        return None
+    iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
+    ev = items.get(iid) if iid else None
+    return (ev or {}).get('kid') or None
+
+
 def _linked_event_title(a, old, items, imap, nlabel):
     """The title of the event a to-do is linked to, when that event is already
     an item of the store (one created earlier in this answer counts once built).
@@ -2662,7 +2683,8 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
                 continue
         rec = _build_item(store, a, old, iid, mmap, corpus, ctx, today, log,
                           event_days=_linked_event_days(a, old, items, imap, nlabel, answer),
-                          event_title=_linked_event_title(a, old, items, imap, nlabel))
+                          event_title=_linked_event_title(a, old, items, imap, nlabel),
+                          event_kid=_linked_event_kid(a, old, items, imap, nlabel))
         if rec is None:
             continue
         if old is None:
@@ -3049,7 +3071,8 @@ def _flag_possible_dup(items, rec, ctx, log):
             return
 
 
-def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=None, event_title=None):
+def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=None, event_title=None,
+                event_kid=None):
     """One new or updated item, every fact checked. Returns the record."""
     title = str(a.get('title') or (old or {}).get('title') or '').strip()[:140]
     if not title:
@@ -3079,7 +3102,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
                 ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
-                                  item_kid=(old or {}).get('kid') if old else _registered_kid(a.get('kid'), ctx))
+                                  item_kid=(old or {}).get('kid') if old else (event_kid or _registered_kid(a.get('kid'), ctx)))
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
@@ -3087,7 +3110,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
                     conflicts.pop(fld, None)
             continue
         ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
-                                  item_kid=(old or {}).get('kid') if old else _registered_kid(a.get('kid'), ctx))
+                                  item_kid=(old or {}).get('kid') if old else (event_kid or _registered_kid(a.get('kid'), ctx)))
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
