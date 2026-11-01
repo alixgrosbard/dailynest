@@ -1623,7 +1623,7 @@ def _quote_contexts(q, m, value=None, anchor=None):
     return out
 
 
-def deadline_context_problem(units, message, value, anchor, title=None, ctx=None, event_title=None):
+def deadline_context_problem(units, message, value, anchor, title=None, ctx=None, event_title=None, item_kid=None):
     """Why a deadline quoted from a message does not belong to this item ('' when
     it does). It is decided from the message's own words, never from the crop
     the quote happens to be. The sentence that writes the day (`units`) must
@@ -1660,7 +1660,7 @@ def deadline_context_problem(units, message, value, anchor, title=None, ctx=None
                 # for the museum trip") still means the day may be the other event's.
                 own_events = event_nouns(own)
                 sentence_extra = bool(own_events and (event_nouns(ur) - own_events))
-                if sentence_extra or _EXCLUSION_RE.search(norm(pr)) or \
+                if sentence_extra or _EXCLUSION_RE.search(norm(pr)) or _names_only_another_kid(pr, item_kid, ctx) or \
                         _names_another_named_event(own, ur if (own_sentence and event_nouns(title)) else pr, ctx) or \
                         _message_names_more_than_item(
                         own, pr, anchor, check_events=not own_sentence):
@@ -1780,7 +1780,7 @@ def _time_is_not_start(qr, q, m, mins):
     return seen_non_start
 
 
-def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, event_title=None):
+def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, event_title=None, item_kid=None):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
     and the value is not empty. `event_days` is the day or days (ISO) of the
@@ -1841,7 +1841,7 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, eve
                 return False, 'the deadline quote could not be located in the message\'s own words', None
             for units_, whole_ in places:
                 why_ctx = deadline_context_problem(units_, whole_, value, anchor, title=title, ctx=ctx,
-                                                   event_title=event_title)
+                                                   event_title=event_title, item_kid=item_kid)
                 if why_ctx:
                     return False, why_ctx, None
             why_msg = deadline_message_problem(m, value, anchor, event_days)
@@ -2160,7 +2160,24 @@ def _sentence_names_whole_item(title, sentence, ctx):
 # "not the Art Museum trip", "does not apply to"), never proves whose deadline it is.
 _EXCLUSION_RE = re.compile(
     r"\b(?:the other|another|a separate|separate|a different|different|not the|not for|not our|not this|"
-    r"is not|isn't|does not apply|doesn't apply|do not apply|don't apply|instead of|rather than)\b")
+    r"is not|isn't|does not apply|doesn't apply|do not apply|don't apply|instead of|rather than|"
+    r"except|excluding|excluded|exclude|other than|unrelated|not related|not including|but not|apart from)\b")
+
+
+def _names_only_another_kid(text, item_kid, ctx):
+    """True when the message names a registered child other than this item's
+    child and never names this item's child ("For Ben's class only", on Ava's
+    RSVP): the deadline is that child's, not this one's. An item for the whole
+    family, or a message that names this child too, is not refused here."""
+    names = list(getattr(ctx, 'names', ()) or ())
+    if not names or not item_kid:
+        return False
+    low = norm(text)
+    mine = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r'\b', norm(item_kid))}
+    if not mine:
+        return False                                   # Family / Both / unknown: no single child to bind
+    named = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r"(?:'s)?\b", low)}
+    return bool(named - mine) and not (named & mine)
 
 
 _NAME_FILLER = {'school', 'class', 'grade', 'annual', 'upcoming', 'reminder', 'dear',
@@ -3032,14 +3049,16 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
             if fld in conflicts:
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
-                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title)
+                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
+                                  item_kid=a.get('kid') or (old or {}).get('kid'))
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
                     facts[fld] = rec_c
                     conflicts.pop(fld, None)
             continue
-        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title)
+        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
+                                  item_kid=a.get('kid') or (old or {}).get('kid'))
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))

@@ -5136,3 +5136,19 @@ def test_an_email_that_excludes_this_event_never_gives_it_the_deadline(body, app
     for quote in sorted({sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
         it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
         assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+
+
+@pytest.mark.parametrize('body,applies', (
+    ('Please RSVP for all museum trips except the Art Museum trip by Nov 4.', False),
+    ('Please RSVP for this museum trip by Nov 4. The Art Museum trip is excluded.', False),
+    ('This RSVP is unrelated to the Art Museum trip. Please RSVP by Nov 4.', False),
+    ("For Lucie's class only: Art Museum trip. Please RSVP by Nov 4.", False),     # the stored RSVP is Jack's
+    ("For Jack's class only: Art Museum trip. Please RSVP by Nov 4.", True),
+    ('Jack and Lucie: please RSVP for the Art Museum trip by Nov 4.', True),
+))
+def test_more_exclusions_and_another_childs_deadline_stay_off_this_rsvp(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+        assert it['status'] == 'open'
