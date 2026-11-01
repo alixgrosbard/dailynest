@@ -5128,3 +5128,17 @@ def test_short_function_words_are_not_read_as_names():
     # "is", "this", "his" lose an s when stemmed; they still end a name run
     assert not vr._names_another_named_event("RSVP to Maya's party",
                                              'Maya party The party is Nov 7; please RSVP by Nov 4.', ctx())
+
+
+@pytest.mark.parametrize('body,applies', (
+    ('This RSVP is for the other museum trip, not the Art Museum trip. Please RSVP by Nov 4.', False),
+    ('This is not the Art Museum trip. Please RSVP for this museum trip by Nov 4.', False),
+    ('Please RSVP by Nov 4. This deadline does not apply to the Art Museum trip.', False),
+    ('Please RSVP for the Art Museum trip by Nov 4.', True),
+    ("Don't forget to RSVP for the Art Museum trip by Nov 4.", True),
+))
+def test_an_email_that_excludes_this_event_never_gives_it_the_deadline(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
