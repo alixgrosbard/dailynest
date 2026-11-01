@@ -1627,3 +1627,32 @@ class TestPrebuild:
         jid = db.create_digest_job(uid, trigger_source='scheduled')
         assert flf.skip_scheduled_write(
             db, uid, jid, user=db.get_user(uid)) is True
+
+
+@pytest.mark.parametrize('helper_cls', [TestEligibility, TestPrebuild])
+@pytest.mark.parametrize('wall_now,expected_now', [
+    ('2026-10-31T06:00:00+00:00', '2026-10-31T10:55:00+00:00'),
+    ('2026-10-31T12:59:00+00:00', '2026-11-01T11:55:00+00:00'),
+    ('2026-11-01T06:00:00+00:00', '2026-11-01T11:55:00+00:00'),
+    ('2026-03-07T13:00:00+00:00', '2026-03-08T10:55:00+00:00'),
+])
+def test_before_slot_helpers_keep_local_time_across_dst(
+        db, monkeypatch, helper_cls, wall_now, expected_now):
+    """Five minutes before 7am stays 6:55am across both clock changes."""
+    import digest_recovery
+    wall_now = datetime.fromisoformat(wall_now)
+    expected_now = datetime.fromisoformat(expected_now)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (wall_now.astimezone(tz) if tz is not None
+                    else wall_now.replace(tzinfo=None))
+
+    monkeypatch.setattr(__name__ + '.datetime', FrozenDateTime)
+    uid = _mk_user(db)
+    now = helper_cls()._now_before_slot(db, uid, 5)
+    slot = digest_recovery.scheduled_send_local(db.get_user(uid), now)
+
+    assert now == expected_now
+    assert slot - now.astimezone(slot.tzinfo) == timedelta(minutes=5)
