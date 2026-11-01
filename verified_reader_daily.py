@@ -1,4 +1,4 @@
-"""Verified reader, shadow runner (phase 1): one step per family per tick.
+"""Verified reader, shadow runner (phase 1): a few steps per family per tick.
 
 The verified reader (verified_reader.py) keeps a family's item list from
 their inbox and prints the same letter the family knows from only
@@ -11,19 +11,25 @@ snapshot) under /admin/oneshot-shadows.
 
 What this module decides, and what it refuses to be:
 
-* Allowlisted families only (`ALLOWLIST`: the founder and two friendlies),
-  and with ``VERIFIED_READER_ACCOUNTS`` unset only the FOUNDER
-  (`DEFAULT_ACCOUNTS`). The env list can only pick families FROM the
-  allowlist; an address outside it is ignored there, never admitted.
-* Flag ``VERIFIED_READER_SHADOW`` (default OFF, read at call time). OFF =
-  the tick does nothing and nothing imports the reader.
-* One step per family per tick, and one model call at most. (The initial
-  read-back is several such steps, one batch per tick, so "one AI read per
-  day" is true of the daily read only.) The first
-  nights are the cold read-back (older kid mail, 120 days; the first tick
-  only plans it, then one batch per tick); once that is done a tick makes
-  the day's read. A tick stops starting families after TICK_BUDGET_SECONDS
-  and re-reads the quiet windows at the time it has reached. The family's own
+* Families: the three in `ALLOWLIST` (the founder and two friendlies) plus
+  the five busiest other families, picked ONCE by delivered letters over
+  the last 7 days among accounts that are not inactive and stored in
+  `app_state` (`CHOSEN_KEY`), so the set does not reshuffle nightly and
+  redo the expensive first read-back. A chosen family is replaced only when
+  it becomes inactive. ``VERIFIED_READER_ACCOUNTS`` can only NARROW that
+  set; an address outside it is ignored there, never admitted.
+* Flag ``VERIFIED_READER_SHADOW`` is a kill switch, read at call time:
+  unset = ON (Render's env list is full, so the default lives here),
+  ``0/false/no/off`` = off for everyone. OFF = the tick does nothing and
+  nothing imports the reader.
+* Every step makes at most one model call, one at a time. The cold read-back
+  (older kid mail, 120 days; the first step only plans it, then one batch
+  per step) may take several steps in one tick, round-robin across
+  families, while TICK_BUDGET_SECONDS remains and the step reports more to
+  read; every guard below is re-checked before EACH step. Once the
+  read-back is done a step makes the day's read. A tick stops starting
+  steps after TICK_BUDGET_SECONDS and re-reads the quiet windows at the
+  time it has reached. The family's own
   clock must read 00:00 to 05:59, the bake-off quiet window
   (`oneshot_digest.bakeoff_quiet_now`) must be open, and so must the nightly
   grader's quiet window (`digest_qa.quiet_window_state`: 02:00-08:00 UTC,
@@ -35,6 +41,11 @@ What this module decides, and what it refuses to be:
   looks again right before the model call; if a real letter started
   meanwhile it gives way ("yielded") and a later tick starts over without
   spending an attempt.
+* After a day's letter is rendered and saved, a copy is emailed ONLY to the
+  founder (`oneshot_digest.shadow_recipient()`), for grading. The family is
+  never a recipient. The cold read-back batches are never emailed. One send
+  per family per local day (stable Resend idempotency key plus a sent mark),
+  and a send failure is logged and never fails the run.
 * The day's read is claimed per family per local day in ``app_state``
   (`started:N` / `yielded:N`, terminal `done` / `gave_up`), so a run that
   died is retried (at most MAX_ATTEMPTS) and a finished day is never run
@@ -46,8 +57,10 @@ What this module decides, and what it refuses to be:
 Every failure is logged as `[verified-reader-daily]` and swallowed:
 nothing here may ever raise into the scheduler.
 """
+import html as _html
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -57,14 +70,19 @@ import app_state
 FLAG = 'VERIFIED_READER_SHADOW'
 ACCOUNTS_ENV = 'VERIFIED_READER_ACCOUNTS'
 
+# The three who always run (the founder and two friendlies).
 ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
 })
-# Who runs when VERIFIED_READER_ACCOUNTS is unset: the founder alone
-# (founder 2026-10-26: run it for me first, then ask volunteers).
-DEFAULT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
+# Plus this many of the busiest other families (founder 2026-11-01: grade the
+# new letter across more families right away), picked once and kept.
+EXTRA_FAMILIES = 5
+PICK_DAYS = 7
+CHOSEN_KEY = 'verified_reader:chosen_families'
+# Where the next tick starts when this one ran out of budget (fairness).
+NEXT_START_KEY = 'verified_reader:next_start'
 
 # The family's own clock must read inside this window (start inclusive, end
 # exclusive): after the overnight work, well before the real letter.
@@ -75,11 +93,15 @@ LOCAL_END_HOUR = 6
 # slow family cannot push the next one past the end of the quiet hours.
 TICK_BUDGET_SECONDS = 600
 
+# A family may take at most this many steps in one tick (the budget is the
+# real bound; this keeps a runaway store from looping forever).
+MAX_STEPS_PER_TICK = 20
+
 # Daily-read builds that may be started for one family on one local day.
 MAX_ATTEMPTS = 3
 TERMINAL = frozenset({'done', 'gave_up'})
 
-_ON_VALUES = ('1', 'true', 'yes', 'on')
+_OFF_VALUES = ('0', 'false', 'no', 'off')
 _DEFAULT_ZONE = 'America/New_York'
 
 
@@ -92,20 +114,104 @@ def _mono():
 
 
 def enabled():
-    """The shadow flag. Default OFF; 1/true/yes/on turns it on. Read at call
-    time."""
-    return (os.environ.get(FLAG) or '').strip().lower() in _ON_VALUES
+    """Kill switch: unset = ON; 0/false/no/off turns it off for everyone.
+    Read at call time. (The default lives here because Render's env list is
+    full.)"""
+    return (os.environ.get(FLAG) or '').strip().lower() not in _OFF_VALUES
 
 
-def allowed_emails():
-    """Who may run: the founder alone when VERIFIED_READER_ACCOUNTS is
-    unset; when it is set, the addresses on it that are also on the
-    allowlist. The env list can never admit an address the allowlist does
-    not name."""
-    allowed = {e.strip().lower() for e in ALLOWLIST}
+def _stored_chosen():
+    """The stored extra families, or None when nothing readable is stored."""
+    try:
+        raw = app_state.get_json(CHOSEN_KEY, None)
+    except Exception as e:
+        _log(f'chosen families unreadable: {type(e).__name__}')
+        return None
+    if isinstance(raw, dict):
+        raw = raw.get('emails')
+    if not isinstance(raw, list):
+        return None
+    base = {e.strip().lower() for e in ALLOWLIST}
+    out = []
+    for e in raw:
+        e = str(e or '').strip().lower()
+        if '@' in e and e not in base and e not in out:
+            out.append(e)
+    return out
+
+
+def _pick_extras(db, exclude, want):
+    """The busiest `want` active families by letters delivered over the last
+    PICK_DAYS days, leaving out `exclude`. Fail-soft: [] on any problem."""
+    try:
+        counts = db.count_digest_history_since(PICK_DAYS)
+        if not counts:
+            return []
+        rows = []
+        for u in db.get_active_users() or []:
+            if _is_inactive(u):
+                continue
+            email = str(u.get('email') or '').strip().lower()
+            uid = u.get('id') or u.get('user_id')
+            n = counts.get(str(uid)) or 0
+            if email and email not in exclude and n > 0:
+                rows.append((-int(n), email))
+        rows.sort()
+        return [e for _n, e in rows[:max(want, 0)]]
+    except Exception as e:
+        _log(f'could not pick families: {type(e).__name__}: {e}')
+        return []
+
+
+def _still_active(db, email):
+    """False only when the family is provably gone or inactive; an
+    unreadable answer keeps them (never reshuffle on a blip)."""
+    try:
+        user = db.get_user_by_email(email)
+    except Exception:
+        return True
+    return bool(user) and not _is_inactive(user)
+
+
+def chosen_emails(db=None):
+    """The extra families beyond ALLOWLIST. Picked once and stored; a chosen
+    family is replaced only when it has become inactive (or is gone), and
+    empty slots are filled from the same ranking. With no `db` this only
+    reads what is stored."""
+    stored = _stored_chosen()
+    if db is None:
+        return list(stored or [])
+    keep = [e for e in (stored or []) if _still_active(db, e)]
+    if len(keep) >= EXTRA_FAMILIES:
+        fresh = []
+    else:
+        exclude = {e.strip().lower() for e in ALLOWLIST} | set(keep)
+        fresh = _pick_extras(db, exclude, EXTRA_FAMILIES - len(keep))
+    chosen = (keep + fresh)[:EXTRA_FAMILIES]
+    if chosen != (stored or []) and (chosen or stored is not None):
+        try:
+            again = _stored_chosen()
+            if stored is None and again:
+                return again                      # another tick picked first
+            app_state.set_json(CHOSEN_KEY, {
+                'emails': chosen,
+                'picked_on': datetime.now(timezone.utc).date().isoformat()})
+            _log(f'chosen families now {len(chosen)} '
+                 f'(kept {len(keep)}, new {len(fresh)})')
+        except Exception as e:
+            _log(f'chosen families not saved: {type(e).__name__}')
+    return chosen
+
+
+def allowed_emails(db=None):
+    """Who may run: the three in ALLOWLIST plus the chosen extras; when
+    VERIFIED_READER_ACCOUNTS is set, only the addresses on it that are also
+    in that set. The env list can never admit an address the set does not
+    contain."""
+    allowed = {e.strip().lower() for e in ALLOWLIST} | set(chosen_emails(db))
     raw = (os.environ.get(ACCOUNTS_ENV) or '').strip()
     if not raw:
-        return frozenset(e.strip().lower() for e in DEFAULT_ACCOUNTS if e.strip().lower() in allowed)
+        return frozenset(allowed)
     wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
     return frozenset(e for e in wanted if e in allowed)
 
@@ -218,6 +324,77 @@ def _save(vr, user_email, report, user_id):
         return {'errors': [f'{type(e).__name__}'], 'ok': False}
 
 
+# ---------------------------------------------------------------------------
+# The founder's copy, for grading (the family never gets one)
+# ---------------------------------------------------------------------------
+
+def _copy_state_key(user_id, local_date):
+    return f'verified_reader:copy:{user_id}:{local_date}'
+
+
+def _copy_idempotency_key(user_id, local_date):
+    return f'verified-reader-copy-{user_id}-{local_date}'
+
+
+def _send_to_founder(subject, html, text, idempotency_key=None):
+    """The one place this module mails. The only recipient is the founder's
+    shadow address; `idempotency_key` is stable per family per day, so a
+    retry of the same bytes can never deliver twice."""
+    import oneshot_digest
+    from email_service import send_email
+    to = oneshot_digest.shadow_recipient()
+    send_email(to, subject, html, text_body=text or None,
+               idempotency_key=idempotency_key)
+    return to
+
+
+def _copy_banner(family):
+    sentence = (f'Test letter for {family} from the new reader. Nobody else '
+                'received it; it was not sent to the family.')
+    html = (
+        '<div style="background:#FDF8F3;border:1px solid #E4DCD0;'
+        'border-left:4px solid #E8726A;border-radius:12px;padding:14px 16px;'
+        'margin:0 0 16px 0;color:#1A1A1F;font-family:Nunito,Arial,sans-serif;'
+        'font-size:15px;line-height:1.5;"><p style="margin:0;">'
+        + _html.escape(sentence) + '</p></div>')
+    return html, sentence + '\n\n'
+
+
+def _with_banner(html, banner):
+    html = html or ''
+    match = re.search(r'<body[^>]*>', html, re.IGNORECASE)
+    if match:
+        return html[:match.end()] + banner + html[match.end():]
+    return banner + html
+
+
+def _founder_copy(user_email, user_id, local_date, report):
+    """Email the rendered test letter to the founder only. Returns 'sent',
+    'already_sent', 'no_letter' or 'failed'. Never raises: a copy that did
+    not go out must not fail the run."""
+    try:
+        html = report.get('_html')
+        if not html:
+            return 'no_letter'
+        state_key = _copy_state_key(user_id, local_date)
+        if app_state.get(state_key) == 'sent':
+            return 'already_sent'
+        family = str(user_email or '').split('@')[0]
+        banner_html, banner_text = _copy_banner(family)
+        subject = f'[Test: new reader, not sent] {family} {local_date}'
+        text = report.get('_text')
+        to = _send_to_founder(
+            subject, _with_banner(html, banner_html),
+            banner_text + text if text else banner_text.strip(),
+            idempotency_key=_copy_idempotency_key(user_id, local_date))
+        _move(state_key, 'sent')
+        _log(f'founder copy for {user_email} {local_date} sent -> {to}')
+        return 'sent'
+    except Exception as e:
+        _log(f'founder copy for {user_email} not sent: {type(e).__name__}: {e}')
+        return 'failed'
+
+
 def run_for(db, user_id, user_email, local_date, now_utc=None):
     """One step for one family. The caller holds the bake-off lock. Cold
     read-back batches and the day's read share this entry; only the day's
@@ -265,6 +442,7 @@ def run_for(db, user_id, user_email, local_date, now_utc=None):
             except Exception as e:
                 _log(f'could not mark the letter saved for {user_email}: {type(e).__name__}')
                 return 'failed'
+            _founder_copy(user_email, user_id, local_date, report)
             _move(key, 'done')
             _log(f'daily read for {user_email}: rows={report.get("rows")} '
                  f'new={report.get("new")} blanked={len(report.get("blanked") or [])} '
@@ -282,11 +460,60 @@ def run_for(db, user_id, user_email, local_date, now_utc=None):
 # The scheduled tick
 # ---------------------------------------------------------------------------
 
+def _more_to_read(db, email, now_utc):
+    """After a cold step: is there more for this family to do right now? True
+    while the read-back has batches left, and once it is done while the day's
+    read has not been taken yet. False on any problem (the next tick picks it
+    up)."""
+    try:
+        import verified_reader as vr
+        user = db.get_user_by_email(email)
+        if not user:
+            return False
+        user_id = user.get('id') or user.get('user_id')
+        store = vr.load_store(user_id, email)
+        if (store.get('cold') or {}).get('status') != 'done':
+            return True
+        local_date = local_now(user, now_utc).date().isoformat()
+        kind, _n = _parse_state(app_state.get(_key(user_id, local_date)))
+        return kind not in TERMINAL
+    except Exception as e:
+        _log(f'could not tell whether {email} has more to read: {type(e).__name__}')
+        return False
+
+
+def _rotate(emails):
+    """Start where the last tick ran out of budget, so the families at the
+    end of the alphabet are not starved by the ones at the front."""
+    try:
+        start = app_state.get(NEXT_START_KEY)
+    except Exception:
+        start = None
+    if start in emails:
+        k = emails.index(start)
+        return emails[k:] + emails[:k]
+    return emails
+
+
+def _remember_start(email):
+    try:
+        if email:
+            app_state.set(NEXT_START_KEY, email)
+        elif app_state.get(NEXT_START_KEY) is not None:
+            app_state.delete(NEXT_START_KEY)
+    except Exception as e:
+        _log(f'could not remember where to start next tick: {type(e).__name__}')
+
+
 def run_scheduled(now_utc=None, db=None):
-    """One scheduler tick (every 15 minutes). For each allowed family inside
-    the window and the quiet hours it advances the family by one step, one
-    family after another. Returns {'status': ..., 'results': {email:
-    outcome}} for tests and logs. Never raises."""
+    """One scheduler tick (every 15 minutes). Round-robin over the allowed
+    families: each family takes a step (one model call at most), and a family
+    whose cold read-back has more to read goes round again while the tick's
+    budget lasts. Every guard (quiet clocks, family window, letters in
+    flight, bake-off, lock) is re-checked before EACH step, at the time the
+    tick has reached; a real letter starting ends the tick without spending
+    anything. Returns {'status': ..., 'results': {email: outcome}} for tests
+    and logs. Never raises."""
     summary = {'status': 'off', 'results': {}}
     try:
         if not enabled():
@@ -303,17 +530,46 @@ def run_scheduled(now_utc=None, db=None):
         if db is None:
             from database import Database
             db = Database()
+        results = summary['results']
         started = _mono()
-        for email in sorted(allowed_emails()):
-            elapsed = _mono() - started
-            if elapsed >= TICK_BUDGET_SECONDS:
-                summary['results'][email] = 'out_of_time'
-                _log(f'skipped {email}: this tick has used its {TICK_BUDGET_SECONDS}s; next tick')
-                continue
-            # A family is started only if the quiet hours are still open NOW
-            # (the windows are re-read at the time the tick has reached).
-            summary['results'][email] = _tick_one(
-                od, db, email, now_utc + timedelta(seconds=elapsed))
+        steps = {}
+        pending = _rotate(sorted(allowed_emails(db)))
+        first_round = True
+        halted = None
+        while pending and not halted:
+            if not first_round and od.bakeoff_running():
+                _log('stopped this tick: a bake-off started')
+                break
+            again = []
+            for i, email in enumerate(pending):
+                elapsed = _mono() - started
+                if elapsed >= TICK_BUDGET_SECONDS:
+                    for left in pending[i:]:
+                        results.setdefault(left, 'out_of_time')
+                    _log(f'stopped starting steps: this tick has used its '
+                         f'{TICK_BUDGET_SECONDS}s; next tick')
+                    halted = 'out_of_time'
+                    _remember_start(email)
+                    break
+                # A step is started only if the quiet hours are still open NOW
+                # (the windows are re-read at the time the tick has reached).
+                step_time = now_utc + timedelta(seconds=elapsed)
+                outcome = _tick_one(od, db, email, step_time)
+                results[email] = outcome
+                steps[email] = steps.get(email, 0) + 1
+                if outcome in ('yielded', 'letters_in_flight'):
+                    # A real letter is being written: nothing more this tick.
+                    for left in pending[i + 1:]:
+                        results.setdefault(left, 'letters_in_flight')
+                    halted = outcome
+                    break
+                if outcome == 'cold' and steps[email] < MAX_STEPS_PER_TICK \
+                        and _more_to_read(db, email, step_time):
+                    again.append(email)
+            pending = again
+            first_round = False
+        if halted != 'out_of_time':
+            _remember_start(None)
     except Exception as e:
         summary['status'] = 'error'
         _log(f'tick failed: {type(e).__name__}: {e}')
@@ -358,7 +614,7 @@ def status(db, email):
     """What the admin page shows for one family."""
     import verified_reader as vr
     email = (email or '').strip().lower()
-    out = {'email': email, 'flag_on': enabled(), 'allowed': email in allowed_emails(),
+    out = {'email': email, 'flag_on': enabled(), 'allowed': email in allowed_emails(db),
            'allowlisted': email in ALLOWLIST, 'window': f'{LOCAL_START_HOUR:02d}:00-{LOCAL_END_HOUR - 1:02d}:59 local',
            'model': vr.reader_model()}
     user = db.get_user_by_email(email) if db is not None else None
@@ -417,7 +673,7 @@ def run_now(db, email, force=False, ignore_letters=False, force_hours=False):
     import oneshot_digest as od
     import verified_reader as vr
     email = (email or '').strip().lower()
-    if email not in allowed_emails():
+    if email not in allowed_emails(db):
         return {'ok': False, 'error': 'not on the verified-reader allowlist'}
     refusal = manual_run_refusal(force_hours=force_hours)
     if refusal:

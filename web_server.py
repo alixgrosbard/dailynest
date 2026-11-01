@@ -1815,7 +1815,7 @@ def _start_scheduler():
         # cold read-back in batches, then one read per day, printed with
         # today's renderer and kept as a shadow artifact. Emails nobody and
         # writes nothing to any customer table. Never beside a real letter
-        # or a bake-off. Flag VERIFIED_READER_SHADOW (default OFF).
+        # or a bake-off. Flag VERIFIED_READER_SHADOW (kill switch, unset = ON).
         def _verified_reader_tick():
             try:
                 import verified_reader_daily as _vrd
@@ -1831,7 +1831,7 @@ def _start_scheduler():
             replace_existing=True,
         )
         print("[Scheduler] verified reader shadow started (every 15 min; "
-              "does nothing unless VERIFIED_READER_SHADOW is on)")
+              "does nothing when VERIFIED_READER_SHADOW is 0)")
 
         # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
         # card against GitHub and how long since anyone touched it, and
@@ -25289,9 +25289,9 @@ def admin_verified_reader():
         return jsonify({
             'flag_on': vrd.enabled(),
             'allowlist': sorted(vrd.ALLOWLIST),
-            'active': sorted(vrd.allowed_emails()),
-            'families': [vrd.status(db, e) for e in sorted(vrd.allowed_emails())]})
-    if email not in vrd.allowed_emails():
+            'active': sorted(vrd.allowed_emails(db)),
+            'families': [vrd.status(db, e) for e in sorted(vrd.allowed_emails(db))]})
+    if email not in vrd.allowed_emails(db):
         return {'error': 'not on the verified-reader allowlist', 'user': email}, 400
     execute = request.args.get('execute', '') == '1'
     info = vrd.status(db, email)
@@ -46969,16 +46969,17 @@ _KNOWN_FLAGS = (
     #   Set 0 to stop. SUNSET: delete after the founder picks a winner
     #   between the simple letter and today's letter.
     ('SIMPLE_LETTER_DAILY', 'killsw', None),
-    #   VERIFIED_READER_SHADOW -- default OFF (2026-10-28). Phase 1 of the
-    #   verified reader (verified_reader.py): for allowlisted families only
-    #   (the founder and two friendlies), in the quiet hours, one Claude read
-    #   of the inbox into a code-checked item list, printed with today's
-    #   renderer and kept as a shadow artifact. Emails nobody; writes nothing
-    #   to any customer table. Unset, only the founder runs;
-    #   VERIFIED_READER_ACCOUNTS may pick a subset of the allowlist (never an
-    #   address outside it). SUNSET: retire when the reader replaces the writer or the
-    #   experiment is dropped.
-    ('VERIFIED_READER_SHADOW', 'bool', None),
+    #   VERIFIED_READER_SHADOW -- kill switch, unset = ON (2026-11-01; was
+    #   default OFF). Phase 1 of the verified reader (verified_reader.py): the
+    #   founder, two friendlies and the five busiest other families (picked
+    #   once, stored), in the quiet hours, one Claude read of the inbox into
+    #   a code-checked item list, printed with today's renderer and kept as a
+    #   shadow artifact. Emails no family; each day's rendered letter is
+    #   copied to the founder alone, for grading. Writes nothing to any
+    #   customer table. Set 0 to stop. VERIFIED_READER_ACCOUNTS may only
+    #   narrow that set. SUNSET: retire when the reader replaces the writer or
+    #   the experiment is dropped.
+    ('VERIFIED_READER_SHADOW', 'killsw', None),
     ('VERIFIED_READER_ACCOUNTS', 'csv', 'VERIFIED_READER_SHADOW'),
     #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
     #   pilot accounts only (founder first). 1 = every family. 0 = nobody.

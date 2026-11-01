@@ -17413,6 +17413,24 @@ class Database:
             print(f"[DB] count_digest_history failed: {e}")
             return None
 
+    def count_digest_history_since(self, days: int):
+        """{user_id: delivered letters} over the last `days` days, for users
+        with at least one. Built 2026-11-01 for the verified reader's pick of
+        the busiest families. digest_history rows are letters that were
+        delivered (held letters live in held_digests). Fail-soft: None on any
+        error."""
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))
+                      ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT user_id, COUNT(*) FROM digest_history "
+                    "WHERE sent_at >= ? GROUP BY user_id", (cutoff,)).fetchall()
+            return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history_since failed: {e}")
+            return None
+
     def has_digest_history_for_any(self, user_ids) -> bool:
         """True iff ANY of these user_ids has ever had a digest_history row.
         Household version of has_digest_history -- built 2026-09-09 for

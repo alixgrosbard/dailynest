@@ -735,7 +735,8 @@ def test_a_bundle_that_is_too_big_shrinks_and_leaves_the_newest_for_next_time():
 @pytest.fixture()
 def db_env(monkeypatch, tmp_path):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
-    for name in ('VERIFIED_READER_SHADOW', 'VERIFIED_READER_ACCOUNTS', 'VERIFIED_READER_MODEL'):
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '0')       # on by default since 2026-11-01; off here like conftest
+    for name in ('VERIFIED_READER_ACCOUNTS', 'VERIFIED_READER_MODEL'):
         monkeypatch.delenv(name, raising=False)
     # No real encryption key in tests: a reversible stand-in.
     monkeypatch.setattr(vr, '_encrypt', lambda text: 'enc:' + text[::-1])
@@ -1243,23 +1244,21 @@ def test_an_unreadable_answer_blames_no_message_and_does_not_move_the_cursor(db_
 # The runner, and that OFF changes nothing
 # ---------------------------------------------------------------------------
 
-def test_off_by_default_does_nothing_and_touches_nothing(monkeypatch):
+def test_off_does_nothing_and_touches_nothing(monkeypatch):
     def boom(*a, **k):
         raise AssertionError('must not be called when the flag is off')
     monkeypatch.setattr(od, 'bakeoff_running', boom)
     monkeypatch.setattr(vr, 'run_step', boom)
-    monkeypatch.delenv('VERIFIED_READER_SHADOW', raising=False)
-    assert vrd.enabled() is False
-    assert vrd.run_scheduled() == {'status': 'off', 'results': {}}
-    for off in ('0', 'false', 'no', ''):
+    for off in ('0', 'false', 'no', 'off'):
         monkeypatch.setenv('VERIFIED_READER_SHADOW', off)
-        assert vrd.run_scheduled()['status'] == 'off'
+        assert vrd.enabled() is False
+        assert vrd.run_scheduled() == {'status': 'off', 'results': {}}
 
 
-def test_the_allowlist_can_only_be_narrowed(monkeypatch):
+def test_the_allowlist_can_only_be_narrowed(db_env, monkeypatch):
     monkeypatch.delenv('VERIFIED_READER_ACCOUNTS', raising=False)
-    # unset: the founder alone, not all three
-    assert vrd.allowed_emails() == {'alixgrosbard@gmail.com'}
+    # unset: the three (the picked extras are covered in test_verified_reader_daily_wider)
+    assert vrd.allowed_emails() == vrd.ALLOWLIST
     assert vrd.ALLOWLIST == {'alixgrosbard@gmail.com', 'jpkafenbaum@gmail.com', 'beckykatzdavis@gmail.com'}
     monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', 'alixgrosbard@gmail.com, stranger@example.com')
     assert vrd.allowed_emails() == {'alixgrosbard@gmail.com'}              # the stranger is never admitted
@@ -1279,7 +1278,6 @@ def tick_env(db_env, monkeypatch):
     monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
     monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', OWNER)
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
-    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
     monkeypatch.setattr(od, 'bakeoff_quiet_now', lambda now=None: True)
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
@@ -1380,10 +1378,10 @@ def test_a_failed_step_is_left_to_retry_next_tick(tick_env, monkeypatch):
     assert vrd.run_scheduled(_utc_at(4) + timedelta(minutes=15), db)['results'][OWNER] == 'done'
 
 
-def test_cold_steps_run_one_per_tick_without_the_day_state(db_env, monkeypatch):
+def test_a_cold_step_that_reports_no_more_work_is_one_step_per_tick_without_the_day_state(db_env, monkeypatch):
     monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
+    monkeypatch.setattr(vrd, '_more_to_read', lambda *a, **k: False)
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
-    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
     monkeypatch.setattr(od, 'bakeoff_quiet_now', lambda now=None: True)
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
@@ -1448,7 +1446,7 @@ def test_admin_route_is_dry_by_default_and_runs_one_step_on_execute(client, db_e
 def test_the_scheduler_job_and_the_flag_are_wired_in_web_server():
     src = open('web_server.py', encoding='utf-8').read()
     assert "id='verified_reader'" in src and 'verified_reader_daily' in src
-    assert "('VERIFIED_READER_SHADOW', 'bool', None)" in src
+    assert "('VERIFIED_READER_SHADOW', 'killsw', None)" in src
 
 
 # ---------------------------------------------------------------------------
@@ -1473,7 +1471,6 @@ def test_artifacts_are_kept_under_the_shadow_folder_and_found_again(db_env):
 
 def test_run_now_runs_one_step_keeps_the_artifacts_and_releases_the_lock(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
-    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     mail = [email('p1', 20, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>')]
     calls = []
@@ -2055,7 +2052,6 @@ def test_an_unreadable_answers_text_is_never_kept(db_env):
 
 def test_the_last_admin_run_is_stored_encrypted(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
-    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     monkeypatch.setattr(vr, 'run_step', lambda *a, **k: {'ok': True, 'stage': 'daily', 'note': "Maya's Secret party"})
     monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'ok': True})
@@ -2156,7 +2152,7 @@ def test_a_render_without_the_read_only_guard_does_not_run(monkeypatch):
 
 def test_a_manual_run_needs_the_flag_and_the_quiet_clock_unless_forced(monkeypatch):
     import digest_qa
-    monkeypatch.delenv('VERIFIED_READER_SHADOW', raising=False)
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '0')
     assert 'flag is off' in vrd.manual_run_refusal()
     assert vrd.manual_run_refusal(force_hours=True) is None
     monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
@@ -2172,7 +2168,6 @@ def test_a_manual_run_needs_the_flag_and_the_quiet_clock_unless_forced(monkeypat
 
 def test_run_now_refuses_outside_the_quiet_hours_before_touching_anything(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
-    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(vr, 'run_step', lambda *a, **k: (_ for _ in ()).throw(AssertionError('ran')))
     out = vrd.run_now(FakeDb(), OWNER)
     assert out['ok'] is False and 'flag is off' in out['error']
@@ -3210,7 +3205,6 @@ def test_artifact_save_failures_make_the_step_fail(db_env, monkeypatch):
 
 def test_run_now_reports_a_failed_save_as_a_failed_run(db_env, monkeypatch):
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
-    monkeypatch.setattr(vrd, 'DEFAULT_ACCOUNTS', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     monkeypatch.setattr(vr, 'run_step', lambda *a, **k: {'ok': True, 'stage': 'daily', 'local_date': '2026-10-28'})
     monkeypatch.setattr(vr, 'save_artifacts', lambda *a, **k: {'errors': ['the run report was not saved'], 'ok': False})
@@ -3218,14 +3212,14 @@ def test_run_now_reports_a_failed_save_as_a_failed_run(db_env, monkeypatch):
     assert out['ok'] is False and 'could not be saved' in out['error']
 
 
-def test_with_no_account_list_the_tick_runs_for_the_founder_alone(db_env, monkeypatch):
+def test_with_no_account_list_the_tick_runs_for_the_three(db_env, monkeypatch):
     monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
     monkeypatch.delenv('VERIFIED_READER_ACCOUNTS', raising=False)
     monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
     seen = []
     monkeypatch.setattr(vrd, '_tick_one', lambda od_, db, email_, now: seen.append(email_) or 'done')
     vrd.run_scheduled(_utc_at(4), FakeDb())
-    assert seen == ['alixgrosbard@gmail.com']                    # not the two friendlies
+    assert seen == sorted(vrd.ALLOWLIST)
     seen.clear()
     monkeypatch.setenv('VERIFIED_READER_ACCOUNTS', 'alixgrosbard@gmail.com,beckykatzdavis@gmail.com,evil@x.com')
     vrd.run_scheduled(_utc_at(4), FakeDb())
