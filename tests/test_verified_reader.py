@@ -4467,8 +4467,12 @@ def test_a_museum_fundraiser_deadline_is_not_the_museum_trips_deadline():
     assert not ok and 'deadline' in why
     # the trip's own words, in any ordering or with extra words, still carry it
     for own in ('Please RSVP to the museum trip by Nov 4', 'Please RSVP for the museum field trip by Nov 4',
-                'RSVP by Wed, Nov 4 for the museum trip', 'Please RSVP to the museum trip fundraiser lunch by Nov 4'):
+                'RSVP by Wed, Nov 4 for the museum trip'):
         assert _deadline('2026-11-04', own, title=MUSEUM, subject='School news')[0], own
+    # every title word plus another event noun in the deadline sentence is that other event (review Nov 1)
+    for other in ('Please RSVP to the museum trip fundraiser lunch by Nov 4',
+                  'Please RSVP for the fundraiser for the museum trip by Nov 4'):
+        assert not _deadline('2026-11-04', other, title=MUSEUM, subject='School news')[0], other
     # a different place with the same kind of event is a different trip
     ok2, _w, _r = _deadline('2026-11-04', 'Please RSVP to the aquarium trip by Nov 4', title=MUSEUM, subject='News')
     assert not ok2
@@ -5014,3 +5018,26 @@ def test_unit_helpers_for_the_whole_message_rule():
     morning = 'RSVP for the morning museum trip Morning museum trip'
     assert vr._message_names_more_than_item(morning, 'Morning museum trip and afternoon museum trip.', a)
     assert not vr._message_names_more_than_item(morning, 'Morning museum trip. Please RSVP by Nov 4.', a)
+
+
+RELATED_EVENT_CASES = (
+    ('Please RSVP for the fundraiser for the museum trip by Nov 4.', False),
+    ('Museum trip fundraiser. Please RSVP for the museum trip fundraiser by Nov 4.', False),
+    ('Museum fundraiser. Please RSVP for the museum trip by Nov 4.', True),
+    ('Please RSVP for the museum trip by Nov 4.', True),
+)
+
+
+@pytest.mark.parametrize('body,applies', RELATED_EVENT_CASES)
+def test_all_title_words_inside_another_events_name_do_not_carry_its_deadline(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence, sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        if quote not in body:
+            continue
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+        assert it['status'] == 'open'
+        if not applies:
+            _p, _m, _r, html, _t = _render_rows(store)
+            assert '20261104' not in html.replace('&amp;', '&'), (body, quote)

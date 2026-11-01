@@ -1654,7 +1654,14 @@ def deadline_context_problem(units, message, value, anchor, title=None, ctx=None
                 pr = re.sub(r'([A-Za-z])(\d)', r'\1 \2', message)
                 own = f'{title} {event_title}' if event_title else title    # the to-do and the event it is linked to
                 own_sentence = _sentence_names_whole_item(title, ur, ctx)
-                if _message_names_more_than_item(own, pr, anchor, check_events=not own_sentence):
+                # Naming every word of the item only waives event nouns found ELSEWHERE in the
+                # message (a subject line "Museum trip" over "return the museum permission form").
+                # An extra event noun in the deadline sentence itself ("RSVP for the fundraiser
+                # for the museum trip") still means the day may be the other event's.
+                own_events = event_nouns(own)
+                sentence_extra = bool(own_events and (event_nouns(ur) - own_events))
+                if sentence_extra or _message_names_more_than_item(
+                        own, pr, anchor, check_events=not own_sentence):
                     problem = (f'date {value} sits in a message that also names another event or occurrence: '
                                'which one it belongs to is not proved')
                     continue
