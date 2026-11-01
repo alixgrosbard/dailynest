@@ -5631,6 +5631,18 @@ class DigestSender:
                 # or manually mutated raw Gmail link cannot be persisted.
                 _source_contract_diagnostics = []
                 try:
+                    from source_delivery_contract import neutralize_source_controls
+                    _neutral_html, _neutral_codes = neutralize_source_controls(
+                        base_html, owner_id=self.user_id, db=self.db,
+                        base_url=self.base_url)
+                    if _neutral_codes:
+                        print(f'[source-contract] disabled {len(_neutral_codes)} '
+                              f'unprovable source control(s) before park '
+                              f'(user={self.user_id}, codes={_neutral_codes})')
+                        base_html = _neutral_html
+                except Exception as _neutral_err:  # noqa: BLE001
+                    print(f'[source-contract] pre-park disable skipped: {_neutral_err}')
+                try:
                     from source_delivery_contract import assert_source_controls
                     assert_source_controls(
                         base_html, owner_id=self.user_id, db=self.db,
@@ -5823,6 +5835,23 @@ class DigestSender:
         # the provider send loop. The older digest safety gate is advisory and
         # fail-open, so this independent source contract is fail-closed.
         _source_contract_diagnostics = []
+        # A See email control PROVEN bad (too long, not ours) is disabled in
+        # place, the same rewrite the releaser applies to a parked letter, so
+        # one bad button never withholds the whole letter. Controls that could
+        # not be checked are left as they are and still hold below.
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _neutral_html, _neutral_codes = neutralize_source_controls(
+                _briefing_frozen_html, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url)
+            if _neutral_codes:
+                print(f'[source-contract] disabled {len(_neutral_codes)} '
+                      f'unprovable source control(s) before send '
+                      f'(user={self.user_id}, codes={_neutral_codes})')
+                _briefing_frozen_html = _neutral_html
+                base_html = _neutral_html       # the send loop mails base_html
+        except Exception as _neutral_err:  # noqa: BLE001
+            print(f'[source-contract] pre-send disable skipped: {_neutral_err}')
         try:
             from source_delivery_contract import assert_source_controls
             assert_source_controls(

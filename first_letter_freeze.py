@@ -757,8 +757,38 @@ def open_freeze_hold(db, user_id):
     except Exception:
         return None
     if row and is_freeze_hold(row.get('reasons')):
+        if _retire_source_contract_hold(db, row):
+            return None
         return row
     return None
+
+
+def _retire_source_contract_hold(db, row) -> bool:
+    """A source-contract review hold (a letter parked because one of its
+    See email links failed the delivery check) is never a letter that will
+    send: it waits on a person, with a release time a year out. It must not
+    block the family's next letters. Seen by any later build, a still-waiting
+    one is retired (held -> superseded, the same CAS the reject lever uses)
+    and True is returned, so the caller builds a fresh letter. A hold that
+    is releasing or partly sent is left alone. Fail-safe: False on any error.
+
+    jfasbender, Oct 19 - Nov 1 2026: one over-long link parked her letter
+    for review and that hold blocked every scheduled and catch-up build for
+    13 days with no alert (the watchdog read the year-out release time as
+    'parked, not late')."""
+    try:
+        if (row.get('status') or '') != 'held':
+            return False
+        if not freeze_meta(row.get('reasons')).get('source_contract_hold'):
+            return False
+        if db.transition_held_digest_status(row.get('id'), 'held', 'superseded'):
+            print(f"[freeze] hold_id={row.get('id')} retired: a source-contract "
+                  "review hold never blocks the family's next letter")
+            return True
+        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] source-contract hold retire check failed: {e}")
+        return False
 
 
 def _store_row_count(db, user_id, today_iso):
