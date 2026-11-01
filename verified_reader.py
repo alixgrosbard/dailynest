@@ -2164,11 +2164,22 @@ _EXCLUSION_RE = re.compile(
     r"except|excluding|excluded|exclude|other than|unrelated|not related|not including|but not|apart from)\b")
 
 
+def _registered_kid(kid, ctx):
+    """A proposed child label is used to bind a NEW item's deadline only when every
+    name in it is a registered child; an unverified or unlisted name binds nothing."""
+    names = {norm(n) for n in (getattr(ctx, 'names', ()) or ())}
+    parts = [norm(p) for p in re.split(r'[,&/]| and ', str(kid or '')) if p.strip()]
+    return kid if parts and all(p in names for p in parts) else None
+
+
 def _names_only_another_kid(text, item_kid, ctx):
-    """True when the message names a registered child other than this item's
-    child and never names this item's child ("For Ben's class only", on Ava's
-    RSVP): the deadline is that child's, not this one's. An item for the whole
-    family, or a message that names this child too, is not refused here."""
+    """True when the deadline is another child's, not this item's child's:
+    the message names a registered child other than this one and never names
+    this one; or it scopes the ask to another child ("For Ben's class only")
+    even if this child is mentioned elsewhere; or it is for a grade that is
+    not this child's grade. An item for the whole family is not refused here.
+    For an existing item the child is the STORED one, never the reader's
+    unverified proposal."""
     names = list(getattr(ctx, 'names', ()) or ())
     if not names or not item_kid:
         return False
@@ -2177,7 +2188,25 @@ def _names_only_another_kid(text, item_kid, ctx):
     if not mine:
         return False                                   # Family / Both / unknown: no single child to bind
     named = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r"(?:'s)?\b", low)}
-    return bool(named - mine) and not (named & mine)
+    if bool(named - mine) and not (named & mine):
+        return True
+    # "For Ben's class only" / "Ben only" scopes the ask to Ben even when Ava is mentioned elsewhere.
+    for other in named - mine:
+        o = re.escape(norm(other))
+        if re.search(o + r"(?:'s)?\b[^.!?\n]{0,40}\bonly\b", low) or re.search(r"\bonly\b[^.!?\n]{0,20}\b" + o + r"\b", low):
+            return True
+    # A grade the message is for that is not this child's grade ("For grade 1 families only" on a 3rd grader).
+    if len(mine) == 1:
+        child = next((c for c in (getattr(ctx, 'children', None) or []) if norm(c.get('name')) == norm(next(iter(mine)))), None)
+        pats = grade_patterns(child) if child else []
+        if pats and _ANY_GRADE_RE.search(low) and not any(re.search(p, low) for p in pats):
+            return True
+    return False
+
+
+_ANY_GRADE_RE = re.compile(
+    r"\b(?:grades?\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)[\s-]*grade|kindergarten|pre-?\s?k|"
+    r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)[\s-]*grade)")
 
 
 _NAME_FILLER = {'school', 'class', 'grade', 'annual', 'upcoming', 'reminder', 'dear',
@@ -3050,7 +3079,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
                 ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
-                                  item_kid=a.get('kid') or (old or {}).get('kid'))
+                                  item_kid=(old or {}).get('kid') if old else _registered_kid(a.get('kid'), ctx))
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
@@ -3058,7 +3087,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
                     conflicts.pop(fld, None)
             continue
         ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
-                                  item_kid=a.get('kid') or (old or {}).get('kid'))
+                                  item_kid=(old or {}).get('kid') if old else _registered_kid(a.get('kid'), ctx))
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
