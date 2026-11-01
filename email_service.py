@@ -18,10 +18,14 @@ FROM_EMAIL = os.environ.get('FROM_EMAIL', 'digest@dailynest.io')
 FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
 
 
-def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
-                        base_url: str = 'https://dailynest.io',
-                        expiry_date: str = '') -> dict:
-    """Return the short, account-specific renewal message for an existing user."""
+def gmail_renewal_link(user_id: str, expiry_date: str = '',
+                       base_url: str = 'https://dailynest.io') -> str:
+    """The account-bound, signed one-tap link (`/renew-gmail/<token>`).
+
+    One minting site for the warning emails, the in-letter banner and the
+    dashboard button, so every surface opens the same Google screen for
+    the same account. The payload carries the deadline when one is known,
+    which is how the callback knows which cycle it closes."""
     from itsdangerous import URLSafeTimedSerializer
     from urllib.parse import quote
 
@@ -30,7 +34,14 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
         raise RuntimeError('SECRET_KEY is required for Gmail renewal links')
     payload = {'user_id': str(user_id), 'expiry_date': expiry_date} if expiry_date else str(user_id)
     token = URLSafeTimedSerializer(secret, salt='gmail-renewal-v1').dumps(payload)
-    url = f"{base_url.rstrip('/')}/renew-gmail/{quote(token, safe='')}"
+    return f"{base_url.rstrip('/')}/renew-gmail/{quote(token, safe='')}"
+
+
+def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
+                        base_url: str = 'https://dailynest.io',
+                        expiry_date: str = '') -> dict:
+    """Return the short, account-specific renewal message for an existing user."""
+    url = gmail_renewal_link(user_id, expiry_date=expiry_date, base_url=base_url)
     greeting = f"Hi {first_name.strip().split()[0]}," if first_name.strip() else 'Hi,'
     greeting_html = html_lib.escape(greeting)
     child = ' '.join(kid_name.split())

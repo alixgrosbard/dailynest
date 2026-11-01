@@ -1156,8 +1156,10 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         # reconnect email. The 2.0 path used to alert hourly instead.
         if _is_reauth_error(err):
             try:
-                return _handle_reauth_pause(db, user_id, user, job_id,
-                                            RuntimeError(str(err)))
+                return _handle_reauth_pause(
+                    db, user_id, user, job_id, RuntimeError(str(err)),
+                    recipient_emails=recipient_emails, base_url=base_url,
+                    trigger_source=job_trigger_source)
             except Exception as _rp_err:
                 print(f"[reauth-pause] 2.0 handler failed (non-fatal): {_rp_err}")
         automatic_recovery = False
@@ -1573,12 +1575,16 @@ def _resend_409_fyi_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
-def _handle_reauth_pause(db, user_id, user, job_id, exc):
+def _handle_reauth_pause(db, user_id, user, job_id, exc,
+                         recipient_emails=None, base_url=None,
+                         trigger_source=None):
     """Pause a user whose Google tokens are dead: stamp reauth_required_at, mark
     the job 'skipped_reauth' (NOT failed, so the retry/alert loop stops), alert
-    the founder ONCE (first detection only), and send the branded reconnect
-    email (flag-gated, once per episode). Returns None (the digest is skipped,
-    not failed). Fully fail-open."""
+    the founder ONCE (first detection only), send the branded reconnect
+    email (flag-gated, once per episode), and then (Alix 2026-11-01) still
+    mail the family a briefing built from what we already have, with the
+    reconnect block on top (reconnect_letter.py). Returns None (the digest
+    is skipped, not failed). Fully fail-open."""
     email = (user.get('email') if user else None) or user_id
     newly = False
     try:
@@ -1624,6 +1630,17 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
         print(f"[reauth-pause] reconnect email failed (non-fatal): {_ee}")
     print(f"[reauth-pause] {email} paused for re-auth (job {job_id}, "
           f"first_detection={newly})")
+    # NEVER GO SILENT (Alix 2026-11-01): the briefing still goes, from the
+    # store, with "we can't see your inbox" and the one-tap button on top.
+    # Every guard inside fails closed to no letter; an error never reaches
+    # the caller, so the pause above stands whatever happens here.
+    try:
+        import reconnect_letter
+        reconnect_letter.send_after_pause(
+            db, user_id, job_id=job_id, recipient_emails=recipient_emails,
+            base_url=base_url, trigger_source=trigger_source)
+    except Exception as _rl_err:  # noqa: BLE001
+        print(f"[reconnect-letter] skipped (non-fatal): {_rl_err}")
     return None
 
 
@@ -1974,7 +1991,13 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         if _is_reauth_error(e):
             try:
                 return _handle_reauth_pause(
-                    db, user_id, (user if 'user' in locals() else None), job_id, e)
+                    db, user_id, (user if 'user' in locals() else None), job_id, e,
+                    recipient_emails=(recipient_emails
+                                      if 'recipient_emails' in locals() else None),
+                    base_url=(config.get('web_server', {}).get('base_url')
+                              if 'config' in locals() and isinstance(config, dict)
+                              else None),
+                    trigger_source=_job_trigger_source)
             except Exception as _rp_err:
                 print(f"[reauth-pause] handler failed (non-fatal), "
                       f"falling through to normal failure path: {_rp_err}")

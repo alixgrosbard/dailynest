@@ -15,7 +15,9 @@ def current_reader_candidate(user):
     return bool(user and not enforcement_enabled() and user.get('is_active')
                 and user.get('onboarding_complete') and user.get('email')
                 and user.get('google_id') and not str(user['google_id']).startswith('pending:')
-                and not user.get('email_unsubscribed_at') and not user.get('digests_stopped_at'))
+                and not user.get('digests_stopped_at'))
+    # A marketing opt-out (email_unsubscribed_at) no longer disqualifies a
+    # reader: the access warning is a service notice (Alix 2026-11-01).
 
 
 # Values written by digest_sender's ordinary framing path. Hand-written,

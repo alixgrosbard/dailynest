@@ -896,7 +896,7 @@ document.getElementById('partner-banner-dismiss').addEventListener('click', func
         <div>
             <h2 style="font-size: 16px; font-weight: 700; color: #9A3412; margin-bottom: 6px;">DailyNest needs Gmail access again</h2>
             <p style="font-size: 14px; color: #C2410C; margin: 0 0 12px 0; line-height: 1.5;">Choose {{ user.email }} on Google and approve Gmail access. Your kids, settings, and schedule are saved. Once connected, new email from that inbox will be available for your next scheduled Digest.</p>
-            <a href="/auth/google?force_consent=1" style="display:inline-block;background:#EA580C;color:white;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;">Reconnect Gmail</a>
+            <a href="{{ gmail_renewal_button_url(user.id) }}" style="display:inline-block;background:#EA580C;color:white;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;">Reconnect Gmail</a>
         </div>
     </div>
 </div>

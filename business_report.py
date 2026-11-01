@@ -583,6 +583,14 @@ def _renewal_customer_help_lines(queue):
 
 
 def _renewal_risk_lines(roster):
+    """The Gmail access roster, grouped so a person can read it (2026-11-01).
+
+    Four groups, each only when it has rows: deadline inside two weeks, cut
+    off from Gmail now, needs a person (held, with the reason in words), and
+    deadline 15 to 30 days out. Every listed family carries which reminders
+    actually went and whether the reminder block is in their briefing. Rows
+    further out are counted, not listed.
+    """
     help_lines = _renewal_customer_help_lines((roster or {}).get("customer_help"))
     if (roster or {}).get("status") != "available":
         return ["We couldn't check all continuing accounts for Gmail renewal risk."] + help_lines
@@ -600,12 +608,20 @@ def _renewal_risk_lines(roster):
         observed_day = datetime.fromisoformat(_text(roster.get("observed_date"))).date()
     except (TypeError, ValueError):
         observed_day = None
+    try:
+        from renewal_banner import LEAD_DAYS as _lead_days
+    except Exception:                       # noqa: BLE001
+        _lead_days = 21
+    groups = {"soon": [], "cut_off": [], "held": [], "later": []}
     for item in items:
         if item in monitors:
             continue
+        days_left = None
         try:
             deadline_day = datetime.fromisoformat(_text(item.get("deadline"))).date()
-            approaching = bool(observed_day and 0 <= (deadline_day - observed_day).days <= 30)
+            if observed_day:
+                days_left = (deadline_day - observed_day).days
+            approaching = bool(observed_day and 0 <= days_left <= 30)
         except (TypeError, ValueError):
             approaching = False
         if not (item.get("status") in ("needs_attention", "planned")
@@ -621,7 +637,10 @@ def _renewal_risk_lines(roster):
                           else f"deadline from Google's grant {deadline}" if source == "google_grant"
                           else f"estimated deadline {deadline}") if deadline else "deadline unknown"
         status = _text(item.get("status"))
-        reason = _RENEWAL_HOLD_REASONS.get(_text(item.get("hold_reason")))
+        hold_key = _text(item.get("hold_reason"))
+        if hold_key == "deadline_passed" and source in ("signup_estimate", "consent_estimate"):
+            hold_key = "expired_estimate"
+        reason = _RENEWAL_HOLD_REASONS.get(hold_key)
         if status == "consent_observed":
             action = "new Google connection seen"
         elif reason:
@@ -632,9 +651,45 @@ def _renewal_risk_lines(roster):
             action = "waiting for the next reminder date"
         if item.get("local_send_at"):
             action += f"; {_renewal_stage_label(item)} target {_text(item.get('local_send_at'))[:10]} at {_renewal_time_label(item)}"
-        lines.append(f"{identity}: {deadline_label}; {action}; {_renewal_evidence(item)}.")
+        line = f"{identity}: {deadline_label}; {action}; {_renewal_evidence(item)}"
+        if source != "recovery":
+            line += f"; {_renewal_sent_history(item)}"
+            if (days_left is not None and -1 <= days_left <= _lead_days
+                    and status != "consent_observed"):
+                line += "; reminder in every briefing"
+        line += "."
+        if source == "recovery":
+            groups["cut_off"].append(line)
+        elif status == "needs_attention":
+            groups["held"].append(line)
+        elif days_left is not None and days_left <= 14:
+            groups["soon"].append(line)
+        else:
+            groups["later"].append(line)
+    for key, heading in (("soon", "Deadline inside two weeks"),
+                         ("cut_off", "Cut off from Gmail now"),
+                         ("held", "Needs a person"),
+                         ("later", "Deadline 15 to 30 days out")):
+        if groups[key]:
+            lines.append(f"{heading} ({len(groups[key])}):")
+            lines.extend(groups[key])
     return lines + help_lines
 
+
+def _renewal_sent_history(item):
+    """'emails sent: 1 on Oct 8, 2 on Oct 22' or 'no reminder email sent yet'."""
+    sent = item.get("sent_days")
+    if not isinstance(sent, Mapping) or not sent:
+        return "no reminder email sent yet"
+    parts = []
+    for stage in sorted(sent, key=lambda s: int(s)):
+        day = _text(sent[stage])
+        try:
+            pretty = datetime.fromisoformat(day).strftime("%b %-d")
+        except (TypeError, ValueError):
+            pretty = day or "day unknown"
+        parts.append(f"{stage} on {pretty}")
+    return "emails sent: " + ", ".join(parts)
 
 def _tomorrow_renewal_plan(db, now):
     observed = now or datetime.now(ET)
@@ -835,7 +890,8 @@ _RENEWAL_HOLD_REASONS = {
     "opted_out_or_suppressed": "customer opted out or email is suppressed",
     "gmail_disconnected_or_service_stopped": "Gmail is disconnected or service is stopped",
     "gmail_not_connected": "Gmail is not connected",
-    "service_not_active": "service is not active",
+    "service_not_active": "not a current customer (no briefing in two weeks and no active plan)",
+    "renewal_observed": "renewed through Google's own email; nothing more to send",
     "no_delivered_briefing": "no delivered briefing is recorded",
     "no_recent_delivered_briefing": "no recent delivered briefing is recorded",
     "unreadable_briefing_time": "briefing delivery time could not be checked",
@@ -847,7 +903,7 @@ _RENEWAL_HOLD_REASONS = {
     "opted_out": "customer opted out",
     "suppressed": "customer email is suppressed",
     "already_renewed": "new Google connection already seen",
-    "deadline_passed": "estimated Gmail deadline has passed",
+    "deadline_passed": "the deadline passed with no final reminder sent; the reconnect letter and personal help take over",
     "expiry_unknown": "Gmail deadline is unknown",
     "deadline_unknown": "Gmail deadline is unknown",
     "expired_estimate": "estimated Gmail deadline has passed",

@@ -488,3 +488,41 @@ def test_access_watch_snapshot_date_is_the_run_day_in_eastern_time(monkeypatch):
                         SimpleNamespace(renewal_risk_roster=lambda *a, **kw: []))
     roster = _renewal_risk_roster(object(), datetime(2026, 10, 21, 1, tzinfo=timezone.utc))
     assert roster["observed_date"] == "2026-10-20"
+
+
+def test_roster_reads_in_groups_with_send_history_and_letter_reminder():
+    """Shaped like the Oct 31, 2026 note: sixty flat lines nobody could read."""
+    from business_report import _renewal_risk_lines
+    roster = {"status": "available", "observed_date": "2026-11-01", "items": [
+        {"customer_name": "Neha", "email": "neha@example.com", "status": "planned", "stage": 3,
+         "deadline": "2026-11-02", "deadline_source": "google_notice",
+         "local_send_at": "2026-11-01T10:00:00-05:00", "timezone": "America/New_York",
+         "opened": True, "clicked": False, "fresh_google_consent": False,
+         "sent_days": {1: "2026-10-06", 2: "2026-10-20"}},
+        {"customer_name": "Dani", "email": "dani@example.com", "status": "needs_attention",
+         "deadline": "2026-10-29", "deadline_source": "recovery", "stage": 1,
+         "hold_reason": "service_not_active", "opened": None, "clicked": None,
+         "fresh_google_consent": False},
+        {"customer_name": "Alix", "email": "alix@example.com", "status": "needs_attention",
+         "deadline": "2026-10-31", "deadline_source": "google_notice", "stage": 3,
+         "hold_reason": "deadline_passed", "opened": True, "clicked": True,
+         "fresh_google_consent": False, "sent_days": {1: "2026-10-05", 2: "2026-10-19"}},
+        {"customer_name": "Marisa", "email": "marisa@example.com", "status": "awaiting_check_in",
+         "deadline": "2026-11-22", "deadline_source": "google_notice",
+         "opened": False, "clicked": False, "fresh_google_consent": False, "sent_days": {}},
+        {"customer_name": "Far", "email": "far@example.com", "status": "awaiting_check_in",
+         "deadline": "2027-04-09", "deadline_source": "consent_estimate", "sent_days": {}},
+    ]}
+    lines = _renewal_risk_lines(roster)
+    text = "\n".join(lines)
+    assert lines.index("Deadline inside two weeks (1):") < lines.index("Cut off from Gmail now (1):") \
+        < lines.index("Needs a person (1):") < lines.index("Deadline 15 to 30 days out (1):")
+    assert "Neha (neha@example.com): Google deadline 2026-11-02" in text
+    assert "emails sent: 1 on Oct 6, 2 on Oct 20; reminder in every briefing." in text
+    assert "Dani (dani@example.com): Gmail disconnected on 2026-10-29" in text
+    assert "not a current customer" in text
+    assert ("Alix (alix@example.com): Google deadline 2026-10-31; needs attention: the deadline passed "
+            "with no final reminder sent; the reconnect letter and personal help take over") in text
+    assert "Marisa (marisa@example.com): Google deadline 2026-11-22" in text
+    assert "no reminder email sent yet" in text
+    assert "far@example.com" not in text

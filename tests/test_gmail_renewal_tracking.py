@@ -159,3 +159,29 @@ def test_scan_bad_date_sentinels_record_unknown_only_after_strict_verification(
     if accepted:
         assert writes[0][0] == ('u', '2026-10-30', 'notice1', '')
         assert writes[0][1] == {'detected_at': '2026-10-20T12:00:00+00:00'}
+
+
+def test_hourly_scan_cursor_advances_past_a_page_with_one_error(monkeypatch):
+    """One erroring inbox used to restart the walk from the top every hour,
+    so accounts late in id order were never reached (found 2026-11-01)."""
+    import gmail_renewal_tracking as tracking
+
+    monkeypatch.setenv('GMAIL_RENEWAL_TRACKING_ENABLED', '1')
+    monkeypatch.setattr(tracking, '_cursor', '')
+    monkeypatch.setattr('database.Database', lambda: object())
+    pages = iter([
+        {'scanned': 24, 'notices': 3, 'errors': 1, 'next_user_id': 'user-025'},
+        {'scanned': 10, 'notices': 1, 'errors': 0, 'next_user_id': 'user-035'},
+    ])
+    seen = []
+
+    def fake_scan(db, *, limit, after_user_id):
+        seen.append(after_user_id)
+        return next(pages)
+
+    monkeypatch.setattr(tracking, 'scan_due_accounts', fake_scan)
+    tracking.scheduled_scan()
+    assert tracking._cursor == 'user-025'       # a full page, one errored
+    tracking.scheduled_scan()
+    assert seen == ['', 'user-025']
+    assert tracking._cursor == ''               # a short page wraps around
