@@ -931,11 +931,20 @@ def _release_expired_review_holds():
                 _is_freeze = _flf.is_freeze_hold(reason)
             except Exception:
                 _is_freeze = False
+            # Holds parked before the daylight-saving fix may carry a
+            # release an hour off; judge a plainly 'held' row against the
+            # corrected time. Never for a partly sent release.
+            _dst_user = None
+            if _is_freeze and row.get('status') == 'held':
+                try:
+                    _dst_user = db.get_user(row.get('user_id')) or None
+                except Exception:  # noqa: BLE001 - fail open to stored time
+                    _dst_user = None
             if _is_freeze and _flf.is_founder_test_hold(reason):
                 # A founder TEST park (2026-09-02) is for looking and
                 # editing only. At its release time it is retired, never
                 # mailed, and never sent as a partial.
-                if _flf.freeze_due(reason, now=now):
+                if _flf.freeze_due(reason, now=now, user=_dst_user):
                     if db.transition_held_digest_status(
                             row['id'], row.get('status') or 'held',
                             'superseded'):
@@ -1006,7 +1015,7 @@ def _release_expired_review_holds():
                     print(f"[freeze] hold_id={row['id']} is one of the "
                           "family's first two letters; releasing now "
                           "instead of at the morning")
-                elif not _flf.freeze_due(reason, now=now):
+                elif not _flf.freeze_due(reason, now=now, user=_dst_user):
                     continue
                 try:
                     import digest_recovery as _fz_drec

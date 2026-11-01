@@ -4461,8 +4461,12 @@ def test_a_museum_fundraiser_deadline_is_not_the_museum_trips_deadline():
     assert not ok and 'deadline' in why
     # the trip's own words, in any ordering or with extra words, still carry it
     for own in ('Please RSVP to the museum trip by Nov 4', 'Please RSVP for the museum field trip by Nov 4',
-                'RSVP by Wed, Nov 4 for the museum trip', 'Please RSVP to the museum trip fundraiser lunch by Nov 4'):
+                'RSVP by Wed, Nov 4 for the museum trip'):
         assert _deadline('2026-11-04', own, title=MUSEUM, subject='School news')[0], own
+    # every title word plus another event noun in the deadline sentence is that other event (review Nov 1)
+    for other in ('Please RSVP to the museum trip fundraiser lunch by Nov 4',
+                  'Please RSVP for the fundraiser for the museum trip by Nov 4'):
+        assert not _deadline('2026-11-04', other, title=MUSEUM, subject='School news')[0], other
     # a different place with the same kind of event is a different trip
     ok2, _w, _r = _deadline('2026-11-04', 'Please RSVP to the aquarium trip by Nov 4', title=MUSEUM, subject='News')
     assert not ok2
@@ -4890,3 +4894,144 @@ def test_sentences_keep_their_abbreviations_whole():
     assert pieces[0] == 'Please RSVP with Dr. Lee by Nov. 4.'
     assert pieces[1] == 'It costs $3.50.'
     assert pieces[2] == 'Thanks, J. Smith.'
+
+
+# ===========================================================================
+# Reviewer's follow-up (Nov 1): which event AND which occurrence owns a deadline
+# is read from the whole fresh message, even when the deadline sentence holds a
+# shared ("museum") or generic ("event", "the museum trip") word
+# ===========================================================================
+
+def _morning_trip_store():
+    store = vr.new_store(USER_ID, OWNER)
+    trip = _event('it0001', 'Morning museum trip', start='2026-11-07', kid='Jack')
+    rsvp = _todo('it0002', 'RSVP for the morning museum trip', kid='Jack')
+    rsvp['event_of'] = 'it0001'
+    store['items'].update({'it0001': trip, 'it0002': rsvp})
+    return store
+
+
+def _swim_store():
+    store = vr.new_store(USER_ID, OWNER)
+    lessons = _event('it0001', 'Swim lessons session 1', start='2026-11-10', kid='Jack')
+    signup = _todo('it0002', 'Sign up for swim lessons session 1', kid='Jack')
+    signup['event_of'] = 'it0001'
+    store['items'].update({'it0001': lessons, 'it0002': signup})
+    return store
+
+
+def _plain_title_store(event_title, todo_title):
+    """A to-do whose own title does not name the occurrence; only its linked event does."""
+    def build():
+        store = vr.new_store(USER_ID, OWNER)
+        ev = _event('it0001', event_title, start='2026-11-10', kid='Jack')
+        todo = _todo('it0002', todo_title, kid='Jack')
+        todo['event_of'] = 'it0001'
+        store['items'].update({'it0001': ev, 'it0002': todo})
+        return store
+    return build
+
+
+_morning_linked = _plain_title_store('Morning museum trip', 'RSVP for the museum trip')
+_swim_linked = _plain_title_store('Swim lessons session 1', 'Sign up for swim lessons')
+
+WHOLE_MESSAGE_CASES = (
+    # (store builder, body, deadline applies to the item?)
+    # 1. a shared / generic word in the deadline sentence, another event in the message
+    (_trip_store, 'Museum fundraiser. Please RSVP for this museum event by Nov 4.', False),
+    (_trip_store, 'Museum fundraiser: please RSVP for this museum event by Nov 4.', False),
+    (_trip_store, 'Please RSVP for this museum event by Nov 4.\n\nMuseum fundraiser.', False),
+    (_trip_store, 'Please RSVP for the museum trip by Nov 4.', True),
+    (_trip_store, 'Museum trip on Nov 7. Please RSVP by Nov 4.', True),
+    (_trip_store, 'Museum trip on Nov 7. Please RSVP for the museum trip by Nov 4.', True),
+    (_trip_store, 'Please RSVP by Nov 4.', True),
+    # 2. the morning trip's RSVP never takes the afternoon trip's deadline
+    (_morning_trip_store, 'Afternoon museum trip. Please RSVP for the museum trip by Nov 4.', False),
+    (_morning_trip_store, 'Afternoon museum trip. Please RSVP by Nov 4.', False),
+    (_morning_trip_store, 'Morning museum trip and afternoon museum trip. Please RSVP for the museum trip by Nov 4.', False),
+    (_morning_trip_store, 'Morning museum trip. Please RSVP by Nov 4.', True),
+    (_morning_trip_store, 'Please RSVP for the morning museum trip by Nov 4.', True),
+    (_morning_trip_store, 'Please RSVP for the museum trip by Nov 4.', True),
+    # 3. session 1's sign-up never takes session 2's deadline
+    (_swim_store, 'Swim lessons session 2. Please sign up for swim lessons by Nov 4.', False),
+    (_swim_store, 'Swim lessons session 2. Please sign up by Nov 4.', False),
+    (_swim_store, 'Swim lessons session 1 and session 2. Please sign up for swim lessons by Nov 4.', False),
+    (_swim_store, 'Swim lessons session 1. Please sign up by Nov 4.', True),
+    (_swim_store, 'Please sign up for swim lessons session 1 by Nov 4.', True),
+    # the occurrence is the linked event's, not the to-do's own words
+    (_morning_linked, 'Afternoon museum trip. Please RSVP for the museum trip by Nov 4.', False),
+    (_morning_linked, 'Morning museum trip. Please RSVP by Nov 4.', True),
+    (_swim_linked, 'Swim lessons session 2. Please sign up for swim lessons by Nov 4.', False),
+    (_swim_linked, 'Swim lessons session 1. Please sign up by Nov 4.', True),
+)
+
+
+@pytest.mark.parametrize('build,body,applies', WHOLE_MESSAGE_CASES)
+def test_the_whole_message_decides_which_event_and_occurrence_owns_a_deadline(build, body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    quotes = {sentence, sentence.rstrip('.'), 'by Nov 4', 'RSVP by Nov 4', body.rstrip('.')}
+    quotes |= set(_subsentence_crops(sentence))
+    quotes = {q for q in quotes if q in body}
+    assert 'by Nov 4' in quotes
+    for quote in sorted(quotes):
+        store = build()
+        it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
+        got = bool(it['facts'].get('deadline'))
+        assert got is applies, (body, quote, got)
+        assert it['status'] == 'open'                          # the item is never dropped
+        parsed, meta, rows, html, text = _render_rows(store)
+        printed = {r['title']: r for r in vr.rendered_rows(html)}
+        assert it['title'] in printed                          # still visible
+        if not applies:
+            assert printed[it['title']]['md'] is None          # "date to confirm"
+            assert '20261104' not in html.replace('&amp;', '&'), (body, quote)
+            assert vr.conservation(meta, rows, html, text, TODAY.date(), store=store)['ok']
+        else:
+            assert 'dates=20261104' in html.replace('&amp;', '&'), (body, quote)
+
+
+def test_a_form_whose_own_words_are_in_the_deadline_sentence_keeps_its_deadline_beside_a_trip():
+    # the pinned full-context fixture: the subject names the trip, the sentence names the form
+    store = vr.new_store(USER_ID, OWNER)
+    store['items']['it0002'] = _todo('it0002', "Return Ben's museum permission form", kid='Jack')
+    body = "Ava's class is going to the Natural History Museum on Friday, Nov 6. Please RSVP for the museum trip. " \
+           "Ava's class and Ben's class must each return the museum permission form by Nov 6."
+    quote = "Ava's class and Ben's class must each return the museum permission form by Nov 6"
+    it = _update_rsvp_in(store, body, quote, subject='Museum trip and forms', date='2026-11-06')
+    assert it['facts']['deadline']['value'] == '2026-11-06'
+
+
+def test_unit_helpers_for_the_whole_message_rule():
+    c = ctx()
+    own = 'RSVP for the museum trip'
+    assert vr._sentence_names_whole_item(own, 'Please RSVP for the museum trip by Nov 4.', c)
+    assert not vr._sentence_names_whole_item(own, 'Please RSVP for this museum event by Nov 4.', c)
+    a = TODAY.date()
+    assert vr._message_names_more_than_item(own, 'Museum fundraiser. Please RSVP by Nov 4.', a)
+    assert not vr._message_names_more_than_item(own, 'Museum trip on Nov 7. Please RSVP by Nov 4.', a)
+    morning = 'RSVP for the morning museum trip Morning museum trip'
+    assert vr._message_names_more_than_item(morning, 'Morning museum trip and afternoon museum trip.', a)
+    assert not vr._message_names_more_than_item(morning, 'Morning museum trip. Please RSVP by Nov 4.', a)
+
+
+RELATED_EVENT_CASES = (
+    ('Please RSVP for the fundraiser for the museum trip by Nov 4.', False),
+    ('Museum trip fundraiser. Please RSVP for the museum trip fundraiser by Nov 4.', False),
+    ('Museum fundraiser. Please RSVP for the museum trip by Nov 4.', True),
+    ('Please RSVP for the museum trip by Nov 4.', True),
+)
+
+
+@pytest.mark.parametrize('body,applies', RELATED_EVENT_CASES)
+def test_all_title_words_inside_another_events_name_do_not_carry_its_deadline(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence, sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        if quote not in body:
+            continue
+        store = _trip_store()
+        it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+        assert it['status'] == 'open'
+        if not applies:
+            _p, _m, _r, html, _t = _render_rows(store)
+            assert '20261104' not in html.replace('&amp;', '&'), (body, quote)

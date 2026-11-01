@@ -19861,15 +19861,17 @@ class Database:
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per
-        episode). Eligible: active, reauth_required_at set, reauth_email_sent_at
-        NULL. Fail-safe -> []."""
+        episode). Eligible: active, service not stopped, reauth_required_at set,
+        reauth_email_sent_at NULL. Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone, google_id FROM users
+                    SELECT id, email, display_name, timezone, google_id,
+                           digests_stopped_at FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
                 """)
@@ -19879,8 +19881,8 @@ class Database:
             return []
 
     def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user, including those who already
-        received reconnect email 1. Used by the 3-email money-protection
+        """Paused active users whose service is not stopped, including those
+        who already received reconnect email 1. Used by the money-protection
         sequence to send emails 2 and 3. Fail-safe -> []."""
         try:
             with self._connection() as conn:
@@ -19890,9 +19892,10 @@ class Database:
                     SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
-                           reauth_email_sent_at
+                           reauth_email_sent_at, digests_stopped_at
                     FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                 """)
                 return [dict(row) for row in cursor.fetchall()]

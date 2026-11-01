@@ -1659,7 +1659,7 @@ def _maybe_send_reauth_email(db, user_id, now=None):
     if not reauth_rescue_enabled():
         return
     user = db.get_user(user_id)
-    if not user or not user.get('email'):
+    if not user or not user.get('email') or user.get('digests_stopped_at'):
         return
     from gmail_renewal_outreach import owns_recovery
     if owns_recovery(db, user):
