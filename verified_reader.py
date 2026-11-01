@@ -1623,7 +1623,7 @@ def _quote_contexts(q, m, value=None, anchor=None):
     return out
 
 
-def deadline_context_problem(units, message, value, anchor, title=None, ctx=None):
+def deadline_context_problem(units, message, value, anchor, title=None, ctx=None, event_title=None):
     """Why a deadline quoted from a message does not belong to this item ('' when
     it does). It is decided from the message's own words, never from the crop
     the quote happens to be. The sentence that writes the day (`units`) must
@@ -1646,12 +1646,17 @@ def deadline_context_problem(units, message, value, anchor, title=None, ctx=None
                 continue
             if title and _clause_is_another_event(title, clause, ur, ctx, anchor):
                 continue
-            if title and not event_nouns(ur):
+            if title:
+                # Which event, and which occurrence of it, owns the day is read from the WHOLE
+                # message, even when the sentence holds a shared word ("museum") or a generic
+                # one ("event", "the trip"). If anything else in the message is another event
+                # or another occurrence, the day is not applied: nothing proves whose it is.
                 pr = re.sub(r'([A-Za-z])(\d)', r'\1 \2', message)
-                te = event_nouns(title)
-                if (te and (event_nouns(pr) - te)) or names_other_occurrence(title, pr, anchor=anchor):
-                    problem = (f'date {value} sits in a sentence that names no event, and its message '
-                               "names another event or occurrence: which event it belongs to is not proved")
+                own = f'{title} {event_title}' if event_title else title    # the to-do and the event it is linked to
+                own_sentence = _sentence_names_whole_item(title, ur, ctx)
+                if _message_names_more_than_item(own, pr, anchor, check_events=not own_sentence):
+                    problem = (f'date {value} sits in a message that also names another event or occurrence: '
+                               'which one it belongs to is not proved')
                     continue
             return ''
     return problem
@@ -1766,7 +1771,7 @@ def _time_is_not_start(qr, q, m, mins):
     return seen_non_start
 
 
-def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
+def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None, event_title=None):
     """Verify one fact against its quote. Returns (ok, reason, record);
     record is {value, msg_id, quote, msg_time} (msg_time in UTC) when ok
     and the value is not empty. `event_days` is the day or days (ISO) of the
@@ -1826,7 +1831,8 @@ def check_fact(fld, value, ev, msgs, mmap, ctx, title=None, event_days=None):
             if not places:
                 return False, 'the deadline quote could not be located in the message\'s own words', None
             for units_, whole_ in places:
-                why_ctx = deadline_context_problem(units_, whole_, value, anchor, title=title, ctx=ctx)
+                why_ctx = deadline_context_problem(units_, whole_, value, anchor, title=title, ctx=ctx,
+                                                   event_title=event_title)
                 if why_ctx:
                     return False, why_ctx, None
             why_msg = deadline_message_problem(m, value, anchor, event_days)
@@ -2123,6 +2129,39 @@ def names_other_occurrence(title, text, anchor=None):
     return any(a[k] and b[k] and not (a[k] & b[k]) for k in a.keys() & b.keys())
 
 
+_OWN_FILLER = {'for', 'the', 'and', 'with', 'from', 'this', 'that', 'your', 'please', 'about', 'our', 'their'}
+
+
+def _sentence_names_whole_item(title, sentence, ctx):
+    """True when the deadline sentence itself names the item's own obligation
+    in the title's own words (every word of the title but the kids' names:
+    "must return the museum permission form by Nov 6" for "Return Ben's museum
+    permission form"). Such a sentence says what the day is for, whatever else
+    the message is about. A sentence that only shares a word with the title
+    ("this museum event", "the museum trip" for "the morning museum trip")
+    does not."""
+    kids = {norm(n) for n in getattr(ctx, 'names', ())}
+    kids |= {k + 's' for k in kids}
+    want = {_stem(w) for w in re.findall(r'[a-z]{3,}', norm(title))} - {_stem(w) for w in kids | _OWN_FILLER}
+    have = {_stem(w) for w in re.findall(r'[a-z]{3,}', norm(sentence))}
+    return bool(want) and want <= have
+
+
+def _message_names_more_than_item(title, text, anchor=None, check_events=True):
+    """True when a whole message names an event, or an occurrence (part of the
+    day, session, clock time, weekday, date), that the item's own title does
+    not. Stricter than `names_other_occurrence`: a message that names the
+    item's occurrence AND another one is mixed, and nothing says which the
+    deadline is for."""
+    te = event_nouns(title)
+    if check_events and te and (event_nouns(text) - te):
+        return True
+    if names_other_occurrence(title, text, anchor=anchor):
+        return True
+    a, b = _occurrence_marks(title, anchor), _occurrence_marks(text, anchor)
+    return any(a[k] and b[k] - a[k] for k in a.keys() & b.keys())
+
+
 def names_other_obligation(title, text, ctx):
     """True when the title names an event and the text names a DIFFERENT one
     beside it without the title's own (the museum FUNDRAISER is not the
@@ -2406,6 +2445,18 @@ def _linked_event_days(a, old, items, imap, nlabel, answer):
     return set()
 
 
+def _linked_event_title(a, old, items, imap, nlabel):
+    """The title of the event a to-do is linked to, when that event is already
+    an item of the store (one created earlier in this answer counts once built).
+    It names the item's own event for the whole-message check on a deadline."""
+    eo = a.get('event_of') or (old or {}).get('event_of')
+    if not eo:
+        return None
+    iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
+    ev = items.get(iid) if iid else None
+    return (ev or {}).get('title') or None
+
+
 def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
     """Check every fact in the reader's answer and write the result into the
     store. Returns a log. Nothing the reader says is trusted: a fact that
@@ -2481,7 +2532,8 @@ def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
                 log['rejected'].append((old['title'], f"update of a {old['status']} item: not reopened"))
                 continue
         rec = _build_item(store, a, old, iid, mmap, corpus, ctx, today, log,
-                          event_days=_linked_event_days(a, old, items, imap, nlabel, answer))
+                          event_days=_linked_event_days(a, old, items, imap, nlabel, answer),
+                          event_title=_linked_event_title(a, old, items, imap, nlabel))
         if rec is None:
             continue
         if old is None:
@@ -2868,7 +2920,7 @@ def _flag_possible_dup(items, rec, ctx, log):
             return
 
 
-def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=None):
+def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=None, event_title=None):
     """One new or updated item, every fact checked. Returns the record."""
     title = str(a.get('title') or (old or {}).get('title') or '').strip()[:140]
     if not title:
@@ -2897,14 +2949,14 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
             if fld in conflicts:
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
-                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days)
+                ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title)
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
                     facts[fld] = rec_c
                     conflicts.pop(fld, None)
             continue
-        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days)
+        ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title)
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
