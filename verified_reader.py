@@ -2199,20 +2199,16 @@ def _names_only_another_kid(text, item_kid, ctx):
                       if norm(c.get('name')) == norm(next(iter(mine)))), None)
     pats = grade_patterns(child) if child else []
     for sent in re.split(r'(?<=[.!?:;])\s+|\n+', low):
-        if not re.search(r'\bonly\b', sent):
+        if not re.search(r'\b(?:only|exclusively|solely|just for)\b', sent):
             continue
-        # "For Ben's class only (Ava's class will get details later)": the words up to "only"
-        # say who the ask is for; a later mention of this child is not the scope.
-        head = sent[:re.search(r'\bonly\b', sent).end()]
-        if re.search(r'\w', head[:-4]):
-            sent = head
+        # A sentence that restricts the ask and names another child or another grade is that
+        # child's or grade's, whatever else it says ("only for Ben's class", "Ben's class
+        # (Ava's later) only"). Naming this child too only makes it ambiguous: not proved.
         names_here = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r"(?:'s)?\b", sent)}
-        own_here = bool(names_here & mine) or any(re.search(p, sent) for p in pats)
-        if own_here:
-            continue
-        if names_here - mine or (pats and _ANY_GRADE_RE.search(sent)):
+        other_grade = bool(pats) and any(
+            not any(re.search(p, g.group(0)) for p in pats) for g in _ANY_GRADE_RE.finditer(sent))
+        if names_here - mine or other_grade:
             return True
-    # A grade the message is for that is not this child's grade ("For grade 1 families only" on a 3rd grader).
     if pats and _ANY_GRADE_RE.search(low) and not any(re.search(p, low) for p in pats):
         return True
     return False
@@ -2571,7 +2567,7 @@ def _linked_event_days(a, old, items, imap, nlabel, answer):
     its VERIFIED days (a start that failed its check is blank, so it gives
     nothing); the answer's own unchecked claim never counts, whatever the
     order of the items. Unknown links give an empty set."""
-    eo = a.get('event_of') or (old or {}).get('event_of')
+    eo = (old or {}).get('event_of') or a.get('event_of')
     if not eo:
         return set()
     iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
@@ -2586,7 +2582,7 @@ def _linked_event_kid(a, old, items, imap, nlabel):
     """The child of the stored event a to-do is linked to: a new RSVP for Ava's
     verified trip is Ava's for the deadline check, whatever child the reader
     proposes for it."""
-    eo = a.get('event_of') or (old or {}).get('event_of')
+    eo = (old or {}).get('event_of') or a.get('event_of')     # a saved link is never replaced by a proposal
     if not eo:
         return None
     iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
@@ -2598,7 +2594,7 @@ def _linked_event_title(a, old, items, imap, nlabel):
     """The title of the event a to-do is linked to, when that event is already
     an item of the store (one created earlier in this answer counts once built).
     It names the item's own event for the whole-message check on a deadline."""
-    eo = a.get('event_of') or (old or {}).get('event_of')
+    eo = (old or {}).get('event_of') or a.get('event_of')
     if not eo:
         return None
     iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
@@ -3221,7 +3217,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
     rec.pop('resurfaced', None)
     rec.update({
         'id': iid, 'kind': kind, 'title': title, 'kid': kid, 'status': 'open', 'certainty': certainty,
-        'facts': facts, 'deadline_type': deadline_type, 'event_of': a.get('event_of') or (old or {}).get('event_of'),
+        'facts': facts, 'deadline_type': deadline_type, 'event_of': (old or {}).get('event_of') or a.get('event_of'),
         'note': note, 'sources': list(srcs_before), 'source_roles': dict((old or {}).get('source_roles') or {}),
         'first_seen': (old or {}).get('first_seen', today), 'updated': today, 'moves': moves,
         'flags': (dict(flags, conflicts=conflicts) if conflicts

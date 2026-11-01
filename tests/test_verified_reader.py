@@ -5215,7 +5215,14 @@ def test_a_new_rsvp_linked_to_this_childs_event_takes_that_childs_binding(propos
 @pytest.mark.parametrize('body,applies', (
     ("For Lucie's class only (Jack's class will receive details later): Art Museum trip. Please RSVP by Nov 4.", False),
     ('For Pre-K families only, with grade 2 details to follow: Art Museum trip. Please RSVP by Nov 4.', False),
-    ("For Jack's class only (Lucie's class will receive details later): Art Museum trip. Please RSVP by Nov 4.", True),
+    # naming the sibling inside the restricting sentence makes it ambiguous: a safe miss, date to confirm
+    ("For Jack's class only (Lucie's class will receive details later): Art Museum trip. Please RSVP by Nov 4.", False),
+    ("This is only for Lucie's class: Art Museum trip. Please RSVP by Nov 4. Jack's class details will follow.", False),
+    ('This is only for Pre-K families: Art Museum trip. Please RSVP by Nov 4. Grade 2 details will follow.', False),
+    ("Exclusively for Lucie's class: Art Museum trip. Please RSVP by Nov 4. Jack's class details will follow.", False),
+    ("Only Lucie's class (Jack's class will receive details later): Art Museum trip. Please RSVP by Nov 4.", False),
+    ("For Lucie's class (Jack's class will receive details later) only: Art Museum trip. Please RSVP by Nov 4.", False),
+    ("For Jack's class only: Art Museum trip. Please RSVP by Nov 4.", True),
 ))
 def test_the_words_up_to_only_say_who_the_ask_is_for(body, applies):
     for quote in ('by Nov 4', body.rstrip('.')):
@@ -5233,3 +5240,18 @@ def test_a_saved_rsvp_with_a_blank_child_keeps_its_linked_events_child_binding()
     run_answer(store, corpus, mmap, {'items': [upd], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I2']}]},
                imap={'I2': 'it0002'})
     assert not store['items']['it0002']['facts'].get('deadline')
+
+
+def test_a_proposed_event_link_never_replaces_a_saved_one():
+    store = _art_store()
+    store['items']['it0003'] = dict(store['items']['it0001'], id='it0003', title='Art Museum trip', kid='Lucie')
+    store['items']['it0002']['kid'] = ''
+    m = msg('d1', at(20), subject='School news', body="For Lucie's class only: Art Museum trip. Please RSVP by Nov 4.")
+    corpus, mmap = world(m)
+    for link in ('I3', 'I999'):
+        upd = {'ref': 'I2', 'action': 'update', 'event_of': link, 'deadline': {'date': '2026-11-04', 'type': 'by'},
+               'evidence': {'deadline': {'m': 'M1', 'q': 'by Nov 4'}}}
+        run_answer(store, corpus, mmap, {'items': [upd], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I2']}]},
+                   imap={'I2': 'it0002', 'I3': 'it0003'})
+        assert store['items']['it0002']['event_of'] == 'it0001', link
+        assert not store['items']['it0002']['facts'].get('deadline'), link
