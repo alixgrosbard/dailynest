@@ -5210,3 +5210,26 @@ def test_a_new_rsvp_linked_to_this_childs_event_takes_that_childs_binding(propos
                imap={'I1': 'it0001'}, new=['N2'])
     made = [it for it in store['items'].values() if it.get('kind') == 'todo']
     assert made and all(not it['facts'].get('deadline') for it in made), made
+
+
+@pytest.mark.parametrize('body,applies', (
+    ("For Lucie's class only (Jack's class will receive details later): Art Museum trip. Please RSVP by Nov 4.", False),
+    ('For Pre-K families only, with grade 2 details to follow: Art Museum trip. Please RSVP by Nov 4.', False),
+    ("For Jack's class only (Lucie's class will receive details later): Art Museum trip. Please RSVP by Nov 4.", True),
+))
+def test_the_words_up_to_only_say_who_the_ask_is_for(body, applies):
+    for quote in ('by Nov 4', body.rstrip('.')):
+        it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+
+
+def test_a_saved_rsvp_with_a_blank_child_keeps_its_linked_events_child_binding():
+    store = _art_store()
+    store['items']['it0002']['kid'] = ''
+    m = msg('d1', at(20), subject='School news', body="For Lucie's class only: Art Museum trip. Please RSVP by Nov 4.")
+    corpus, mmap = world(m)
+    upd = {'ref': 'I2', 'action': 'update', 'deadline': {'date': '2026-11-04', 'type': 'by'},
+           'evidence': {'deadline': {'m': 'M1', 'q': 'by Nov 4'}}}
+    run_answer(store, corpus, mmap, {'items': [upd], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I2']}]},
+               imap={'I2': 'it0002'})
+    assert not store['items']['it0002']['facts'].get('deadline')

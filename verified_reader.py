@@ -2201,6 +2201,11 @@ def _names_only_another_kid(text, item_kid, ctx):
     for sent in re.split(r'(?<=[.!?:;])\s+|\n+', low):
         if not re.search(r'\bonly\b', sent):
             continue
+        # "For Ben's class only (Ava's class will get details later)": the words up to "only"
+        # say who the ask is for; a later mention of this child is not the scope.
+        head = sent[:re.search(r'\bonly\b', sent).end()]
+        if re.search(r'\w', head[:-4]):
+            sent = head
         names_here = {n for n in names if re.search(r'\b' + re.escape(norm(n)) + r"(?:'s)?\b", sent)}
         own_here = bool(names_here & mine) or any(re.search(p, sent) for p in pats)
         if own_here:
@@ -3102,7 +3107,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
                 # A newer email that states the old value again, in words about
                 # this item, settles the disagreement.
                 ok_c, _w, rec_c = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
-                                  item_kid=(old or {}).get('kid') if old else (event_kid or _registered_kid(a.get('kid'), ctx)))
+                                  item_kid=((old or {}).get('kid') or event_kid) if old else (event_kid or _registered_kid(a.get('kid'), ctx)))
                 src_c = corpus.get((rec_c or {}).get('msg_id')) or {}
                 if ok_c and rec_c and not _older(rec_c, {'msg_time': conflicts[fld].get('msg_time') or ''}) \
                         and tied_to_item(old, src_c, rec_c['quote'], ctx, corpus, allow_day=True, move=True):
@@ -3110,7 +3115,7 @@ def _build_item(store, a, old, iid, mmap, corpus, ctx, today, log, event_days=No
                     conflicts.pop(fld, None)
             continue
         ok, why, rec = check_fact(fld, val, evs.get(fld), corpus, mmap, ctx, title=title, event_days=event_days, event_title=event_title,
-                                  item_kid=(old or {}).get('kid') if old else (event_kid or _registered_kid(a.get('kid'), ctx)))
+                                  item_kid=((old or {}).get('kid') or event_kid) if old else (event_kid or _registered_kid(a.get('kid'), ctx)))
         if not ok:
             if old_rec:
                 log['rejected'].append((title, f'{fld} change rejected ({why}); kept the old value'))
