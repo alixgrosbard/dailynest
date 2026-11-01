@@ -7209,6 +7209,29 @@ class Database:
         from outreach_service import read_current_reader_service
         return read_current_reader_service(self, user)
 
+    def has_recent_ordinary_briefing(self, user_id: str, days: int = 14) -> bool:
+        """We handed the email provider an ordinary briefing for this family
+        inside the window. That is what being served looks like from here,
+        whatever the billing row says (Alix 2026-11-01: warn every family we
+        actually serve; eleven families getting letters daily were held as
+        "service is not active"). The provider's delivered event is NOT
+        required: a webhook that lags or mismatches must not hide a
+        customer from the warning. Hand-built, preview and shadow rows
+        carry a non-ordinary digest_state and do not count."""
+        from outreach_service import ORDINARY_DIGEST_STATES
+        since = (datetime.utcnow() - timedelta(days=max(1, int(days)))).isoformat()
+        states = tuple(sorted(ORDINARY_DIGEST_STATES))
+        marks = ','.join('?' * len(states))
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""SELECT 1 FROM digest_history
+                     WHERE user_id = ? AND resend_message_id IS NOT NULL
+                       AND datetime(sent_at) >= datetime(?)
+                       AND datetime(sent_at) <= datetime('now', '+1 day')
+                       AND (digest_state IS NULL OR digest_state IN ({marks}))
+                     LIMIT 1""", (user_id, since, *states)).fetchone()
+        return row is not None
+
     def find_gmail_renewal_send(self, user_id: str, step: str,
                               expiry_date: str) -> Optional[Dict]:
         """Reuse the current receipt if Google's notice corrects an estimate."""

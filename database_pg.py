@@ -1282,6 +1282,22 @@ class PostgresDatabase:
         from outreach_service import read_current_reader_service
         return read_current_reader_service(self, user)
 
+    def has_recent_ordinary_briefing(self, user_id: str, days: int = 14) -> bool:
+        """See database.Database.has_recent_ordinary_briefing (same rule)."""
+        from outreach_service import ORDINARY_DIGEST_STATES
+        since = datetime.utcnow() - timedelta(days=max(1, int(days)))
+        states = tuple(sorted(ORDINARY_DIGEST_STATES))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT 1 FROM digest_history
+                     WHERE user_id = %s AND resend_message_id IS NOT NULL
+                       AND sent_at >= %s AND sent_at <= NOW() + INTERVAL '1 day'
+                       AND (digest_state IS NULL OR digest_state = ANY(%s))
+                     LIMIT 1""", (user_id, since, list(states)))
+            row = cursor.fetchone()
+        return row is not None
+
     def find_gmail_renewal_send(self, user_id: str, step: str,
                               expiry_date: str) -> Optional[Dict]:
         """Reuse the current receipt if Google's notice corrects an estimate."""

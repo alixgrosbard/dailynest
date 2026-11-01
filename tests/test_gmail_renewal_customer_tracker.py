@@ -203,7 +203,9 @@ def test_future_timezone_plan_reuses_sender_spacing_and_approval(monkeypatch):
     sent(data)
     row = build(data, target_day='2026-10-27')['rows'][0]
     assert row['next_plan']['stage'] == 2
-    assert row['next_plan']['local_send_at'] == '2026-10-28T10:00:00-10:00'
+    # Deadline Nov 10: the second goes two weeks before it (Oct 27), not 14
+    # days after the first (Alix 2026-11-01).
+    assert row['next_plan']['local_send_at'] == '2026-10-27T10:00:00-10:00'
     assert row['next_plan']['hold_reason'] == 'copy_not_approved'
 
 

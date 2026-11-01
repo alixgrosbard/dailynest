@@ -453,3 +453,86 @@ def test_prior_first_email_import_verifies_provider_and_defaults_dry(monkeypatch
     assert outreach.reconcile_prior_email_1(db, **kwargs, execute=True)['status'] == 'recorded'
     assert db.claims == 1
     assert outreach.reconcile_prior_email_1(db, **kwargs, execute=True)['status'] == 'already_recorded'
+
+
+# ---- 2026-11-01: the final never slips past the deadline, and weekends count
+
+def _google_deadline(db, expiry):
+    db.cycle = {'user_id': 'u1', 'expiry_date': expiry, 'notice_received_at': '2026-10-05T12:00:00Z',
+                'consent_completed_at': None}
+
+
+def test_sunday_deadline_gets_its_final_on_the_weekend_not_after(monkeypatch):
+    """Emily Schiller and Jordan Kafenbaum, Google deadline Sun Nov 1 2026:
+    the old rule pushed the final to Mon Nov 2, which was after the deadline,
+    which then read as "needs review", so nothing was ever sent."""
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_3_APPROVED', '1')
+    db = FakeDB()
+    _google_deadline(db, '2026-11-01')
+    _sent(db, 1, '2026-10-05T14:00:00Z', expiry='2026-11-01')
+    _sent(db, 2, '2026-10-29T14:00:00Z', expiry='2026-11-01')
+    # Two clear days after the second (Oct 29) is Sat Oct 31; Sat and Sun count.
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 30)) == []
+    for day in (date(2026, 10, 31), date(2026, 11, 1)):
+        row = outreach.preview_renewal_sends(db, day)[0]
+        assert (row['stage'], row['status']) == (3, 'planned'), day
+    # After the deadline with no final sent: say so, do not mail a stale "soon".
+    row = outreach.preview_renewal_sends(db, date(2026, 11, 2))[0]
+    assert row['stage'] == 3 and row['hold_reason'] == 'deadline_passed'
+    _sent(db, 3, '2026-10-31T14:00:00Z', expiry='2026-11-01')
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 1)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 2)) == []
+
+
+def test_final_waits_two_days_after_the_second_but_never_past_the_deadline(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_3_APPROVED', '1')
+    db = FakeDB()
+    _google_deadline(db, '2026-11-04')
+    _sent(db, 1, '2026-10-20T14:00:00Z', expiry='2026-11-04')
+    _sent(db, 2, '2026-11-03T14:00:00Z', expiry='2026-11-04')
+    # Second went the day before the deadline: the final goes ON the deadline
+    # day, not two days later.
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 3)) == []
+    row = outreach.preview_renewal_sends(db, date(2026, 11, 4))[0]
+    assert (row['stage'], row['status']) == (3, 'planned')
+
+
+def test_first_and_second_still_wait_for_a_weekday_when_there_is_time(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
+    db = FakeDB()
+    _google_deadline(db, '2026-12-01')
+    # Deadline-27 is Nov 4 (Wed). A first email due Sat Nov 7 waits for Mon.
+    db.cycle['expiry_date'] = '2026-12-04'
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 7)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 9))[0]['stage'] == 1
+    # The second (deadline-14 = Nov 20, Fri; first + 3 = Nov 12) goes Nov 20.
+    _sent(db, 1, '2026-11-09T15:00:00Z', expiry='2026-12-04')
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 19)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 20))[0]['stage'] == 2
+    # But a deadline inside the final window sends on any day.
+    db.sends.clear()
+    _google_deadline(db, '2026-11-08')   # Sunday
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 7))[0]['stage'] == 1
+
+
+def test_a_family_we_mail_letters_to_is_served_whatever_the_billing_row_says(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    db = FakeDB()
+    _google_deadline(db, '2026-11-20')
+    db.has_continuing_service_for_outreach = lambda user_id: False
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 26))[0]
+    assert row['hold_reason'] == 'service_not_active'
+    roster = outreach.renewal_risk_roster(db, now=datetime(2026, 10, 26, 13, tzinfo=timezone.utc))[0]
+    # The roster still names the deadline, so the hold reads as a decision, not a blank.
+    assert roster['hold_reason'] == 'service_not_active' and roster['deadline'] == '2026-11-20'
+    db.has_recent_ordinary_briefing = lambda user_id, days=14: True
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 26))[0]
+    assert row['status'] == 'planned'
+    _sent(db, 1, '2026-10-26T14:00:00Z', expiry='2026-11-20')
+    roster = outreach.renewal_risk_roster(db, now=datetime(2026, 10, 27, 13, tzinfo=timezone.utc))[0]
+    assert roster['sent_days'] == {1: '2026-10-26'}
