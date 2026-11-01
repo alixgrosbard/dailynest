@@ -438,7 +438,9 @@ def build_customer_tracker(db, *, now=None, target_day=None, subscription_eviden
             holds.append('inactive_or_not_onboarded')
         if not user.get('service_eligible'):
             holds.append('service_not_active')
-        if user.get('email_unsubscribed_at') or snapshot.is_email_suppressed(user.get('email')):
+        # Access mail is a service notice (2026-11-01): only a suppressed
+        # address holds it, never a marketing opt-out.
+        if snapshot.is_email_suppressed(user.get('email')):
             holds.append('opted_out_or_suppressed')
         if disconnected:
             holds.append('gmail_disconnected_or_not_connected')

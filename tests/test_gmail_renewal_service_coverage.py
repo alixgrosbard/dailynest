@@ -32,7 +32,35 @@ def test_expired_trial_actual_reader_remains_covered_while_ordinary_service_cont
     assert db.has_continuing_service_for_outreach(uid) is True
 
 
-@pytest.mark.parametrize('change', ['inactive', 'not_onboarded', 'non_google', 'opted_out', 'suppressed', 'stopped', 'stale', 'future', 'enforcement'])
+def test_marketing_opt_out_does_not_make_a_reader_a_non_reader(tmp_path, monkeypatch):
+    # Alix 2026-11-01: the access warning is a service notice; a family who
+    # unsubscribed from marketing mail still loses their briefing on the deadline.
+    monkeypatch.delenv('ENTITLEMENT_ENFORCEMENT_ENABLED', raising=False)
+    db, uid = _reader(tmp_path)
+    with db._connection() as conn:
+        conn.execute("UPDATE users SET email_unsubscribed_at='2026-10-01' WHERE id=?", (uid,))
+    assert db.has_continuing_service_for_outreach(uid) is True
+
+
+def test_a_family_we_mailed_a_briefing_to_this_fortnight_is_served(tmp_path, monkeypatch):
+    # Eleven families getting a letter every morning read as "service is not
+    # active" on 2026-10-31 because their trial row had lapsed. The letters we
+    # actually sent are the proof, and no provider webhook is required.
+    monkeypatch.delenv('ENTITLEMENT_ENFORCEMENT_ENABLED', raising=False)
+    db, uid = _reader(tmp_path, event=False)
+    assert db.has_continuing_service_for_outreach(uid) is False
+    assert db.has_recent_ordinary_briefing(uid) is True
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET digest_state='preview' WHERE user_id=?", (uid,))
+    assert db.has_recent_ordinary_briefing(uid) is False
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET digest_state='today_populated', sent_at=? WHERE user_id=?",
+                     ((datetime.now(timezone.utc) - timedelta(days=20)).isoformat(), uid))
+    assert db.has_recent_ordinary_briefing(uid) is False
+    assert db.has_recent_ordinary_briefing(uid, days=30) is True
+
+
+@pytest.mark.parametrize('change', ['inactive', 'not_onboarded', 'non_google', 'suppressed', 'stopped', 'stale', 'future', 'enforcement'])
 def test_actual_reader_fallback_does_not_revive_excluded_accounts(tmp_path, monkeypatch, change):
     monkeypatch.delenv('ENTITLEMENT_ENFORCEMENT_ENABLED', raising=False)
     db, uid = _reader(tmp_path)

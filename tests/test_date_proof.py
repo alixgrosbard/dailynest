@@ -414,7 +414,7 @@ def test_a_save_forward_is_read_from_its_stored_text():
     def local(gid):
         assert gid == 'fwd-abc'
         return {'subject': 'Fwd: Fathers & Special Friends Day', 'sender': 'x',
-                'body': FSF_FORM['body']}
+                'date': FSF_FORM['date'], 'body': FSF_FORM['body']}
     parsed, row = _one('action', 'Complete the Fathers & Special Friends Day Google Form',
                        '2026-10-07', 'fwd-abc')
     prove_letter_dates(parsed, [], act=True, local_source=local)
