@@ -112,12 +112,12 @@ def test_notice_names_the_day_access_ended_and_the_account(db, monkeypatch):
     db.mark_reauth_required(uid)
     user = db.get_user(uid)
     block = rl.notice(user, 'https://dailynest.io')
-    assert block['lead'] == "We can't see your inbox right now."
-    assert 'ended on' in block['body']
+    assert block['lead'] == "We can't see your inbox."
+    assert "cut off DailyNest's access on" in block['body']
     assert block['url'].startswith('https://dailynest.io/renew-gmail/')
     assert block['account'] == 'parent@example.com'
     user['reauth_required_at'] = None
-    assert 'has ended' in rl.notice(user)['body']
+    assert "cut off DailyNest's access," in rl.notice(user)['body']
 
 
 # ---- the letter -----------------------------------------------------------
@@ -139,9 +139,9 @@ def test_the_block_opens_the_letter_on_both_surfaces(db, monkeypatch):
     text = sender._generate_text_one_brain(dict(parsed))
     assert rl.MARKER in html
     assert html.index(rl.MARKER) < html.rindex('Soccer practice')
-    assert 'Reconnect DailyNest' in html and '/renew-gmail/' in html
+    assert 'Reauthorize Gmail' in html and '/renew-gmail/' in html
     assert text.index("We can't see your inbox") < text.index('Soccer practice')
-    assert 'Reconnect DailyNest: https://dailynest.io/renew-gmail/' in text
+    assert 'Reauthorize Gmail: https://dailynest.io/renew-gmail/' in text
 
 
 def test_an_ordinary_letter_is_byte_identical(db, monkeypatch):

@@ -30,7 +30,7 @@ from datetime import date, datetime, timezone
 
 FLAG = 'RECONNECT_LETTER'
 MARKER = '<!--dn-reconnect-->'
-BUTTON = 'Reconnect DailyNest'
+BUTTON = 'Reauthorize Gmail'
 HORIZON_DAYS = 60
 
 
@@ -93,14 +93,13 @@ def notice(user, base_url='https://dailynest.io'):
     from email_service import gmail_renewal_link
     url = gmail_renewal_link(str(user['id']), base_url=base_url)
     lapsed = lapse_day(user)
-    when = (f"Google's six-month check-in for DailyNest ended on "
-            f"{lapsed.strftime('%b %-d')}" if lapsed
-            else "Google's six-month check-in for DailyNest has ended")
+    when = (f"Google cut off DailyNest's access on {lapsed.strftime('%b %-d')}"
+            if lapsed else "Google cut off DailyNest's access")
     return {
-        'lead': "We can't see your inbox right now.",
+        'lead': "We can't see your inbox.",
         'body': (f'{when}, so this briefing only has what we had already '
-                 f'saved and anything you texted us. Reconnect in one tap '
-                 f'and tomorrow\'s briefing reads your school emails again.'),
+                 f'saved. Reauthorize Gmail access and tomorrow\'s briefing '
+                 f'reads your school emails again.'),
         'button': BUTTON,
         'url': url,
         'account': user.get('email') or '',

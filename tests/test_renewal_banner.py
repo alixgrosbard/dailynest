@@ -75,7 +75,7 @@ def test_exact_date_from_google_notice_inside_three_weeks(monkeypatch):
     assert banner['source'] == 'google_notice'
     assert banner['estimated'] is False
     assert banner['urgent'] is False
-    assert 'Yours is due Saturday, Nov 14.' in banner['body']
+    assert "will cut off DailyNest's access to your school emails on Saturday, Nov 14." in banner['body']
     assert '/renew-gmail/' in banner['url']
     assert banner['account'] == 'parent@example.com'
 
@@ -85,11 +85,11 @@ def test_last_five_days_count_down_and_turn_urgent(monkeypatch):
     db = FakeDB(cycle_expiry='2026-11-04')
     banner = rb.evaluate(db, db.user, TODAY)
     assert banner['urgent'] is True
-    assert 'due in 2 days (Wednesday, Nov 4)' in banner['body']
+    assert 'in 2 days (Wednesday, Nov 4)' in banner['body']
     db = FakeDB(cycle_expiry='2026-11-03')
-    assert 'due tomorrow' in rb.evaluate(db, db.user, TODAY)['body']
+    assert 'emails tomorrow' in rb.evaluate(db, db.user, TODAY)['body']
     db = FakeDB(cycle_expiry='2026-11-02')
-    assert 'due today' in rb.evaluate(db, db.user, TODAY)['body']
+    assert 'emails today' in rb.evaluate(db, db.user, TODAY)['body']
 
 
 def test_an_estimate_says_around_and_is_never_urgent(monkeypatch):
@@ -99,8 +99,8 @@ def test_an_estimate_says_around_and_is_never_urgent(monkeypatch):
     assert banner['source'] == 'signup_estimate'
     assert banner['estimated'] is True
     assert banner['urgent'] is False
-    assert 'around Nov 4' in banner['body']
-    assert 'due in' not in banner['body']
+    assert "can't see your exact date" in banner['body'] and 'Nov 4' not in banner['body']
+    assert 'cut off' not in banner['body']
 
 
 def test_beyond_three_weeks_nothing_prints(monkeypatch):
@@ -134,7 +134,7 @@ def test_passed_deadline_on_a_live_read_is_recorded_and_stops_reminders(monkeypa
     db = FakeDB(cycle_expiry='2026-10-31')
     # Oct 31 deadline, read on Nov 1: inside the one-day grace, still shown.
     shown = rb.evaluate(db, db.user, date(2026, 11, 1), allow_write=True)
-    assert shown and 'due' in shown['body']
+    assert shown and 'cuts off' in shown['body']
     assert not db.app_state
     # Nov 2: a full day past, built from a working inbox -> observed.
     assert rb.evaluate(db, db.user, TODAY, allow_write=True) is None
@@ -211,7 +211,7 @@ def test_off_renders_the_same_bytes_as_before_the_feature(tmp_path, monkeypatch)
     html_off = sender._generate_html_v2_one_brain(dict(parsed), 1)
     text_off = sender._generate_text_one_brain(dict(parsed))
     assert rb.MARKER not in html_off
-    assert 'Keep DailyNest coming' not in text_off
+    assert 'Reauthorize Gmail' not in text_off
     monkeypatch.setattr(DigestSender, '_one_brain_renewal_banner_html', lambda self: '')
     monkeypatch.setattr(DigestSender, '_one_brain_renewal_banner_text', lambda self: [])
     assert sender._generate_html_v2_one_brain(dict(parsed), 1) == html_off
@@ -225,12 +225,12 @@ def test_the_block_lands_above_the_rows_on_both_surfaces(tmp_path, monkeypatch):
     html = sender._generate_html_v2_one_brain(dict(parsed), 1)
     text = sender._generate_text_one_brain(dict(parsed))
     assert rb.MARKER in html
-    assert 'Yours is due Tuesday, Nov 10.' in html
+    assert 'on Tuesday, Nov 10.' in html
     assert html.index(rb.MARKER) < html.rindex('Soccer practice')
     assert '/renew-gmail/' in html
     assert 'confirm with Google as parent@example.com' in html
-    assert 'Keep DailyNest coming: https://dailynest.io/renew-gmail/' in text
-    assert text.index('Yours is due Tuesday, Nov 10.') < text.index('Soccer practice')
+    assert 'Reauthorize Gmail: https://dailynest.io/renew-gmail/' in text
+    assert text.index('on Tuesday, Nov 10.') < text.index('Soccer practice')
     # The signed link opens Google's screen for THIS account.
     from itsdangerous import URLSafeTimedSerializer
     from urllib.parse import unquote
@@ -246,7 +246,7 @@ def test_a_family_with_nothing_due_gets_no_block(tmp_path, monkeypatch):
     # Signup today: the estimate is six months out.
     html = sender._generate_html_v2_one_brain(dict(parsed), 1)
     assert rb.MARKER not in html
-    assert 'Keep DailyNest coming' not in sender._generate_text_one_brain(dict(parsed))
+    assert 'Reauthorize Gmail' not in sender._generate_text_one_brain(dict(parsed))
 
 
 def test_a_live_build_records_an_observed_renewal_but_a_preview_does_not(tmp_path, monkeypatch):

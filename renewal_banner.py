@@ -33,7 +33,7 @@ URGENT_DAYS = 5
 # timezone's worth of slack cannot read a still-live grant as renewed.
 OBSERVED_GRACE_DAYS = 1
 ESTIMATED_SOURCES = ('signup_estimate', 'consent_estimate')
-BUTTON = 'Keep DailyNest coming'
+BUTTON = 'Reauthorize Gmail'
 
 
 def enabled():
@@ -92,17 +92,22 @@ def deadline_for(db, user, today):
 
 
 def _day_phrase(expiry, today, estimated):
+    """Alix 2026-11-01: simple and to the point, and never claim a date we
+    only guessed. An exact day comes only from Google's own email to the
+    family (or the lifetime Google reported at a real consent)."""
     pretty = expiry.strftime('%A, %b %-d')
     days = (expiry - today).days
     if estimated:
-        return f"Yours is due around {expiry.strftime('%b %-d')}."
+        return ("Google asks for this from time to time. We can't see your "
+                "exact date, so please do it now.")
     if days <= 0:
-        return f'Yours is due today ({pretty}).'
+        return f"Google cuts off DailyNest's access to your school emails today ({pretty})."
     if days == 1:
-        return f'Yours is due tomorrow ({pretty}).'
+        return f"Google cuts off DailyNest's access to your school emails tomorrow ({pretty})."
     if days <= URGENT_DAYS:
-        return f'Yours is due in {days} days ({pretty}).'
-    return f'Yours is due {pretty}.'
+        return (f"Google cuts off DailyNest's access to your school emails in "
+                f"{days} days ({pretty}).")
+    return f"Google will cut off DailyNest's access to your school emails on {pretty}."
 
 
 def evaluate(db, user, today, *, base_url='https://dailynest.io',
@@ -149,14 +154,12 @@ def evaluate(db, user, today, *, base_url='https://dailynest.io',
             'estimated': estimated,
             'urgent': (not estimated) and days <= URGENT_DAYS,
             'days': days,
-            'lead': 'Quick check-in from Google.',
-            'body': ('Every six months, Google asks you to re-confirm that '
-                     'DailyNest can read your school emails. '
-                     + _day_phrase(expiry, today, estimated)),
+            'lead': 'You need to reauthorize Gmail access.',
+            'body': _day_phrase(expiry, today, estimated),
             'button': BUTTON,
             'url': url,
             'account': user.get('email') or '',
-            'allset': "Already confirmed with Google? You're all set.",
+            'allset': "Already done it? You're all set.",
         }
     except Exception as exc:                    # noqa: BLE001
         print(f'[renewal-banner] skipped (non-fatal): {exc}')
