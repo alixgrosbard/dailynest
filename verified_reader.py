@@ -2154,21 +2154,28 @@ def _sentence_names_whole_item(title, sentence, ctx):
     return bool(want) and want <= have
 
 
-_NAME_FILLER = {'the', 'this', 'that', 'our', 'your', 'their', 'his', 'her', 'its', 'a', 'an', 'next', 'last',
-                'each', 'every', 'please', 'dear', 'reminder', 'school', 'class', 'grade', 'annual', 'upcoming',
+_NAME_FILLER = {'school', 'class', 'grade', 'annual', 'upcoming', 'reminder', 'dear',
                 # kinds of trip or event, not names ("Field trip permission form", "Overnight trip")
                 'field', 'day', 'overnight', 'family', 'team', 'spring', 'fall', 'winter', 'summer',
-                'holiday', 'end', 'year', 'new', 'first', 'final', 'big', 'fun'}
+                'holiday', 'end', 'year', 'new', 'first', 'final', 'big', 'fun', 'special', 'whole'}
+
+# Words that end a run of name words before an event noun: "for THE science museum trip".
+_NAME_STOP = {'the', 'a', 'an', 'this', 'that', 'these', 'those', 'our', 'your', 'their', 'his', 'her', 'its',
+              'my', 'for', 'to', 'of', 'on', 'at', 'in', 'by', 'with', 'from', 'about', 'and', 'or', 'but', 'not',
+              'is', 'are', 'was', 'were', 'be', 'will', 'please', 'rsvp', 'all', 'any', 'each', 'every', 'next',
+              'last', 'separate', 'another', 'other', 'same'}
 
 
 def _names_another_named_event(own, text, ctx):
-    """True when the message names an event of the item's own kind by a NAME the item does not carry:
-    a capitalised word just before an event noun ("Science Museum trip") that
-    is not a word of the item's own title or linked event ("Art Museum trip").
+    """True when the message names an event of the item's own kind by a name
+    the item does not carry: a word in the run just before that event noun
+    ("science" in "the science museum trip") that is not a word of the item's
+    own title, its linked event's title or that event's own verified place
+    ("Art Museum trip", "the library"). Capitalisation does not matter.
     Broad event nouns ("museum", "trip") are shared by every museum trip; the
-    name is what tells two of them apart. Kid names and filler words do not
-    count. A lowercase word before the noun ("the museum field trip") is a
-    description, not a name, and does not refuse."""
+    name is what tells two of them apart. The run stops at an article,
+    preposition, punctuation or a number; kid names and kinds of trip
+    ("field", "overnight") are not names."""
     own_events = event_nouns(own)
     if not own_events:
         return False                                   # the item names no event: its own words tie it (elsewhere)
@@ -2176,20 +2183,20 @@ def _names_another_named_event(own, text, ctx):
     kids = set()
     for n in getattr(ctx, 'names', ()) or ():
         kids |= {_stem(w) for w in re.findall(r"[a-z0-9]+", norm(n))}
-    words = re.findall(r"[A-Za-z][A-Za-z'\-]*", text or '')
-    for i, w in enumerate(words):
-        if _EVENT_NOUN_OF.get(_stem(norm(w))) not in own_events:
+    toks = re.findall(r"[A-Za-z][A-Za-z'\-]*|\d+|[^\sA-Za-z\d]", text or '')
+    for i, w in enumerate(toks):
+        if not w[:1].isalpha() or _EVENT_NOUN_OF.get(_stem(norm(w))) not in own_events:
             continue                                   # another kind of event is the other checks' job
-        for prev in words[max(0, i - 2):i][::-1]:
-            base = re.sub(r"'s$", '', prev)
-            low = _stem(norm(base))
-            if low in _NAME_FILLER or low in _EVENT_NOUN_OF:
-                continue
-            if not base[:1].isupper():
-                break                                  # a description, not a name; stop looking further back
-            if low in kids or low in have:
-                continue
-            return True
+        j = i - 1
+        while j >= 0 and toks[j][:1].isalpha():
+            base = re.sub(r"'s$", '', toks[j])
+            parts = [_stem(p) for p in re.findall(r"[a-z0-9]+", norm(base))] or ['']
+            if parts[-1] in _NAME_STOP:
+                break
+            if any(not (p in _NAME_FILLER or p in _NAME_STOP or p in _EVENT_NOUN_OF or p in kids or p in have)
+                   for p in parts):
+                return True
+            j -= 1
     return False
 
 
@@ -2502,10 +2509,11 @@ def _linked_event_title(a, old, items, imap, nlabel):
     ev = items.get(iid) if iid else None
     if not (ev or {}).get('title'):
         return None
-    # The event's own verified quotes ("the tournament is Nov 14 at the library") are part of
-    # what names it: a place or a name the event's source gave is not another event's name.
-    quotes = [f.get('quote') for f in (ev.get('facts') or {}).values() if isinstance(f, dict) and f.get('quote')]
-    return ' '.join([ev['title'], *quotes])
+    # Only what is bound to THIS event names it: its title and its own verified place ("at the
+    # library"), never every word of a fact quote, which can mention other events too.
+    place = ((ev.get('facts') or {}).get('place') or {}).get('value') if isinstance(
+        (ev.get('facts') or {}).get('place'), dict) else None
+    return ' '.join(x for x in (ev['title'], place) if x)
 
 
 def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
