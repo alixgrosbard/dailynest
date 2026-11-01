@@ -5178,3 +5178,29 @@ def test_an_unverified_proposed_child_never_authorizes_the_deadline(proposed):
                imap={'I1': 'it0002'})
     assert store['items']['it0002']['facts'].get('deadline') is None
     assert store['items']['it0002']['kid'] == 'Jack'
+
+
+@pytest.mark.parametrize('body,applies', (
+    ('For Pre-K families only: Art Museum trip. Please RSVP by Nov 4. Grade 2 details will follow.', False),
+    ("For Lucie's class and the adults who have volunteered to accompany this group only: Art Museum trip. "
+     "Please RSVP by Nov 4. Jack's class details will follow.", False),
+))
+def test_a_scoped_sentence_wins_over_a_mention_elsewhere(body, applies):
+    for quote in ('by Nov 4', body.rstrip('.')):
+        it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+
+
+@pytest.mark.parametrize('proposed', ('Lucie', 'Unlisted Child'))
+def test_a_new_rsvp_linked_to_this_childs_event_takes_that_childs_binding(proposed):
+    store = _art_store()
+    del store['items']['it0002']
+    m = msg('d1', at(20), subject='School news', body="For Lucie's class only: Art Museum trip. Please RSVP by Nov 4.")
+    corpus, mmap = world(m)
+    new = {'ref': 'N2', 'action': 'new', 'kind': 'todo', 'title': 'RSVP for the Art Museum trip (Jack)',
+           'kid': proposed, 'event_of': 'I1', 'certainty': 'confirmed',
+           'deadline': {'date': '2026-11-04', 'type': 'by'}, 'evidence': {'deadline': {'m': 'M1', 'q': 'by Nov 4'}}}
+    run_answer(store, corpus, mmap, {'items': [new], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['N2']}]},
+               imap={'I1': 'it0001'}, new=['N2'])
+    made = [it for it in store['items'].values() if it.get('kind') == 'todo']
+    assert made and all(not it['facts'].get('deadline') for it in made), made
