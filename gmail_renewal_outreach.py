@@ -14,6 +14,14 @@ from gmail_renewal_tracking import six_month_date
 
 
 CAMPAIGN = 'gmail_renewal'
+# Alix 2026-11-01 ("please fix the email 2 14-day rule"): the second
+# warning used to wait 14 days after the first, so a family whose first
+# warning went out late (the campaign only switched on Oct 20) never got
+# the second at all and jumped to the two-day final. Now the second goes
+# about two weeks before the deadline and never sooner than SECOND_GAP_DAYS
+# after the first; an overdue estimate's follow-ups are a week apart.
+SECOND_GAP_DAYS = 3
+ESTIMATE_FOLLOWUP_GAP_DAYS = 7
 RECOVERY_CAMPAIGN = 'gmail_renewal_recovery'
 SEND_MINUTE_LIMIT = 10
 
@@ -201,13 +209,13 @@ def _stage_for_day(db, user, expiry, source, target_day):
                 second_day = _local_sent_day(second, zone)
                 if second_day is None:
                     return 3, 'first_send_time_unknown'
-                final_day = next_business_day(second_day + timedelta(days=14))
+                final_day = next_business_day(second_day + timedelta(days=ESTIMATE_FOLLOWUP_GAP_DAYS))
                 return (3, None) if target_day >= final_day else (None, None)
-            followup_day = next_business_day(first_day + timedelta(days=14))
+            followup_day = next_business_day(first_day + timedelta(days=ESTIMATE_FOLLOWUP_GAP_DAYS))
             return (2, None) if target_day >= followup_day else (None, None)
         return 3, 'deadline_needs_review'
     final_day = _send_day(expiry, 3)
-    second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=14)))
+    second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=SECOND_GAP_DAYS)))
     second = records[2]
     second_sent = bool(second and second.get('send_status') == 'sent' and second.get('provider_message_id'))
     # If there is no room for two spaced reminders, go straight to the final.

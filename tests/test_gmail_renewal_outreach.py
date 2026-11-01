@@ -171,8 +171,17 @@ def test_followups_use_actual_first_send_and_skip_second_when_too_close(monkeypa
     monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_3_APPROVED', '1')
     db = FakeDB()
     _sent(db, 1, '2026-10-20T14:00:00Z')
-    assert outreach.preview_renewal_sends(db, date(2026, 10, 27)) == []
-    assert outreach.preview_renewal_sends(db, date(2026, 11, 3))[0]['stage'] == 2
+    # Deadline Nov 10: the second goes about two weeks before it (Oct 27),
+    # not 14 days after the first (Alix 2026-11-01: fix the 14-day rule).
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 26)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 27))[0]['stage'] == 2
+    # A first email twelve days out still gets a second three days later
+    # (Nov 2), with the final two days before the deadline (Nov 6).
+    db.sends.clear()
+    _sent(db, 1, '2026-10-29T15:00:00Z')
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 30)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 2))[0]['stage'] == 2
+    db.sends.clear()
     # A late first email has no room for the second plus final reminder.
     _sent(db, 1, '2026-11-05T15:00:00Z')
     assert outreach.preview_renewal_sends(db, date(2026, 11, 5)) == []
@@ -202,12 +211,13 @@ def test_expired_estimate_gets_spaced_non_countdown_followups_then_stops(monkeyp
     db.user['created_at'] = '2026-04-10T12:00:00Z'
     _sent(db, 1, '2026-10-08T14:00:00Z', expiry='2026-10-10')
     assert outreach.preview_renewal_sends(db, date(2026, 10, 9)) == []
-    assert outreach.preview_renewal_sends(db, date(2026, 10, 15)) == []
-    row = outreach.preview_renewal_sends(db, date(2026, 10, 22))[0]
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 14)) == []
+    # An overdue estimate's follow-ups are a week apart (was two).
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 15))[0]
     assert row['stage'] == 2 and row['status'] == 'planned'
-    _sent(db, 2, '2026-10-22T14:00:00Z', expiry='2026-10-10')
-    assert outreach.preview_renewal_sends(db, date(2026, 10, 29)) == []
-    row = outreach.preview_renewal_sends(db, date(2026, 11, 5))[0]
+    _sent(db, 2, '2026-10-15T14:00:00Z', expiry='2026-10-10')
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 21)) == []
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 22))[0]
     assert row['stage'] == 3 and row['status'] == 'planned'
     for stage in (2, 3):
         message = build_gmail_renewal_outreach_email('u1', stage, 'Taylor', 'Maya',

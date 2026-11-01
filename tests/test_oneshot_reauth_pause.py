@@ -29,7 +29,7 @@ def test_oneshot_fail_closed_pauses_instead_of_alerting(monkeypatch):
     def fake_alert(*a, **k):
         calls['alert'] += 1
 
-    def fake_pause(db, user_id, user, job_id, exc):
+    def fake_pause(db, user_id, user, job_id, exc, **kwargs):
         calls['pause'] += 1
         assert 'necessary fields' in str(exc)
         return None

@@ -47256,6 +47256,14 @@ _KNOWN_FLAGS = (
     #     Set 0 for the byte-identical letter. SUNSET: delete after two
     #     clean fleet weeks graded off delivered HTML; keep the rule.
     ('RENEWAL_BANNER', 'killsw', None),
+    #   RECONNECT_LETTER (2026-11-01, kill switch, unset = ON) — a family
+    #     whose Gmail access died still gets a briefing at their slot,
+    #     built from the store (saved events, real to-dos, school days,
+    #     texted items) with "we can't see your inbox" and the one-tap
+    #     button on top. 0 = the old skip (no letter at all).
+    #     SUNSET: permanent product rule; retire the switch after two
+    #     clean weeks, keep the rule.
+    ('RECONNECT_LETTER', 'killsw', None),
     #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
     #     which town the morning weather line is guessing, where the
     #     guess came from (her own typed ZIP, our best guess, or a

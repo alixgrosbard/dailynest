@@ -8571,6 +8571,32 @@ class DigestSender:
             print(f'[renewal-banner] HTML skipped (non-fatal): {e}')
             return ''
 
+    def _one_brain_reconnect_html(self) -> str:
+        """RECONNECT LETTER (Alix 2026-11-01): a family whose inbox we
+        cannot read still gets a briefing, and it opens with this block.
+        Set by reconnect_letter.send_after_pause; absent on every ordinary
+        letter, so the ordinary letter is byte-identical."""
+        try:
+            block = getattr(self, '_reconnect_notice', None)
+            if not block:
+                return ''
+            import reconnect_letter
+            return reconnect_letter.render_html(block)
+        except Exception as e:                          # noqa: BLE001
+            print(f'[reconnect-letter] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_reconnect_text(self) -> list:
+        try:
+            block = getattr(self, '_reconnect_notice', None)
+            if not block:
+                return []
+            import reconnect_letter
+            return reconnect_letter.render_text(block)
+        except Exception as e:                          # noqa: BLE001
+            print(f'[reconnect-letter] text skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_renewal_banner_text(self) -> list:
         try:
             import renewal_banner
@@ -8671,8 +8697,9 @@ class DigestSender:
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
         lines.extend(self._one_brain_weather_text())
-        # RENEWAL BANNER: same block as the HTML, same place (under the
-        # weather, above everything else). renewal_banner.py.
+        # RECONNECT LETTER, then RENEWAL BANNER: same blocks as the HTML,
+        # same place (under the weather, above everything else).
+        lines.extend(self._one_brain_reconnect_text())
         lines.extend(self._one_brain_renewal_banner_text())
         sections = self._one_brain_chronological_sections(parsed_data)
         # TOMORROW PREP (founder-only): one line under the weather, same
@@ -28104,6 +28131,7 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
+            f'{self._one_brain_reconnect_html()}'
             f'{self._one_brain_renewal_banner_html()}'
             f'{self._one_brain_tomorrow_prep_html(since_rows)}'
             f'{changes_html}{since_html}'
