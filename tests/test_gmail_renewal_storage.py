@@ -18,14 +18,17 @@ def test_corrected_google_deadline_reuses_receipt_but_new_consent_starts_new_cyc
     assert db.find_gmail_renewal_send(uid, 'email_1', '2027-04-15') is None
 
 
-def test_enabled_campaign_owns_existing_paid_gmail_recovery(monkeypatch):
-    from types import SimpleNamespace
+def test_enabled_campaign_owns_existing_paid_gmail_recovery(temp_db, monkeypatch):
     import lifecycle
     monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
     monkeypatch.setattr(lifecycle, '_non_gmail_waitlist_opt_out', lambda *args: False)
-    db = SimpleNamespace(has_continuing_service_for_outreach=lambda uid: True)
-    user = {'id': 'u', 'is_active': 1, 'google_id': 'google-u',
-            'reauth_required_at': '2026-10-01'}
+    # Exercise the real fresh-account lookup required before recovery ownership.
+    db = temp_db
+    uid = db.create_user('parent@example.com', 'google-parent')
+    db.update_user(uid, onboarding_complete=1)
+    db.update_user_billing(uid, stripe_subscription_id='sub_synthetic')
+    db.mark_reauth_required(uid)
+    user = db.get_user(uid)
     assert lifecycle.send_reconnect_for_user(db, user) == 'handled_by_renewal_recovery'
 
 
