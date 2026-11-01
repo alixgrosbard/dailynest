@@ -361,14 +361,74 @@ def freeze_meta(reason) -> dict:
         return {}
 
 
-def freeze_due(reason, now=None) -> bool:
+def dst_corrected_release_at(meta, user):
+    """Read-time repair for a hold parked by the pre-fix slot math.
+
+    Old code kept the offset of the day it ran on, so a letter parked on
+    Oct 31 for the 07:00 slot on Nov 1 carries a release one hour early
+    (06:01 EST). Returns the corrected aware-UTC release time, or None
+    when the stored one should be trusted. Narrow on purpose: the user's
+    zone must have changed offset in the 25 hours before the stored
+    release, and the stored time must be exactly one hour away from the
+    customer's own slot (slot holds) or from the 06:00-local morning
+    release (overnight holds). Nothing is written back."""
+    import digest_recovery
+    import overnight_hold
+    stamp = (meta or {}).get('release_at')
+    if not stamp:
+        return None
+    release = datetime.fromisoformat(str(stamp))
+    if release.tzinfo is None:
+        release = release.replace(tzinfo=timezone.utc)
+    tz = digest_recovery._tz(user)
+    if (release.astimezone(tz).utcoffset()
+            == (release - timedelta(hours=25)).astimezone(tz).utcoffset()):
+        return None
+    one_hour = timedelta(hours=1)
+    if meta.get('overnight_hold'):
+        local_day = release.astimezone(tz).date()
+        delay = timedelta(seconds=overnight_hold.RELEASE_DELAY_SECONDS)
+        for offset in (0, -1, 1):
+            target = digest_recovery.localize_wall(
+                tz, local_day + timedelta(days=offset),
+                overnight_hold.MORNING_HOUR, 0) + delay
+            if abs(target - release) == one_hour:
+                return target.astimezone(timezone.utc)
+        return None
+    slot_stamp = meta.get('slot_at')
+    if not slot_stamp:
+        return None
+    slot = datetime.fromisoformat(str(slot_stamp))
+    if slot.tzinfo is None:
+        slot = slot.replace(tzinfo=timezone.utc)
+    if not timedelta(0) <= release - slot <= timedelta(minutes=10):
+        return None
+    slot_local = slot.astimezone(tz)
+    times = digest_recovery.slot_times(user)
+    if (slot_local.hour, slot_local.minute) in times:
+        return None
+    for hour, minute in times:
+        for offset in (0, -1, 1):
+            cand = digest_recovery.localize_wall(
+                tz, slot_local.date() + timedelta(days=offset), hour, minute)
+            if abs(cand - slot) == one_hour:
+                return (release + (cand - slot)).astimezone(timezone.utc)
+    return None
+
+
+def freeze_due(reason, now=None, user=None) -> bool:
     """True when the frozen letter should send. An unreadable release_at
     is DUE — a frozen letter must never strand past its morning. `now`
-    may be naive (the releaser's utcnow) and is treated as UTC."""
+    may be naive (the releaser's utcnow) and is treated as UTC.
+
+    With `user`, a hold parked by the pre-fix slot math (release an hour
+    off across a clock change) is judged against its corrected release
+    time; any error there falls back to the stored one."""
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    stamp = freeze_meta(reason).get('release_at')
+    meta = freeze_meta(reason)
+    stamp = meta.get('release_at')
     if not stamp:
         return True
     try:
@@ -377,10 +437,28 @@ def freeze_due(reason, now=None) -> bool:
             release_at = release_at.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return True
+    if user:
+        try:
+            corrected = dst_corrected_release_at(meta, user)
+        except Exception:  # noqa: BLE001 - fail open to the stored time
+            corrected = None
+        if corrected is not None:
+            print(f"[freeze] dst-corrected release hold release_at="
+                  f"{release_at.isoformat()} -> {corrected.isoformat()}")
+            return now >= corrected
     return now >= release_at
 
 
-def freeze_overdue_by(reason, minutes, now=None) -> bool:
+def _user_for_dst(db, user_id):
+    """The account row for the clock-change correction, or None (fail-open
+    to the stored release time)."""
+    try:
+        return db.get_user(user_id) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def freeze_overdue_by(reason, minutes, now=None, user=None) -> bool:
     """True when a freeze/advance-snapshot hold's OWN release_at is more
     than `minutes` in the past. Unlike `freeze_due` (which only asks
     "has release started"), this measures HOW overdue a still-unsent
@@ -407,6 +485,16 @@ def freeze_overdue_by(reason, minutes, now=None) -> bool:
             release_at = release_at.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return True
+    if user is not None:
+        # Same clock-change correction as freeze_due, so a legacy hold
+        # parked an hour early is not called late (or discarded) an hour
+        # before the releaser will actually send it.
+        try:
+            corrected = dst_corrected_release_at(freeze_meta(reason), user)
+        except Exception:  # noqa: BLE001
+            corrected = None
+        if corrected is not None:
+            release_at = corrected
     return now > release_at + timedelta(minutes=minutes)
 
 
@@ -560,7 +648,7 @@ def slot_and_release_at_for(user, now=None):
         if prebuild_enabled() and user_on_prebuild(user):
             release = now + timedelta(seconds=RELEASE_DELAY_SECONDS)
         else:
-            intended_slot = slot + timedelta(days=1)
+            intended_slot = digest_recovery.next_day_slot_local(user, slot)
             release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
     else:
         release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
@@ -1275,7 +1363,9 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
             if (_llg.enabled()
                     and (hold.get('status') or '') == 'held'
                     and freeze_meta(reason).get('release_at')
-                    and freeze_overdue_by(reason, _llg.STALE_PARK_MINUTES)):
+                    and freeze_overdue_by(
+                        reason, _llg.STALE_PARK_MINUTES,
+                        user=_user_for_dst(db, user_id))):
                 if db.transition_held_digest_status(
                         hold.get('id'), 'held', 'superseded'):
                     print(f"[freeze] hold_id={hold.get('id')} discarded: "
