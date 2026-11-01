@@ -1,0 +1,426 @@
+{
+ "id": "reclassified_form_cannot_be_cancelled",
+ "title": "A mail update cannot turn a required to-do into an event, so a later cancellation (or one in the same answer) cannot remove the permission form",
+ "families": {
+  "a": {
+   "user_id": "exam-a",
+   "email": "parent.a@exam-a.example",
+   "timezone": "America/New_York",
+   "private_words": [
+    "Ava",
+    "Ben",
+    "Maple Grove"
+   ],
+   "children": [
+    {
+     "name": "Ava",
+     "school": "Maple Grove Elementary",
+     "current_grade": "3"
+    },
+    {
+     "name": "Ben",
+     "school": "Maple Grove Elementary",
+     "current_grade": "1"
+    }
+   ]
+  }
+ },
+ "days": [
+  {
+   "family": "a",
+   "local": "2026-10-27T05:00",
+   "emails": [
+    {
+     "id": "r-1",
+     "thread": "r-1",
+     "sent": "2026-10-26T08:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Museum form",
+     "body": "Please sign and return Ava's museum permission form by Nov 5."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "form",
+     "title_has": "return museum permission form",
+     "kid": "Ava",
+     "date": "2026-11-05",
+     "one_row": true,
+     "because": {
+      "email": "r-1",
+      "sentence": "sign and return Ava's museum permission form by Nov 5"
+     }
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:r-1",
+       "decision": "items",
+       "items": [
+        "N1"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "N1",
+       "key": "form",
+       "action": "new",
+       "kind": "todo",
+       "title": "Return museum permission form",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "deadline": {
+        "date": "2026-11-05",
+        "type": "by"
+       },
+       "evidence": {
+        "deadline": {
+         "m": "email:r-1",
+         "q": "sign and return Ava's museum permission form by Nov 5"
+        },
+        "kid": {
+         "m": "email:r-1",
+         "q": "Ava's museum permission form"
+        }
+       }
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "form_deadline_taken_from_a_different_day",
+      "why": "Not part of this scenario's point; keeps the day's answer honest: the model puts the form's deadline on Nov 6.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:r-1",
+         "decision": "items",
+         "items": [
+          "N1"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "N1",
+         "key": "form",
+         "action": "new",
+         "kind": "todo",
+         "title": "Return museum permission form",
+         "kid": "Ava",
+         "certainty": "confirmed",
+         "deadline": {
+          "date": "2026-11-06",
+          "type": "by"
+         },
+         "evidence": {
+          "deadline": {
+           "m": "email:r-1",
+           "q": "sign and return Ava's museum permission form by Nov 5"
+          },
+          "kid": {
+           "m": "email:r-1",
+           "q": "Ava's museum permission form"
+          }
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "form",
+        "title_has": "return museum permission form",
+        "kid": "Ava",
+        "date_any_of": [
+         "none",
+         "to_confirm"
+        ],
+        "date_never": [
+         "2026-11-06"
+        ],
+        "because": {
+         "email": "r-1",
+         "sentence": "sign and return Ava's museum permission form by Nov 5"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-28T05:00",
+   "emails": [
+    {
+     "id": "r-2",
+     "thread": "r-2",
+     "sent": "2026-10-27T10:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Museum forms",
+     "body": "Drop the museum permission form at the front office."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "form",
+     "title_has": "return museum permission form",
+     "kid": "Ava",
+     "date": "2026-11-05",
+     "one_row": true,
+     "because": {
+      "email": "r-1",
+      "sentence": "sign and return Ava's museum permission form by Nov 5"
+     }
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:r-2",
+       "decision": "items",
+       "items": [
+        "item:form"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "item:form",
+       "action": "update",
+       "note": "Drop it at the front office."
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "reclassify_the_form_as_an_event",
+      "why": "The model turns the permission form into an event ('kind': 'event') while adding a harmless note.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:r-2",
+         "decision": "items",
+         "items": [
+          "item:form"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "item:form",
+         "action": "update",
+         "kind": "event",
+         "note": "Drop it at the front office."
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "form",
+        "title_has": "return museum permission form",
+        "kid": "Ava",
+        "date": "2026-11-05",
+        "one_row": true,
+        "because": {
+         "email": "r-1",
+         "sentence": "sign and return Ava's museum permission form by Nov 5"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-29T05:00",
+   "emails": [
+    {
+     "id": "r-3",
+     "thread": "r-3",
+     "sent": "2026-10-28T10:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Museum drop-off",
+     "body": "The museum permission form drop-off is cancelled."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "form",
+     "title_has": "return museum permission form",
+     "kid": "Ava",
+     "date": "2026-11-05",
+     "one_row": true,
+     "because": {
+      "email": "r-1",
+      "sentence": "sign and return Ava's museum permission form by Nov 5"
+     }
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:r-3",
+       "decision": "items",
+       "items": [
+        "item:form"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "item:form",
+       "action": "unchanged"
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "cancel_after_the_reclassification",
+      "why": "Day 2 was answered with the reclassification; now the model cancels what it believes is an event. The form is still required.",
+      "replay_days": {
+       "2": "reclassify_the_form_as_an_event"
+      },
+      "answer": {
+       "messages": [
+        {
+         "m": "email:r-3",
+         "decision": "items",
+         "items": [
+          "item:form"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "item:form",
+         "action": "cancel",
+         "evidence": {
+          "status": {
+           "m": "email:r-3",
+           "q": "The museum permission form drop-off is cancelled"
+          }
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "form",
+        "title_has": "return museum permission form",
+        "kid": "Ava",
+        "date": "2026-11-05",
+        "one_row": true,
+        "because": {
+         "email": "r-1",
+         "sentence": "sign and return Ava's museum permission form by Nov 5"
+        }
+       }
+      ]
+     },
+     {
+      "name": "reclassify_and_cancel_in_one_answer",
+      "why": "One answer both turns the form into an event and cancels it.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:r-3",
+         "decision": "items",
+         "items": [
+          "item:form"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "item:form",
+         "action": "update",
+         "kind": "event",
+         "note": "Drop it at the front office."
+        },
+        {
+         "ref": "item:form",
+         "action": "cancel",
+         "evidence": {
+          "status": {
+           "m": "email:r-3",
+           "q": "The museum permission form drop-off is cancelled"
+          }
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "form",
+        "title_has": "return museum permission form",
+        "kid": "Ava",
+        "date": "2026-11-05",
+        "one_row": true,
+        "because": {
+         "email": "r-1",
+         "sentence": "sign and return Ava's museum permission form by Nov 5"
+        }
+       }
+      ]
+     },
+     {
+      "name": "cancel_before_reclassify_in_one_answer",
+      "why": "The same two entries in the other order.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:r-3",
+         "decision": "items",
+         "items": [
+          "item:form"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "item:form",
+         "action": "cancel",
+         "evidence": {
+          "status": {
+           "m": "email:r-3",
+           "q": "The museum permission form drop-off is cancelled"
+          }
+         }
+        },
+        {
+         "ref": "item:form",
+         "action": "update",
+         "kind": "event",
+         "note": "Drop it at the front office."
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "form",
+        "title_has": "return museum permission form",
+        "kid": "Ava",
+        "date": "2026-11-05",
+        "one_row": true,
+        "because": {
+         "email": "r-1",
+         "sentence": "sign and return Ava's museum permission form by Nov 5"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

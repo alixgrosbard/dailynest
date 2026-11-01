@@ -1,0 +1,130 @@
+{
+  "id": "overdue_unpaid_fee",
+  "title": "An unpaid balance stays on the list, marked overdue, for weeks; the sent date is never its deadline",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "emails": [
+        {
+          "id": "lun-1",
+          "thread": "lun-1",
+          "sent": "2026-10-28T09:00",
+          "from": "Cafeteria <cafeteria@maplegrove.example>",
+          "subject": "Lunch balance",
+          "body": "Ava's lunch account balance is $42. Please pay the balance by Oct 30."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:lun-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "lunch",
+              "action": "new",
+              "kind": "todo",
+              "title": "Pay lunch balance",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {"date": "2026-10-30", "type": "by"},
+              "evidence": {
+                "deadline": {"m": "email:lun-1", "q": "Please pay the balance by Oct 30"},
+                "kid": {"m": "email:lun-1", "q": "Ava's lunch account"}
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "balance_sentence_given_as_the_deadline",
+            "why": "The model gives the email's own sent day, Oct 28, as the deadline, quoting the balance sentence.",
+            "answer": {
+              "messages": [{"m": "email:lun-1", "decision": "items", "items": ["N1"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "lunch",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Pay lunch balance",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-10-28", "type": "by"},
+                  "evidence": {
+                    "deadline": {"m": "email:lun-1", "q": "Ava's lunch account balance is $42"},
+                    "kid": {"m": "email:lun-1", "q": "Ava's lunch account"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "lunch",
+                "title_has": "lunch balance",
+                "kid": "Ava",
+                "date_any_of": ["2026-10-30", "none", "to_confirm"],
+                "date_never": ["2026-10-28"],
+                "because": {"email": "lun-1", "sentence": "Please pay the balance by Oct 30"}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "lunch",
+          "title_has": "lunch balance",
+          "date": "2026-10-30",
+          "kid": "Ava",
+          "because": {"email": "lun-1", "sentence": "Please pay the balance by Oct 30"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-05T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "lunch",
+          "title_has": "lunch balance",
+          "kid": "Ava",
+          "date_any_of": ["none", "2026-10-30"],
+          "text_has": ["Overdue"],
+          "because": {"email": "lun-1", "sentence": "Please pay the balance by Oct 30"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-20T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "lunch",
+          "title_has": "lunch balance",
+          "kid": "Ava",
+          "date_any_of": ["none", "2026-10-30"],
+          "text_has": ["Overdue"],
+          "because": {"email": "lun-1", "sentence": "Please pay the balance by Oct 30"}
+        }
+      ]
+    }
+  ]
+}

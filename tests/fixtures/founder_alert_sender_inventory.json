@@ -660,6 +660,14 @@
       "policy": "Founder notice that review timed out; must not imply human approval."
     },
     {
+      "module": "verified_reader_daily.py",
+      "qualname": "_send_to_founder",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives one labeled verified-reader test letter per test family per local day, for grading against the letter that family really got; a stable idempotency key and a sent mark prevent repeats; never sent to the family or any customer."
+    },
+    {
       "module": "simple_letter_daily.py",
       "qualname": "_send_to_founder",
       "callee": "send_email",

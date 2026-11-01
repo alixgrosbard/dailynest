@@ -1817,6 +1817,31 @@ def _start_scheduler():
         print("[Scheduler] simple letter daily started (every 15 min; "
               "acts only 04:00-05:59 on the founder's clock)")
 
+        # VERIFIED READER (2026-10-28, phase 1, SHADOW ONLY): the new way of
+        # reading a family's inbox into a code-checked item list
+        # (verified_reader.py). In the quiet hours before the real letter,
+        # for allowlisted families only, one step per tick: the 120-day
+        # cold read-back in batches, then one read per day, printed with
+        # today's renderer and kept as a shadow artifact. Emails nobody and
+        # writes nothing to any customer table. Never beside a real letter
+        # or a bake-off. Flag VERIFIED_READER_SHADOW (kill switch, unset = ON).
+        def _verified_reader_tick():
+            try:
+                import verified_reader_daily as _vrd
+                _vrd.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] verified reader failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_verified_reader_tick, 'verified_reader'),
+            trigger=IntervalTrigger(minutes=15),
+            id='verified_reader',
+            name='Build the verified-reader shadow letter (nobody is emailed)',
+            replace_existing=True,
+        )
+        print("[Scheduler] verified reader shadow started (every 15 min; "
+              "does nothing when VERIFIED_READER_SHADOW is 0)")
+
         # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
         # card against GitHub and how long since anyone touched it, and
         # every Roadmap row against its own status (board_tidy.py). Fixes
@@ -25298,6 +25323,72 @@ def admin_grader_captures():
             'captures': grader_capture.list_captures(user['id'])}
 
 
+@app.route('/admin/verified-reader')
+def admin_verified_reader():
+    """The verified reader, phase 1 (shadow only; see verified_reader.py).
+
+    Usage: /admin/verified-reader?key=$ADMIN_KEY
+               the allowlisted families and whether the flag is on
+           /admin/verified-reader?key=...&user=EMAIL
+               status: store summary, cold read-back progress, latest run
+               report and shadow letters
+           /admin/verified-reader?key=...&user=EMAIL&execute=1
+               run ONE step now on a background thread (a cold batch, or
+               the day's read): dry by default. &force=1 re-reads a day
+               already read. Emails nobody. Needs the admin key, an
+               allowlisted family, the flag on and the overnight quiet
+               clock open; &force_hours=1 overrides the flag and the clock.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import verified_reader_daily as vrd
+    email = (request.args.get('user') or '').strip().lower()
+    db = Database()
+    if not email:
+        return jsonify({
+            'flag_on': vrd.enabled(),
+            'allowlist': sorted(vrd.ALLOWLIST),
+            'active': sorted(vrd.allowed_emails(db)),
+            'families': [vrd.status(db, e) for e in sorted(vrd.allowed_emails(db))]})
+    if email not in vrd.allowed_emails(db):
+        return {'error': 'not on the verified-reader allowlist', 'user': email}, 400
+    execute = request.args.get('execute', '') == '1'
+    info = vrd.status(db, email)
+    if not execute:
+        info['execute'] = False
+        info['next'] = ('run ONE step now by adding &execute=1 (a cold read-back batch, or the '
+                        "day's read); nothing is emailed")
+        key_q = html.escape(admin_key)
+        info['letter_links'] = [
+            f'/admin/oneshot-shadows/view?key={key_q}&file={html.escape(n)}'
+            for n in info.get('letters', [])]
+        return jsonify(info)
+    force = request.args.get('force', '') == '1'
+    force_hours = request.args.get('force_hours', '') == '1'
+    refusal = vrd.manual_run_refusal(force_hours=force_hours)
+    if refusal:
+        info['execute'] = False
+        info['refused'] = refusal
+        return jsonify(info), 409
+
+    def _run():
+        try:
+            out = vrd.run_now(Database(), email, force=force, force_hours=force_hours)
+            print(f'[verified-reader] admin run for {email}: ok={out.get("ok")} '
+                  f'stage={out.get("stage")} error={out.get("error")}')
+        except Exception as e:  # noqa: BLE001
+            print(f'[verified-reader] admin run failed for {email}: {e}')
+
+    threading.Thread(target=_run, name=f'verified-reader-{email}', daemon=True).start()
+    info['execute'] = True
+    info['started'] = True
+    info['note'] = ('One step is running on a background thread. Refresh this page in a few minutes; '
+                    'the run report and the shadow letter appear here when it finishes.')
+    return jsonify(info), 202
+
+
 @app.route('/admin/oneshot-shadows')
 def admin_oneshot_shadows():
     """Digest 2.0 shadow copies: list saved copies + fire a founder-only
@@ -46939,6 +47030,18 @@ _KNOWN_FLAGS = (
     #   Set 0 to stop. SUNSET: delete after the founder picks a winner
     #   between the simple letter and today's letter.
     ('SIMPLE_LETTER_DAILY', 'killsw', None),
+    #   VERIFIED_READER_SHADOW -- kill switch, unset = ON (2026-11-01; was
+    #   default OFF). Phase 1 of the verified reader (verified_reader.py): the
+    #   founder, two friendlies and the five busiest other families (picked
+    #   once, stored), in the quiet hours, one Claude read of the inbox into
+    #   a code-checked item list, printed with today's renderer and kept as a
+    #   shadow artifact. Emails no family; each day's rendered letter is
+    #   copied to the founder alone, for grading. Writes nothing to any
+    #   customer table. Set 0 to stop. VERIFIED_READER_ACCOUNTS may only
+    #   narrow that set. SUNSET: retire when the reader replaces the writer or
+    #   the experiment is dropped.
+    ('VERIFIED_READER_SHADOW', 'killsw', None),
+    ('VERIFIED_READER_ACCOUNTS', 'csv', 'VERIFIED_READER_SHADOW'),
     #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
     #   pilot accounts only (founder first). 1 = every family. 0 = nobody.
     #   When a letter PROVES two stored rows are one item (exact twin, one

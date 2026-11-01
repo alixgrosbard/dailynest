@@ -13845,6 +13845,22 @@ class PostgresDatabase:
             print(f"[DB] count_digest_history failed: {e}")
             return None
 
+    def count_digest_history_since(self, days: int):
+        """Mirror of database.py's count_digest_history_since. Fail-soft ->
+        None."""
+        try:
+            cutoff = datetime.utcnow() - timedelta(days=int(days))
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT user_id, COUNT(*) FROM digest_history "
+                    "WHERE sent_at >= %s GROUP BY user_id", (cutoff,))
+                rows = cursor.fetchall()
+            return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history_since failed: {e}")
+            return None
+
     def has_digest_history_for_any(self, user_ids) -> bool:
         """Mirror of database.py's has_digest_history_for_any."""
         ids = list(user_ids or [])
