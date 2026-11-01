@@ -5103,3 +5103,22 @@ def test_a_broad_start_quote_naming_another_trip_does_not_lend_that_name_to_this
     for quote in ('by Nov 4', body.rstrip('.')):
         it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
         assert it['facts'].get('deadline') is None, quote
+
+
+@pytest.mark.parametrize('body,applies', (
+    ('This is a separate trip to the Museum of Science, not the Art Museum trip. '
+     'Please RSVP for the trip to the Museum of Science by Nov 4.', False),
+    ('Please RSVP for the trip to the Museum of Science by Nov 4.', False),
+    ('Please RSVP for the trip to the Art Museum by Nov 4.', True),
+))
+def test_a_name_after_the_event_noun_is_still_another_event(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+
+
+def test_short_function_words_are_not_read_as_names():
+    # "is", "this", "his" lose an s when stemmed; they still end a name run
+    assert not vr._names_another_named_event("RSVP to Maya's party",
+                                             'Maya party The party is Nov 7; please RSVP by Nov 4.', ctx())

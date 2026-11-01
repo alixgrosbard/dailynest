@@ -2190,13 +2190,28 @@ def _names_another_named_event(own, text, ctx):
         j = i - 1
         while j >= 0 and toks[j][:1].isalpha():
             base = re.sub(r"'s$", '', toks[j])
-            parts = [_stem(p) for p in re.findall(r"[a-z0-9]+", norm(base))] or ['']
-            if parts[-1] in _NAME_STOP:
+            raw_parts = re.findall(r"[a-z0-9]+", norm(base)) or ['']
+            if raw_parts[-1] in _NAME_STOP:
                 break
+            parts = [_stem(p) for p in raw_parts]
             if any(not (p in _NAME_FILLER or p in _NAME_STOP or p in _EVENT_NOUN_OF or p in kids or p in have)
                    for p in parts):
                 return True
             j -= 1
+        # A name can also come AFTER the noun: "the Museum of Science", "the trip to the Museum of Science".
+        k = i + 1
+        while k + 1 < len(toks) and norm(toks[k]) in ('of', 'to', 'the', 'at') and toks[k + 1][:1].isalpha():
+            k += 1
+            while k < len(toks) and toks[k][:1].isalpha() and norm(toks[k]) in ('the', 'a', 'an'):
+                k += 1
+            while k < len(toks) and toks[k][:1].isalpha():
+                raw_parts = re.findall(r"[a-z0-9]+", norm(re.sub(r"'s$", '', toks[k]))) or ['']
+                if raw_parts[-1] in _NAME_STOP:
+                    break
+                parts = [_stem(p) for p in raw_parts]
+                if any(not (p in _NAME_FILLER or p in _EVENT_NOUN_OF or p in kids or p in have) for p in parts):
+                    return True
+                k += 1
     return False
 
 
