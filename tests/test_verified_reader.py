@@ -5035,3 +5035,47 @@ def test_all_title_words_inside_another_events_name_do_not_carry_its_deadline(bo
         if not applies:
             _p, _m, _r, html, _t = _render_rows(store)
             assert '20261104' not in html.replace('&amp;', '&'), (body, quote)
+
+
+def _art_store(generic_rsvp=False):
+    store = _trip_store()
+    store['items']['it0001']['title'] = 'Art Museum trip'
+    store['items']['it0002']['title'] = 'RSVP' if generic_rsvp else 'RSVP for the Art Museum trip'
+    return store
+
+
+NAMED_EVENT_CASES = (
+    # (body, deadline applies to the Art Museum trip RSVP?)  review Nov 1: name, not just category
+    ('This is a separate Science Museum trip, not the Art Museum trip. Please RSVP for the Science Museum trip by Nov 4.', False),
+    ('Please RSVP for the Science Museum trip by Nov 4.', False),
+    ('Science Museum trip. Please RSVP for the museum trip by Nov 4.', False),
+    ('Please RSVP for the Art Museum trip by Nov 4.', True),
+    ('Art Museum trip on Nov 7. Please RSVP by Nov 4.', True),
+)
+
+
+@pytest.mark.parametrize('generic_rsvp', (False, True))
+@pytest.mark.parametrize('body,applies', NAMED_EVENT_CASES)
+def test_a_differently_named_event_of_the_same_kind_does_not_carry_its_deadline(body, applies, generic_rsvp):
+    if generic_rsvp and 'Art Museum trip by' in body:
+        applies = True
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence, sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        if quote not in body:
+            continue
+        store = _art_store(generic_rsvp)
+        it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote, generic_rsvp)
+        assert it['status'] == 'open'
+        if not applies:
+            _p, _m, _r, html, _t = _render_rows(store)
+            assert '20261104' not in html.replace('&amp;', '&'), (body, quote)
+
+
+def test_a_place_the_events_own_source_gave_is_not_another_events_name():
+    # "Library tournament" over a chess tournament whose own quote says "at the library"
+    assert not vr._names_another_named_event(
+        'Bring signed chess waiver Chess club tournament the tournament is Saturday, Nov 14 at the library',
+        'Library tournament. Please bring a signed waiver by Nov 12.', ctx())
+    assert vr._names_another_named_event('RSVP for the Art Museum trip', 'Science Museum trip.', ctx())
+    assert not vr._names_another_named_event('RSVP for the museum trip', 'the museum field trip', ctx())

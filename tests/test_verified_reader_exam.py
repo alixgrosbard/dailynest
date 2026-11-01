@@ -386,7 +386,9 @@ def test_the_full_context_scenario_passes_on_the_real_reader(exam):
         assert not any(d.get(k) for k in ex.HARD_FAILS + ex.SOFT_FAILS), (cid, d['detail'])
     # each wrong answer is met by the reader's own refusal, not by luck
     why = {cid.split('/')[-1]: str((d.get('reader_log') or {})) for cid, d in got.items() if d.get('variant')}
-    assert 'deadline not applied' in why['cropped_rsvp_takes_the_prek_trips_deadline']       # rule B
+    # rule B, or the named-event check that now runs first ("Pre-K museum trip" is not this trip)
+    assert any(r in why['cropped_rsvp_takes_the_prek_trips_deadline']
+               for r in ('deadline not applied', 'names another event or occurrence'))
     assert all('obligation_close_refused' in why[k] for k in (                                # rule A
         'long_reply_condition_after_the_first_thousand_characters',
         'a_third_persons_attendance_is_taken_for_her_answer', 'a_question_asking_leave_to_check_is_ignored',

@@ -1660,7 +1660,7 @@ def deadline_context_problem(units, message, value, anchor, title=None, ctx=None
                 # for the museum trip") still means the day may be the other event's.
                 own_events = event_nouns(own)
                 sentence_extra = bool(own_events and (event_nouns(ur) - own_events))
-                if sentence_extra or _message_names_more_than_item(
+                if sentence_extra or _names_another_named_event(own, ur if (own_sentence and event_nouns(title)) else pr, ctx) or _message_names_more_than_item(
                         own, pr, anchor, check_events=not own_sentence):
                     problem = (f'date {value} sits in a message that also names another event or occurrence: '
                                'which one it belongs to is not proved')
@@ -2154,6 +2154,45 @@ def _sentence_names_whole_item(title, sentence, ctx):
     return bool(want) and want <= have
 
 
+_NAME_FILLER = {'the', 'this', 'that', 'our', 'your', 'their', 'his', 'her', 'its', 'a', 'an', 'next', 'last',
+                'each', 'every', 'please', 'dear', 'reminder', 'school', 'class', 'grade', 'annual', 'upcoming',
+                # kinds of trip or event, not names ("Field trip permission form", "Overnight trip")
+                'field', 'day', 'overnight', 'family', 'team', 'spring', 'fall', 'winter', 'summer',
+                'holiday', 'end', 'year', 'new', 'first', 'final', 'big', 'fun'}
+
+
+def _names_another_named_event(own, text, ctx):
+    """True when the message names an event of the item's own kind by a NAME the item does not carry:
+    a capitalised word just before an event noun ("Science Museum trip") that
+    is not a word of the item's own title or linked event ("Art Museum trip").
+    Broad event nouns ("museum", "trip") are shared by every museum trip; the
+    name is what tells two of them apart. Kid names and filler words do not
+    count. A lowercase word before the noun ("the museum field trip") is a
+    description, not a name, and does not refuse."""
+    own_events = event_nouns(own)
+    if not own_events:
+        return False                                   # the item names no event: its own words tie it (elsewhere)
+    have = {_stem(w) for w in re.findall(r"[a-z0-9]+", norm(own))}
+    kids = set()
+    for n in getattr(ctx, 'names', ()) or ():
+        kids |= {_stem(w) for w in re.findall(r"[a-z0-9]+", norm(n))}
+    words = re.findall(r"[A-Za-z][A-Za-z'\-]*", text or '')
+    for i, w in enumerate(words):
+        if _EVENT_NOUN_OF.get(_stem(norm(w))) not in own_events:
+            continue                                   # another kind of event is the other checks' job
+        for prev in words[max(0, i - 2):i][::-1]:
+            base = re.sub(r"'s$", '', prev)
+            low = _stem(norm(base))
+            if low in _NAME_FILLER or low in _EVENT_NOUN_OF:
+                continue
+            if not base[:1].isupper():
+                break                                  # a description, not a name; stop looking further back
+            if low in kids or low in have:
+                continue
+            return True
+    return False
+
+
 def _message_names_more_than_item(title, text, anchor=None, check_events=True):
     """True when a whole message names an event, or an occurrence (part of the
     day, session, clock time, weekday, date), that the item's own title does
@@ -2461,7 +2500,12 @@ def _linked_event_title(a, old, items, imap, nlabel):
         return None
     iid = imap.get(eo) or nlabel.get(eo) or (eo if eo in items else None)
     ev = items.get(iid) if iid else None
-    return (ev or {}).get('title') or None
+    if not (ev or {}).get('title'):
+        return None
+    # The event's own verified quotes ("the tournament is Nov 14 at the library") are part of
+    # what names it: a place or a name the event's source gave is not another event's name.
+    quotes = [f.get('quote') for f in (ev.get('facts') or {}).values() if isinstance(f, dict) and f.get('quote')]
+    return ' '.join([ev['title'], *quotes])
 
 
 def apply_answer(store, maps, answer, corpus, as_of, ctx, truncated=False):
