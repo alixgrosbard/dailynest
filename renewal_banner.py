@@ -98,16 +98,12 @@ def _day_phrase(expiry, today, estimated):
     pretty = expiry.strftime('%A, %b %-d')
     days = (expiry - today).days
     if estimated:
-        return ("Google asks for this from time to time. We can't see your "
-                "exact date, so please do it now.")
+        return ''
     if days <= 0:
-        return f"Google cuts off DailyNest's access to your school emails today ({pretty})."
+        return f'Authorization expires today ({pretty}).'
     if days == 1:
-        return f"Google cuts off DailyNest's access to your school emails tomorrow ({pretty})."
-    if days <= URGENT_DAYS:
-        return (f"Google cuts off DailyNest's access to your school emails in "
-                f"{days} days ({pretty}).")
-    return f"Google will cut off DailyNest's access to your school emails on {pretty}."
+        return f'Authorization expires tomorrow ({pretty}).'
+    return f'Authorization expires {pretty}.'
 
 
 def evaluate(db, user, today, *, base_url='https://dailynest.io',
@@ -154,7 +150,8 @@ def evaluate(db, user, today, *, base_url='https://dailynest.io',
             'estimated': estimated,
             'urgent': (not estimated) and days <= URGENT_DAYS,
             'days': days,
-            'lead': 'You need to reauthorize Gmail access.',
+            'lead': ('You need to reauthorize Gmail access to continue '
+                     'receiving DailyNest emails.'),
             'body': _day_phrase(expiry, today, estimated),
             'button': BUTTON,
             'url': url,
@@ -191,7 +188,7 @@ def render_html(banner):
             f'<strong style="font-weight:800;color:'
             f'{"#E8726A" if urgent else "#4A7AE5"};">'
             f'{_html.escape(banner["lead"])}</strong> '
-            f'{_html.escape(banner["body"])}<br>'
+            f'{_html.escape(banner["body"])}'.rstrip() + '<br>'
             f'<a href="{_html.escape(banner["url"], quote=True)}" style="{button}">'
             f'{_html.escape(banner["button"])} &rarr;</a>'
             f'{hint}</div>')
@@ -200,7 +197,7 @@ def render_html(banner):
 def render_text(banner):
     if not banner:
         return []
-    lines = [f'{banner["lead"]} {banner["body"]}',
+    lines = [f'{banner["lead"]} {banner["body"]}'.strip(),
              f'{banner["button"]}: {banner["url"]}']
     if banner.get('account'):
         lines.append(f'Tap, then confirm with Google as {banner["account"]}. '

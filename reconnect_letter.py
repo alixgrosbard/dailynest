@@ -93,13 +93,10 @@ def notice(user, base_url='https://dailynest.io'):
     from email_service import gmail_renewal_link
     url = gmail_renewal_link(str(user['id']), base_url=base_url)
     lapsed = lapse_day(user)
-    when = (f"Google cut off DailyNest's access on {lapsed.strftime('%b %-d')}"
-            if lapsed else "Google cut off DailyNest's access")
     return {
-        'lead': "We can't see your inbox.",
-        'body': (f'{when}, so this briefing only has what we had already '
-                 f'saved. Reauthorize Gmail access and tomorrow\'s briefing '
-                 f'reads your school emails again.'),
+        'lead': "We can't see your inbox to include new events & to-dos.",
+        'body': 'Reauthorize Gmail access to keep DailyNest emails coming.',
+        'lapsed': lapsed.isoformat() if lapsed else '',
         'button': BUTTON,
         'url': url,
         'account': user.get('email') or '',

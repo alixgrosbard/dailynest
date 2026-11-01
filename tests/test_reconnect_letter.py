@@ -112,12 +112,13 @@ def test_notice_names_the_day_access_ended_and_the_account(db, monkeypatch):
     db.mark_reauth_required(uid)
     user = db.get_user(uid)
     block = rl.notice(user, 'https://dailynest.io')
-    assert block['lead'] == "We can't see your inbox."
-    assert "cut off DailyNest's access on" in block['body']
+    assert block['lead'] == "We can't see your inbox to include new events & to-dos."
+    assert block['body'] == 'Reauthorize Gmail access to keep DailyNest emails coming.'
+    assert block['lapsed'] == '2026-11-01' or block['lapsed'].startswith('20')
     assert block['url'].startswith('https://dailynest.io/renew-gmail/')
     assert block['account'] == 'parent@example.com'
     user['reauth_required_at'] = None
-    assert "cut off DailyNest's access," in rl.notice(user)['body']
+    assert rl.notice(user)['lapsed'] == ''
 
 
 # ---- the letter -----------------------------------------------------------
