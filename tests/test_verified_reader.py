@@ -5079,3 +5079,27 @@ def test_a_place_the_events_own_source_gave_is_not_another_events_name():
         'Library tournament. Please bring a signed waiver by Nov 12.', ctx())
     assert vr._names_another_named_event('RSVP for the Art Museum trip', 'Science Museum trip.', ctx())
     assert not vr._names_another_named_event('RSVP for the museum trip', 'the museum field trip', ctx())
+
+
+@pytest.mark.parametrize('body,applies', (
+    ('This is a separate science museum trip, not the art museum trip. Please RSVP for the science museum trip by Nov 4.', False),
+    ('Please RSVP for the art museum trip by Nov 4.', True),
+))
+def test_capitalisation_never_decides_which_trip_owns_a_deadline(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        store = _art_store()
+        it = _update_rsvp_in(store, body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+
+
+def test_a_broad_start_quote_naming_another_trip_does_not_lend_that_name_to_this_event():
+    store = _art_store()
+    store['items']['it0001']['facts']['start']['quote'] = (
+        "Ava's class is going to the Art Museum on Saturday, Nov 7. Please RSVP for the Art Museum trip. "
+        "The Science Museum trip will be announced later")
+    body = ('This is a separate Science Museum trip, not the Art Museum trip. '
+            'Please RSVP for the Science Museum trip by Nov 4.')
+    for quote in ('by Nov 4', body.rstrip('.')):
+        it = _update_rsvp_in(store, body, quote, subject='', date='2026-11-04')
+        assert it['facts'].get('deadline') is None, quote
