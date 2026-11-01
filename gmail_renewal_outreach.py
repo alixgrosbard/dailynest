@@ -205,32 +205,23 @@ def _served(db, user):
         return False
 
 
-def _weekday_unless_urgent(target_day, expiry):
-    """The first two reminders wait for a weekday; nothing waits for one
-    when the deadline is inside the final window. Before 2026-11-01 the
-    whole campaign slept on weekends and holidays, so a Sunday deadline
-    (Nov 1) had its final pushed to Monday, which was after the deadline,
-    which then read as "needs review", so nothing ever went."""
-    if next_business_day(target_day) == target_day:
-        return True
-    # Only a deadline still ahead is urgent; an overdue estimate keeps its
-    # unhurried weekday cadence.
-    return 0 <= (expiry - target_day).days <= FINAL_DAYS_BEFORE + 1
-
-
 def _stage_for_day(db, user, expiry, source, target_day):
     """One outstanding stage, with gaps measured from actual sends.
 
-    The final reminder goes on ANY day of the week, two days before the
-    deadline or as soon after the second as the deadline allows, and never
-    later than the deadline day itself. A deadline that passed with no
-    final sent is reported as such; the reconnect letter and personal help
-    take over from there."""
+    Weekdays only (Alix 2026-11-01: "it shouldn't send on a weekend; these
+    emails should've sent on Thursday or Friday"). Before this the final
+    was computed as deadline-2 and then pushed LATER to the next weekday,
+    so a Sunday deadline (Nov 1) got Monday, after the deadline, which then
+    read as "needs review" and never went. Now a final that lands on a
+    weekend moves EARLIER, to the last weekday on or before it, and never
+    later than the last weekday on or before the deadline. A deadline that
+    passed with no final sent is reported as such; the reconnect letter and
+    personal help take over from there."""
+    if next_business_day(target_day) != target_day:
+        return None, None
     first = _renewal_send(db, user['id'], 1, expiry)
     if not first or first.get('send_status') != 'sent' or not first.get('provider_message_id'):
-        if _send_day(expiry, 1) <= target_day and _weekday_unless_urgent(target_day, expiry):
-            return 1, None
-        return None, None
+        return (1, None) if _send_day(expiry, 1) <= target_day else (None, None)
     zone = ZoneInfo(user['timezone'])
     first_day = _local_sent_day(first, zone)
     if first_day is None:
@@ -258,25 +249,39 @@ def _stage_for_day(db, user, expiry, source, target_day):
             return (2, None) if target_day >= followup_day else (None, None)
         if third_sent:
             return None, None
+        if second_sent:
+            second_day = _local_sent_day(second, zone)
+            if second_day and second_day >= previous_business_day(expiry - timedelta(days=FINAL_DAYS_BEFORE)):
+                # The second went inside the final window: it was the final word.
+                return None, None
         return 3, 'deadline_passed'
     if third_sent:
         return None, None
-    final_earliest = expiry - timedelta(days=FINAL_DAYS_BEFORE)
-    second_day = max(_send_day(expiry, 2), first_day + timedelta(days=SECOND_GAP_DAYS))
-    # The second waits for a weekday only if a weekday still leaves two
-    # clear days before the final.
-    shifted = next_business_day(second_day)
-    if shifted <= final_earliest - timedelta(days=2):
-        second_day = shifted
+    # The last weekday on or before the deadline is the latest a final may go;
+    # the planned final is two days before the deadline, moved earlier to a
+    # weekday when it lands on one.
+    latest_final = previous_business_day(expiry)
+    planned_final = previous_business_day(expiry - timedelta(days=FINAL_DAYS_BEFORE))
+    second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=SECOND_GAP_DAYS)))
     # If there is no room for two spaced reminders, go straight to the final.
-    if not second_sent and target_day < final_earliest and second_day <= final_earliest - timedelta(days=2):
-        if target_day >= second_day and _weekday_unless_urgent(target_day, expiry):
-            return 2, None
-        return None, None
+    if not second_sent and target_day < planned_final and second_day <= planned_final - timedelta(days=2):
+        return (2, None) if target_day >= second_day else (None, None)
     last_day = _local_sent_day(second, zone) if second_sent else first_day
     if last_day is None:
         return 3, 'first_send_time_unknown'
-    final_day = min(max(final_earliest, last_day + timedelta(days=2)), expiry)
+    # Two clear days after the last reminder when the deadline allows; else
+    # the next weekday after it, as long as that is still before the deadline.
+    final_day = max(planned_final, next_business_day(last_day + timedelta(days=2)))
+    if final_day > latest_final:
+        if source in ('signup_estimate', 'consent_estimate'):
+            # A guessed deadline earns no squeeze; the unhurried week-apart
+            # follow-ups take over once the guess has passed.
+            return None, None
+        final_day = next_business_day(last_day + timedelta(days=1))
+    if final_day > latest_final:
+        # The last reminder went on the last weekday before the deadline:
+        # it was the final word. Nothing else to send this cycle.
+        return None, None
     if target_day >= final_day:
         return 3, None
     return None, None
