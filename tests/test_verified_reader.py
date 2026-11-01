@@ -5158,3 +5158,29 @@ def test_more_exclusions_and_another_childs_deadline_stay_off_this_rsvp(body, ap
         it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
         assert bool(it['facts'].get('deadline')) is applies, (body, quote)
         assert it['status'] == 'open'
+
+
+@pytest.mark.parametrize('body,applies', (
+    ("For Lucie's class only: Art Museum trip. Please RSVP by Nov 4. Jack's class details will follow.", False),
+    ('For Pre-K families only: Art Museum trip. Please RSVP by Nov 4.', False),     # Jack is in 2nd grade
+    ('For grade 2 families only: Art Museum trip. Please RSVP by Nov 4.', True),
+    ('Second grade: please RSVP for the Art Museum trip by Nov 4.', True),
+))
+def test_a_deadline_scoped_to_another_child_or_grade_stays_off_this_rsvp(body, applies):
+    sentence = next(s for s in re.split(r'(?<=[.!?])\s+|\n+', body) if 'Nov 4' in s)
+    for quote in sorted({sentence.rstrip('.'), 'by Nov 4', body.rstrip('.')}):
+        it = _update_rsvp_in(_art_store(), body, quote, subject='School news', date='2026-11-04')
+        assert bool(it['facts'].get('deadline')) is applies, (body, quote)
+
+
+@pytest.mark.parametrize('proposed', ('Lucie', 'Unlisted Child'))
+def test_an_unverified_proposed_child_never_authorizes_the_deadline(proposed):
+    store = _art_store()
+    m = msg('d1', at(20), subject='School news', body="For Lucie's class only: Art Museum trip. Please RSVP by Nov 4.")
+    corpus, mmap = world(m)
+    upd = {'ref': 'I1', 'action': 'update', 'kid': proposed, 'deadline': {'date': '2026-11-04', 'type': 'by'},
+           'evidence': {'deadline': {'m': 'M1', 'q': 'by Nov 4'}}}
+    run_answer(store, corpus, mmap, {'items': [upd], 'messages': [{'m': 'M1', 'decision': 'items', 'items': ['I1']}]},
+               imap={'I1': 'it0002'})
+    assert store['items']['it0002']['facts'].get('deadline') is None
+    assert store['items']['it0002']['kid'] == 'Jack'
