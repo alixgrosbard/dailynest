@@ -266,5 +266,10 @@ def scheduled_scan():
         return
     from database import Database
     result = scan_due_accounts(Database(), limit=25, after_user_id=_cursor)
-    _cursor = result['next_user_id'] if result['scanned'] == 25 else ''
+    # A full page (scanned plus errored) moves the cursor on; only a short
+    # page wraps to the start. Counting scanned alone restarted the walk
+    # whenever one inbox errored, so accounts late in id order could go
+    # unscanned for days (found 2026-11-01).
+    full_page = (result['scanned'] + result['errors']) >= 25
+    _cursor = result['next_user_id'] if full_page else ''
     print(f"[GmailRenewal] scanned={result['scanned']} notices={result['notices']} errors={result['errors']}")

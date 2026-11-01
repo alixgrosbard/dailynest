@@ -7204,7 +7204,33 @@ class Database:
         if bool(row[0]):
             return True
         user = self.get_user(user_id)
-        return bool(user and complimentary.is_complimentary(user.get('email')))
+        if user and complimentary.is_complimentary(user.get('email')):
+            return True
+        from outreach_service import read_current_reader_service
+        return read_current_reader_service(self, user)
+
+    def has_recent_ordinary_briefing(self, user_id: str, days: int = 14) -> bool:
+        """We handed the email provider an ordinary briefing for this family
+        inside the window. That is what being served looks like from here,
+        whatever the billing row says (Alix 2026-11-01: warn every family we
+        actually serve; eleven families getting letters daily were held as
+        "service is not active"). The provider's delivered event is NOT
+        required: a webhook that lags or mismatches must not hide a
+        customer from the warning. Hand-built, preview and shadow rows
+        carry a non-ordinary digest_state and do not count."""
+        from outreach_service import ORDINARY_DIGEST_STATES
+        since = (datetime.utcnow() - timedelta(days=max(1, int(days)))).isoformat()
+        states = tuple(sorted(ORDINARY_DIGEST_STATES))
+        marks = ','.join('?' * len(states))
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""SELECT 1 FROM digest_history
+                     WHERE user_id = ? AND resend_message_id IS NOT NULL
+                       AND datetime(sent_at) >= datetime(?)
+                       AND datetime(sent_at) <= datetime('now', '+1 day')
+                       AND (digest_state IS NULL OR digest_state IN ({marks}))
+                     LIMIT 1""", (user_id, since, *states)).fetchone()
+        return row is not None
 
     def find_gmail_renewal_send(self, user_id: str, step: str,
                               expiry_date: str) -> Optional[Dict]:
@@ -17410,6 +17436,24 @@ class Database:
             print(f"[DB] count_digest_history failed: {e}")
             return None
 
+    def count_digest_history_since(self, days: int):
+        """{user_id: delivered letters} over the last `days` days, for users
+        with at least one. Built 2026-11-01 for the verified reader's pick of
+        the busiest families. digest_history rows are letters that were
+        delivered (held letters live in held_digests). Fail-soft: None on any
+        error."""
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))
+                      ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT user_id, COUNT(*) FROM digest_history "
+                    "WHERE sent_at >= ? GROUP BY user_id", (cutoff,)).fetchall()
+            return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history_since failed: {e}")
+            return None
+
     def has_digest_history_for_any(self, user_ids) -> bool:
         """True iff ANY of these user_ids has ever had a digest_history row.
         Household version of has_digest_history -- built 2026-09-09 for
@@ -19840,15 +19884,17 @@ class Database:
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per
-        episode). Eligible: active, reauth_required_at set, reauth_email_sent_at
-        NULL. Fail-safe -> []."""
+        episode). Eligible: active, service not stopped, reauth_required_at set,
+        reauth_email_sent_at NULL. Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone, google_id FROM users
+                    SELECT id, email, display_name, timezone, google_id,
+                           digests_stopped_at FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
                 """)
@@ -19858,8 +19904,8 @@ class Database:
             return []
 
     def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user, including those who already
-        received reconnect email 1. Used by the 3-email money-protection
+        """Paused active users whose service is not stopped, including those
+        who already received reconnect email 1. Used by the money-protection
         sequence to send emails 2 and 3. Fail-safe -> []."""
         try:
             with self._connection() as conn:
@@ -19869,9 +19915,10 @@ class Database:
                     SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
-                           reauth_email_sent_at
+                           reauth_email_sent_at, digests_stopped_at
                     FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                 """)
                 return [dict(row) for row in cursor.fetchall()]

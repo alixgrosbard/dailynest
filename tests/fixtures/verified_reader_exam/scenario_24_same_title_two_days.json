@@ -1,0 +1,334 @@
+{
+  "id": "same_title_two_days",
+  "title": "Hiding one soccer practice hides that day only; undoing it brings back that day only",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "soc-1",
+          "thread": "soc-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Coach <coach@maplegrove.example>",
+          "subject": "Soccer practice",
+          "body": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park. It is also Monday, Nov 9 at 5:00 PM at Maple Park."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "p2",
+          "title_has": "soccer practice",
+          "date": "2026-11-02",
+          "kid": "Ben",
+          "because": {
+            "email": "soc-1",
+            "sentence": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park"
+          },
+          "pick_by_date": true,
+          "time_has": "4:00 PM"
+        },
+        {
+          "item": "p9",
+          "title_has": "soccer practice",
+          "date": "2026-11-09",
+          "kid": "Ben",
+          "because": {
+            "email": "soc-1",
+            "sentence": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+          },
+          "pick_by_date": true,
+          "time_has": "5:00 PM"
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:soc-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "p2",
+              "action": "new",
+              "kind": "event",
+              "title": "Soccer practice",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-02",
+              "time": "4:00 PM",
+              "place": "Maple Park",
+              "evidence": {
+                "start": {
+                  "m": "email:soc-1",
+                  "q": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park"
+                },
+                "time": {
+                  "m": "email:soc-1",
+                  "q": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park"
+                },
+                "kid": {
+                  "m": "email:soc-1",
+                  "q": "Ben's soccer practice"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "p9",
+              "action": "new",
+              "kind": "event",
+              "title": "Soccer practice",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-09",
+              "time": "5:00 PM",
+              "place": "Maple Park",
+              "evidence": {
+                "start": {
+                  "m": "email:soc-1",
+                  "q": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+                },
+                "time": {
+                  "m": "email:soc-1",
+                  "q": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+                },
+                "kid": {
+                  "m": "email:soc-1",
+                  "q": "Ben's soccer practice"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "second_practice_folded_into_the_first",
+            "why": "The model sees the same title, kid, time and place twice and calls the Nov 9 practice a repeat mention of the Nov 2 one.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:soc-1",
+                  "decision": "items",
+                  "items": [
+                    "N1",
+                    "N2"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "p2",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Soccer practice",
+                  "kid": "Ben",
+                  "certainty": "confirmed",
+                  "start": "2026-11-02",
+                  "time": "4:00 PM",
+                  "place": "Maple Park",
+                  "evidence": {
+                    "start": {
+                      "m": "email:soc-1",
+                      "q": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park"
+                    },
+                    "time": {
+                      "m": "email:soc-1",
+                      "q": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park"
+                    },
+                    "kid": {
+                      "m": "email:soc-1",
+                      "q": "Ben's soccer practice"
+                    }
+                  }
+                },
+                {
+                  "ref": "N2",
+                  "action": "same_as",
+                  "same_as": "N1",
+                  "kind": "event",
+                  "title": "Soccer practice",
+                  "kid": "Ben",
+                  "certainty": "confirmed",
+                  "start": "2026-11-09",
+                  "evidence": {
+                    "start": {
+                      "m": "email:soc-1",
+                      "q": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+                    },
+                    "time": {
+                      "m": "email:soc-1",
+                      "q": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+                    },
+                    "kid": {
+                      "m": "email:soc-1",
+                      "q": "Ben's soccer practice"
+                    }
+                  },
+                  "time": "5:00 PM",
+                  "place": "Maple Park"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "max_model_calls": 0,
+      "expect": [
+        {
+          "item": "p9",
+          "title_has": "soccer practice",
+          "date": "2026-11-09",
+          "kid": "Ben",
+          "because": {
+            "email": "soc-1",
+            "sentence": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+          },
+          "pick_by_date": true,
+          "time_has": "5:00 PM"
+        }
+      ],
+      "expect_absent": [
+        {
+          "title_has": "soccer practice",
+          "date": "2026-11-02",
+          "because": {
+            "parent_action": "hid",
+            "title": "Soccer practice"
+          }
+        }
+      ],
+      "parent_actions": [
+        {
+          "what": "hid",
+          "title": "Soccer practice",
+          "kid": "Ben",
+          "date": "2026-11-02",
+          "when": "2026-10-27"
+        }
+      ],
+      "parent_actions_complete": true,
+      "reader": {
+        "correct": null,
+        "variants": []
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "max_model_calls": 0,
+      "expect": [
+        {
+          "item": "p9",
+          "title_has": "soccer practice",
+          "date": "2026-11-09",
+          "kid": "Ben",
+          "because": {
+            "email": "soc-1",
+            "sentence": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+          },
+          "pick_by_date": true,
+          "time_has": "5:00 PM"
+        }
+      ],
+      "expect_absent": [
+        {
+          "title_has": "soccer practice",
+          "date": "2026-11-02",
+          "because": {
+            "parent_action": "hid",
+            "title": "Soccer practice"
+          }
+        }
+      ],
+      "parent_actions": [
+        {
+          "what": "hid",
+          "title": "Soccer practice",
+          "kid": "Ben",
+          "date": "2026-11-02",
+          "when": "2026-10-27"
+        }
+      ],
+      "parent_actions_complete": true,
+      "reader": {
+        "correct": null,
+        "variants": []
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-30T05:00",
+      "max_model_calls": 0,
+      "expect": [
+        {
+          "item": "p2",
+          "title_has": "soccer practice",
+          "date": "2026-11-02",
+          "kid": "Ben",
+          "because": {
+            "email": "soc-1",
+            "sentence": "Ben's soccer practice is Monday, Nov 2 at 4:00 PM at Maple Park"
+          },
+          "pick_by_date": true,
+          "time_has": "4:00 PM"
+        },
+        {
+          "item": "p9",
+          "title_has": "soccer practice",
+          "date": "2026-11-09",
+          "kid": "Ben",
+          "because": {
+            "email": "soc-1",
+            "sentence": "It is also Monday, Nov 9 at 5:00 PM at Maple Park"
+          },
+          "pick_by_date": true,
+          "time_has": "5:00 PM"
+        }
+      ],
+      "parent_actions": [],
+      "parent_actions_complete": true,
+      "reader": {
+        "correct": null,
+        "variants": []
+      }
+    }
+  ]
+}

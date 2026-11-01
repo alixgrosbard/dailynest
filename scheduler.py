@@ -724,13 +724,24 @@ class MultiUserScheduler:
             if self._skip_for_entitlement(household, primary_uid):
                 return
 
-            # RE-AUTH RESCUE: a user paused for re-auth (dead Google tokens) is
-            # skipped entirely — no job row, no retry, no founder alert loop —
-            # until they reconnect (auth callback clears reauth_required_at).
+            # RE-AUTH RESCUE: a user paused for re-auth (dead Google tokens)
+            # used to be skipped entirely — no job row, no retry, no founder
+            # alert loop — until they reconnect. Since 2026-11-01 (Alix:
+            # never go silent) the slot still runs: the build fails on the
+            # dead token as before, the pause handler keeps the job
+            # 'skipped_reauth' and alerts once per episode, and then mails
+            # the family a briefing from the store with the reconnect block
+            # on top (reconnect_letter.py). RECONNECT_LETTER=0 restores the
+            # skip.
             if self.db.is_reauth_required(primary_uid):
-                print(f"[Scheduler] Skipping household {household_id}: "
-                      f"primary {primary_uid} paused for re-auth")
-                return
+                import reconnect_letter
+                if not reconnect_letter.enabled():
+                    print(f"[Scheduler] Skipping household {household_id}: "
+                          f"primary {primary_uid} paused for re-auth")
+                    return
+                print(f"[Scheduler] Household {household_id}: primary "
+                      f"{primary_uid} paused for re-auth; building the "
+                      f"reconnect letter from the store")
 
             # VACATION PAUSE: the household's state-owner (primary) set a
             # pause_until date via /settings/pause. While it's in the future we

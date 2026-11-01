@@ -1277,7 +1277,26 @@ class PostgresDatabase:
         if bool(row[0]):
             return True
         user = self.get_user(user_id)
-        return bool(user and complimentary.is_complimentary(user.get('email')))
+        if user and complimentary.is_complimentary(user.get('email')):
+            return True
+        from outreach_service import read_current_reader_service
+        return read_current_reader_service(self, user)
+
+    def has_recent_ordinary_briefing(self, user_id: str, days: int = 14) -> bool:
+        """See database.Database.has_recent_ordinary_briefing (same rule)."""
+        from outreach_service import ORDINARY_DIGEST_STATES
+        since = datetime.utcnow() - timedelta(days=max(1, int(days)))
+        states = tuple(sorted(ORDINARY_DIGEST_STATES))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT 1 FROM digest_history
+                     WHERE user_id = %s AND resend_message_id IS NOT NULL
+                       AND sent_at >= %s AND sent_at <= NOW() + INTERVAL '1 day'
+                       AND (digest_state IS NULL OR digest_state = ANY(%s))
+                     LIMIT 1""", (user_id, since, list(states)))
+            row = cursor.fetchone()
+        return row is not None
 
     def find_gmail_renewal_send(self, user_id: str, step: str,
                               expiry_date: str) -> Optional[Dict]:
@@ -8120,14 +8139,16 @@ class PostgresDatabase:
         return out
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
-        """Paused users who have NOT yet received the reconnect email.
+        """Unstopped paused users who have NOT yet received the reconnect email.
         Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone, google_id FROM users
+                    SELECT id, email, display_name, timezone, google_id,
+                           digests_stopped_at FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
                 """)
@@ -13824,6 +13845,22 @@ class PostgresDatabase:
             print(f"[DB] count_digest_history failed: {e}")
             return None
 
+    def count_digest_history_since(self, days: int):
+        """Mirror of database.py's count_digest_history_since. Fail-soft ->
+        None."""
+        try:
+            cutoff = datetime.utcnow() - timedelta(days=int(days))
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT user_id, COUNT(*) FROM digest_history "
+                    "WHERE sent_at >= %s GROUP BY user_id", (cutoff,))
+                rows = cursor.fetchall()
+            return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history_since failed: {e}")
+            return None
+
     def has_digest_history_for_any(self, user_ids) -> bool:
         """Mirror of database.py's has_digest_history_for_any."""
         ids = list(user_ids or [])
@@ -15268,8 +15305,8 @@ class PostgresDatabase:
     # ---- reconnect episodes, onboarding stamp, household count (lifecycle) ----
 
     def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user, including those who already
-        received reconnect email 1 (the 3-email money-protection sequence
+        """Paused active users whose service is not stopped, including those
+        who already received reconnect email 1 (the money-protection sequence
         sends 2 and 3). Carries `timezone`: the sequence only mails inside the
         customer's own local window. Fail-safe -> []."""
         try:
@@ -15279,9 +15316,10 @@ class PostgresDatabase:
                     SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
-                           reauth_email_sent_at
+                           reauth_email_sent_at, digests_stopped_at
                     FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                 """)
                 return [dict(row) for row in cursor.fetchall()]

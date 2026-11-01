@@ -386,6 +386,10 @@ def _clean_letter_off_unless_asked(monkeypatch):
     # live letter; off for the suite. tests/test_date_second_read.py turns
     # it back on for itself.
     monkeypatch.setenv('DATE_SECOND_READ', '0')
+    # The verified reader's shadow tick (verified_reader_daily.py) is a kill
+    # switch, on by default since 2026-11-01; off for the suite so no test
+    # reaches a real inbox or model. Its own tests turn it back on.
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '0')
     # The founder's morning note (morning_note.py) replaces the sectioned
     # business report by default and asks a model to write it; off for the
     # suite so the report tests keep pinning the old renderer and no test

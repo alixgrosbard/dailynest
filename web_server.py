@@ -931,11 +931,20 @@ def _release_expired_review_holds():
                 _is_freeze = _flf.is_freeze_hold(reason)
             except Exception:
                 _is_freeze = False
+            # Holds parked before the daylight-saving fix may carry a
+            # release an hour off; judge a plainly 'held' row against the
+            # corrected time. Never for a partly sent release.
+            _dst_user = None
+            if _is_freeze and row.get('status') == 'held':
+                try:
+                    _dst_user = db.get_user(row.get('user_id')) or None
+                except Exception:  # noqa: BLE001 - fail open to stored time
+                    _dst_user = None
             if _is_freeze and _flf.is_founder_test_hold(reason):
                 # A founder TEST park (2026-09-02) is for looking and
                 # editing only. At its release time it is retired, never
                 # mailed, and never sent as a partial.
-                if _flf.freeze_due(reason, now=now):
+                if _flf.freeze_due(reason, now=now, user=_dst_user):
                     if db.transition_held_digest_status(
                             row['id'], row.get('status') or 'held',
                             'superseded'):
@@ -1006,7 +1015,7 @@ def _release_expired_review_holds():
                     print(f"[freeze] hold_id={row['id']} is one of the "
                           "family's first two letters; releasing now "
                           "instead of at the morning")
-                elif not _flf.freeze_due(reason, now=now):
+                elif not _flf.freeze_due(reason, now=now, user=_dst_user):
                     continue
                 try:
                     import digest_recovery as _fz_drec
@@ -1807,6 +1816,31 @@ def _start_scheduler():
         )
         print("[Scheduler] simple letter daily started (every 15 min; "
               "acts only 04:00-05:59 on the founder's clock)")
+
+        # VERIFIED READER (2026-10-28, phase 1, SHADOW ONLY): the new way of
+        # reading a family's inbox into a code-checked item list
+        # (verified_reader.py). In the quiet hours before the real letter,
+        # for allowlisted families only, one step per tick: the 120-day
+        # cold read-back in batches, then one read per day, printed with
+        # today's renderer and kept as a shadow artifact. Emails nobody and
+        # writes nothing to any customer table. Never beside a real letter
+        # or a bake-off. Flag VERIFIED_READER_SHADOW (kill switch, unset = ON).
+        def _verified_reader_tick():
+            try:
+                import verified_reader_daily as _vrd
+                _vrd.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] verified reader failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_verified_reader_tick, 'verified_reader'),
+            trigger=IntervalTrigger(minutes=15),
+            id='verified_reader',
+            name='Build the verified-reader shadow letter (nobody is emailed)',
+            replace_existing=True,
+        )
+        print("[Scheduler] verified reader shadow started (every 15 min; "
+              "does nothing when VERIFIED_READER_SHADOW is 0)")
 
         # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
         # card against GitHub and how long since anyone touched it, and
@@ -4373,6 +4407,53 @@ def auth_google():
     return resp
 
 
+def _renew_gmail_dead_end_page() -> str:
+    """A too-old or unreadable renewal link still lands on a working
+    button. Before 2026-11-01 it was one line of plain text telling the
+    parent to email us, which is a dead end at the one moment she is
+    trying to do the right thing. The sign-in route asks Google for
+    consent for whichever account she picks; the callback keeps the
+    existing connection if she abandons it."""
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Keep DailyNest coming</title></head>'
+        '<body style="margin:0;background:#FDF8F3;font-family:Nunito,Arial,'
+        'sans-serif;color:#1A1A1F;">'
+        '<div style="max-width:480px;margin:48px auto;padding:0 24px;">'
+        '<h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;'
+        'font-size:28px;color:#E8726A;margin:0 0 14px 0;">That link is a '
+        'little too old.</h1>'
+        '<p style="font-size:16px;line-height:1.5;margin:0 0 18px 0;">'
+        'No problem. Tap below, pick the Gmail account you use with '
+        'DailyNest, and confirm with Google. Your kids, settings and '
+        'schedule are all saved.</p>'
+        '<a href="/auth/google?force_consent=1" style="display:inline-block;'
+        'background:#4A7AE5;color:#fff;padding:12px 22px;border-radius:999px;'
+        'text-decoration:none;font-weight:700;font-size:15px;">'
+        'Keep DailyNest coming &rarr;</a>'
+        '<p style="font-size:13px;color:#8A8A94;margin:22px 0 0 0;">'
+        'Questions? Email hi@dailynest.io.</p></div></body></html>')
+
+
+@app.context_processor
+def _inject_gmail_renewal_button():
+    """`gmail_renewal_button_url(user_id)` for the dashboard's reconnect
+    card: the same signed, account-bound link the warning emails and the
+    in-letter banner use, so every surface opens Google's screen for the
+    right account. Falls back to the generic sign-in route if a link
+    cannot be minted (no secret key), which is the pre-2026-11-01 button."""
+    def gmail_renewal_button_url(user_id):
+        try:
+            from email_service import gmail_renewal_link
+            if user_id:
+                return gmail_renewal_link(str(user_id), base_url='')
+        except Exception:
+            pass
+        return '/auth/google?force_consent=1'
+    return {'gmail_renewal_button_url': gmail_renewal_button_url}
+
+
 @app.route('/renew-gmail/<token>')
 def renew_gmail(token):
     """Take the account named in a signed email straight to Google consent."""
@@ -4380,15 +4461,20 @@ def renew_gmail(token):
 
     serializer = URLSafeTimedSerializer(app.secret_key, salt='gmail-renewal-v1')
     try:
-        payload = serializer.loads(token, max_age=30 * 24 * 60 * 60)
+        # 120 days, not 30 (Alix 2026-11-01): the first warning goes out
+        # 27 days before the deadline, so a 30-day link died three days
+        # after it, which is exactly when a parent finally taps the old
+        # email. The link only ever opens Google's screen for its own
+        # account, and the callback refuses any other account.
+        payload = serializer.loads(token, max_age=120 * 24 * 60 * 60)
     except (BadSignature, SignatureExpired):
-        return "This link has expired. Please contact hi@dailynest.io for a new one.", 400
+        return _renew_gmail_dead_end_page(), 400
     user_id = payload.get('user_id') if isinstance(payload, dict) else payload
     expiry_date = payload.get('expiry_date') if isinstance(payload, dict) else None
     db = Database()
     user = db.get_user(user_id)
     if not user or not user.get('email'):
-        return "This link is unavailable. Please contact hi@dailynest.io.", 404
+        return _renew_gmail_dead_end_page(), 404
 
     # The first manual cohort used a signed, account-bound link without a
     # deadline. Once its provider receipt has been reconciled, bind that
@@ -25235,6 +25321,72 @@ def admin_grader_captures():
             'capturing': grader_capture.enabled_for(email),
             'keep_days': grader_capture.KEEP_DAYS,
             'captures': grader_capture.list_captures(user['id'])}
+
+
+@app.route('/admin/verified-reader')
+def admin_verified_reader():
+    """The verified reader, phase 1 (shadow only; see verified_reader.py).
+
+    Usage: /admin/verified-reader?key=$ADMIN_KEY
+               the allowlisted families and whether the flag is on
+           /admin/verified-reader?key=...&user=EMAIL
+               status: store summary, cold read-back progress, latest run
+               report and shadow letters
+           /admin/verified-reader?key=...&user=EMAIL&execute=1
+               run ONE step now on a background thread (a cold batch, or
+               the day's read): dry by default. &force=1 re-reads a day
+               already read. Emails nobody. Needs the admin key, an
+               allowlisted family, the flag on and the overnight quiet
+               clock open; &force_hours=1 overrides the flag and the clock.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import verified_reader_daily as vrd
+    email = (request.args.get('user') or '').strip().lower()
+    db = Database()
+    if not email:
+        return jsonify({
+            'flag_on': vrd.enabled(),
+            'allowlist': sorted(vrd.ALLOWLIST),
+            'active': sorted(vrd.allowed_emails(db)),
+            'families': [vrd.status(db, e) for e in sorted(vrd.allowed_emails(db))]})
+    if email not in vrd.allowed_emails(db):
+        return {'error': 'not on the verified-reader allowlist', 'user': email}, 400
+    execute = request.args.get('execute', '') == '1'
+    info = vrd.status(db, email)
+    if not execute:
+        info['execute'] = False
+        info['next'] = ('run ONE step now by adding &execute=1 (a cold read-back batch, or the '
+                        "day's read); nothing is emailed")
+        key_q = html.escape(admin_key)
+        info['letter_links'] = [
+            f'/admin/oneshot-shadows/view?key={key_q}&file={html.escape(n)}'
+            for n in info.get('letters', [])]
+        return jsonify(info)
+    force = request.args.get('force', '') == '1'
+    force_hours = request.args.get('force_hours', '') == '1'
+    refusal = vrd.manual_run_refusal(force_hours=force_hours)
+    if refusal:
+        info['execute'] = False
+        info['refused'] = refusal
+        return jsonify(info), 409
+
+    def _run():
+        try:
+            out = vrd.run_now(Database(), email, force=force, force_hours=force_hours)
+            print(f'[verified-reader] admin run for {email}: ok={out.get("ok")} '
+                  f'stage={out.get("stage")} error={out.get("error")}')
+        except Exception as e:  # noqa: BLE001
+            print(f'[verified-reader] admin run failed for {email}: {e}')
+
+    threading.Thread(target=_run, name=f'verified-reader-{email}', daemon=True).start()
+    info['execute'] = True
+    info['started'] = True
+    info['note'] = ('One step is running on a background thread. Refresh this page in a few minutes; '
+                    'the run report and the shadow letter appear here when it finishes.')
+    return jsonify(info), 202
 
 
 @app.route('/admin/oneshot-shadows')
@@ -46878,6 +47030,18 @@ _KNOWN_FLAGS = (
     #   Set 0 to stop. SUNSET: delete after the founder picks a winner
     #   between the simple letter and today's letter.
     ('SIMPLE_LETTER_DAILY', 'killsw', None),
+    #   VERIFIED_READER_SHADOW -- kill switch, unset = ON (2026-11-01; was
+    #   default OFF). Phase 1 of the verified reader (verified_reader.py): the
+    #   founder, two friendlies and the five busiest other families (picked
+    #   once, stored), in the quiet hours, one Claude read of the inbox into
+    #   a code-checked item list, printed with today's renderer and kept as a
+    #   shadow artifact. Emails no family; each day's rendered letter is
+    #   copied to the founder alone, for grading. Writes nothing to any
+    #   customer table. Set 0 to stop. VERIFIED_READER_ACCOUNTS may only
+    #   narrow that set. SUNSET: retire when the reader replaces the writer or
+    #   the experiment is dropped.
+    ('VERIFIED_READER_SHADOW', 'killsw', None),
+    ('VERIFIED_READER_ACCOUNTS', 'csv', 'VERIFIED_READER_SHADOW'),
     #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
     #   pilot accounts only (founder first). 1 = every family. 0 = nobody.
     #   When a letter PROVES two stored rows are one item (exact twin, one
@@ -47194,6 +47358,24 @@ _KNOWN_FLAGS = (
     #     wrong-day line, then widen to every family with a ZIP; delete
     #     the flag when it is the default. Keep the ZIP field forever.
     ('WEATHER_LINE_ENABLED', 'bool', None),
+    #   RENEWAL_BANNER (2026-11-01, kill switch, unset = ON) — Google's
+    #     six-month Gmail check-in said inside the one-brain letter from
+    #     21 days before the family's deadline, with the family's own
+    #     one-tap button; red in the last 5 days. Exact date only from
+    #     Google's notice or a reported grant, "around" for an estimate.
+    #     Also records a passed deadline with a still-working inbox as a
+    #     renewal done through Google's own email, so reminders stop.
+    #     Set 0 for the byte-identical letter. SUNSET: delete after two
+    #     clean fleet weeks graded off delivered HTML; keep the rule.
+    ('RENEWAL_BANNER', 'killsw', None),
+    #   RECONNECT_LETTER (2026-11-01, kill switch, unset = ON) — a family
+    #     whose Gmail access died still gets a briefing at their slot,
+    #     built from the store (saved events, real to-dos, school days,
+    #     texted items) with "we can't see your inbox" and the one-tap
+    #     button on top. 0 = the old skip (no letter at all).
+    #     SUNSET: permanent product rule; retire the switch after two
+    #     clean weeks, keep the rule.
+    ('RECONNECT_LETTER', 'killsw', None),
     #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
     #     which town the morning weather line is guessing, where the
     #     guess came from (her own typed ZIP, our best guess, or a

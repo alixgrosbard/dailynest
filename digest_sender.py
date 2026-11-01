@@ -5631,6 +5631,18 @@ class DigestSender:
                 # or manually mutated raw Gmail link cannot be persisted.
                 _source_contract_diagnostics = []
                 try:
+                    from source_delivery_contract import neutralize_source_controls
+                    _neutral_html, _neutral_codes = neutralize_source_controls(
+                        base_html, owner_id=self.user_id, db=self.db,
+                        base_url=self.base_url)
+                    if _neutral_codes:
+                        print(f'[source-contract] disabled {len(_neutral_codes)} '
+                              f'unprovable source control(s) before park '
+                              f'(user={self.user_id}, codes={_neutral_codes})')
+                        base_html = _neutral_html
+                except Exception as _neutral_err:  # noqa: BLE001
+                    print(f'[source-contract] pre-park disable skipped: {_neutral_err}')
+                try:
                     from source_delivery_contract import assert_source_controls
                     assert_source_controls(
                         base_html, owner_id=self.user_id, db=self.db,
@@ -5823,6 +5835,23 @@ class DigestSender:
         # the provider send loop. The older digest safety gate is advisory and
         # fail-open, so this independent source contract is fail-closed.
         _source_contract_diagnostics = []
+        # A See email control PROVEN bad (too long, not ours) is disabled in
+        # place, the same rewrite the releaser applies to a parked letter, so
+        # one bad button never withholds the whole letter. Controls that could
+        # not be checked are left as they are and still hold below.
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _neutral_html, _neutral_codes = neutralize_source_controls(
+                _briefing_frozen_html, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url)
+            if _neutral_codes:
+                print(f'[source-contract] disabled {len(_neutral_codes)} '
+                      f'unprovable source control(s) before send '
+                      f'(user={self.user_id}, codes={_neutral_codes})')
+                _briefing_frozen_html = _neutral_html
+                base_html = _neutral_html       # the send loop mails base_html
+        except Exception as _neutral_err:  # noqa: BLE001
+            print(f'[source-contract] pre-send disable skipped: {_neutral_err}')
         try:
             from source_delivery_contract import assert_source_controls
             assert_source_controls(
@@ -8527,6 +8556,84 @@ class DigestSender:
             print(f'[weather] text skipped (non-fatal): {e}')
             return []
 
+    def _one_brain_renewal_banner(self):
+        """RENEWAL_BANNER (Alix 2026-11-01): Google's six-month check-in,
+        said inside the letter from three weeks out, with the family's own
+        one-tap button. See `renewal_banner.py`.
+
+        Computed ONCE per render and cached on self so the HTML and the
+        plain-text twin carry the same block (the surface-parity rule).
+        The observed-renewal mark is written only from a live build that
+        just read the inbox: never from a preview, a parked re-render or
+        a strict shadow."""
+        if hasattr(self, '_one_brain_renewal_banner_cache'):
+            return self._one_brain_renewal_banner_cache
+        banner = None
+        try:
+            if self._is_oneshot_render() and self.db and self.user_id:
+                import renewal_banner
+                user = self.db.get_user(self.user_id) or {}
+                live_read = bool(
+                    getattr(self, '_oneshot_path', False)
+                    and not getattr(self, '_strict_shadow_render', False)
+                    and not getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_no_model_render', False))
+                banner = renewal_banner.evaluate(
+                    self.db, user, self._v2_now_local().date(),
+                    base_url=self.base_url, allow_write=live_read)
+                if banner:
+                    print('[renewal-banner] %s: due %s (%s), %s'
+                          % (user.get('email') or self.user_id,
+                             banner['expiry'], banner['source'],
+                             'urgent' if banner['urgent'] else 'reminder'))
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] skipped (non-fatal): {e}')
+            banner = None
+        self._one_brain_renewal_banner_cache = banner
+        return banner
+
+    def _one_brain_renewal_banner_html(self) -> str:
+        try:
+            import renewal_banner
+            return renewal_banner.render_html(self._one_brain_renewal_banner())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_reconnect_html(self) -> str:
+        """RECONNECT LETTER (Alix 2026-11-01): a family whose inbox we
+        cannot read still gets a briefing, and it opens with this block.
+        Set by reconnect_letter.send_after_pause; absent on every ordinary
+        letter, so the ordinary letter is byte-identical."""
+        try:
+            block = getattr(self, '_reconnect_notice', None)
+            if not block:
+                return ''
+            import reconnect_letter
+            return reconnect_letter.render_html(block)
+        except Exception as e:                          # noqa: BLE001
+            print(f'[reconnect-letter] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_reconnect_text(self) -> list:
+        try:
+            block = getattr(self, '_reconnect_notice', None)
+            if not block:
+                return []
+            import reconnect_letter
+            return reconnect_letter.render_text(block)
+        except Exception as e:                          # noqa: BLE001
+            print(f'[reconnect-letter] text skipped (non-fatal): {e}')
+            return []
+
+    def _one_brain_renewal_banner_text(self) -> list:
+        try:
+            import renewal_banner
+            return renewal_banner.render_text(self._one_brain_renewal_banner())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] text skipped (non-fatal): {e}')
+            return []
+
     def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
         if not self._one_brain_sunday_planning_active():
             return []
@@ -8619,6 +8726,10 @@ class DigestSender:
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
         lines.extend(self._one_brain_weather_text())
+        # RECONNECT LETTER, then RENEWAL BANNER: same blocks as the HTML,
+        # same place (under the weather, above everything else).
+        lines.extend(self._one_brain_reconnect_text())
+        lines.extend(self._one_brain_renewal_banner_text())
         sections = self._one_brain_chronological_sections(parsed_data)
         # TOMORROW PREP (founder-only): one line under the weather, same
         # place as the HTML (tomorrow_prep.py).
@@ -27505,16 +27616,32 @@ class DigestSender:
                      if terminal_status else 'Hide unavailable'),
             'Did it': 'Did it unavailable',
         }
-        links_html = ' · '.join(
-            (f'<a href="{_esc(href)}" class="dn-quiet-link">'
-             f'{_esc(label)}</a>' if href else
-             f'<span aria-disabled="true" style="color:gray" '
-             f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
-             f'{_esc(label)}</span>') for label, href in links)
-        checkbox = (
-            '<span style="display:inline-block;width:11px;height:11px;'
-            'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
-            'vertical-align:1px;"></span>' if todo and not terminal_status else '')
+        # The pre-one-brain button design (founder 2026-10-29/31): "Did it"
+        # first as a soft-blue button, then +Calendar in bold blue 14px, then
+        # See email · Hide in gray 11px, the old variant's exact sizes. Styles live once in the
+        # letter's <style> block so a row adds only a class name.
+        def _control(label, href):
+            if not href:
+                return (f'<span aria-disabled="true" style="color:gray" '
+                        f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
+                        f'{_esc(label)}</span>')
+            if label == 'Did it':
+                return (f'<a href="{_esc(href)}" class="dn-did-it">'
+                        f'Did it &#10003;</a>')
+            cls = 'dn-cal-link' if label == '+Calendar' else 'dn-quiet-link'
+            return f'<a href="{_esc(href)}" class="{cls}">{_esc(label)}</a>'
+        # Did it leads (founder 2026-10-31) so it reads as its own button.
+        _lead = ([(label, href) for label, href in links if label == 'Did it']
+                 + [(label, href) for label, href in links
+                    if label == '+Calendar'])
+        _quiet = [(label, href) for label, href in links
+                  if label not in ('+Calendar', 'Did it')]
+        links_html = (
+            ''.join(_control(label, href) for label, href in _lead)
+            + ' · '.join(_control(label, href) for label, href in _quiet))
+        # No box before a to-do's title (founder 2026-10-31): it looked
+        # tappable and was not. The "Did it" button is the one control.
+        checkbox = ''
         display_end_time = ''
         display_end_day_label = ''
         if kind == 'event' and (compact or schedule_changes_enabled):
@@ -27976,7 +28103,15 @@ class DigestSender:
             '.dn-headline{font-size:24px!important}'
             f'{sunday_mobile_css}'
             ' }'
-            '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
+            '.dn-cal-link{color:#4A7AE5;text-decoration:none;font-weight:700;'
+            'font-size:14px;letter-spacing:0.2px;display:inline-block;'
+            'padding:7px 14px 7px 0}'
+            '.dn-did-it{display:inline-block;background:#DCE7FB;color:#3565C7;'
+            'font-size:13px;font-weight:800;line-height:20px;padding:7px 14px;'
+            'border-radius:8px;text-decoration:none;margin-right:16px}'
+            '.dn-quiet-link{color:#8A8A94;text-decoration:none;font-weight:600;'
+            'font-size:11px;letter-spacing:0.3px;display:inline-block;'
+            'padding:7px 0}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
@@ -27992,7 +28127,10 @@ class DigestSender:
             '.dn-kid-sep{color:#C9C2B5;padding:0 2px}'
             '.dn-row-detail{font:13px/1.45 Nunito,Arial,sans-serif;'
             'color:#6B6B73;margin:5px 0 0}'
-            '.dn-row-links{font:10px/1.4 Nunito,Arial,sans-serif;margin-top:8px}'
+            # Buttons under each row: see the control comment in the row
+            # renderer (founder 2026-10-29: 10px was too small to tap).
+            '.dn-row-links{font:11px/1.4 Nunito,Arial,sans-serif;margin-top:6px;'
+            'color:#8A8A94}'
             '</style></head>'
             '<body style="margin:0;padding:0;background:#FFFFFF;">'
             f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
@@ -28022,6 +28160,8 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
+            f'{self._one_brain_reconnect_html()}'
+            f'{self._one_brain_renewal_banner_html()}'
             f'{self._one_brain_tomorrow_prep_html(since_rows)}'
             f'{changes_html}{since_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'
