@@ -1660,7 +1660,9 @@ def deadline_context_problem(units, message, value, anchor, title=None, ctx=None
                 # for the museum trip") still means the day may be the other event's.
                 own_events = event_nouns(own)
                 sentence_extra = bool(own_events and (event_nouns(ur) - own_events))
-                if sentence_extra or _names_another_named_event(own, ur if (own_sentence and event_nouns(title)) else pr, ctx) or _message_names_more_than_item(
+                if sentence_extra or _EXCLUSION_RE.search(norm(pr)) or \
+                        _names_another_named_event(own, ur if (own_sentence and event_nouns(title)) else pr, ctx) or \
+                        _message_names_more_than_item(
                         own, pr, anchor, check_events=not own_sentence):
                     problem = (f'date {value} sits in a message that also names another event or occurrence: '
                                'which one it belongs to is not proved')
@@ -2152,6 +2154,13 @@ def _sentence_names_whole_item(title, sentence, ctx):
     want = {_stem(w) for w in re.findall(r'[a-z]{3,}', norm(title))} - {_stem(w) for w in kids | _OWN_FILLER}
     have = {_stem(w) for w in re.findall(r'[a-z]{3,}', norm(sentence))}
     return bool(want) and want <= have
+
+
+# A message that says the ask is for some OTHER event, or not for one ("the other museum trip",
+# "not the Art Museum trip", "does not apply to"), never proves whose deadline it is.
+_EXCLUSION_RE = re.compile(
+    r"\b(?:the other|another|a separate|separate|a different|different|not the|not for|not our|not this|"
+    r"is not|isn't|does not apply|doesn't apply|do not apply|don't apply|instead of|rather than)\b")
 
 
 _NAME_FILLER = {'school', 'class', 'grade', 'annual', 'upcoming', 'reminder', 'dear',
