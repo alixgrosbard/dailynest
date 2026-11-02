@@ -183,6 +183,13 @@ def send_after_pause(db, user_id, job_id=None, recipient_emails=None,
             print(f'[reconnect-letter] {email}: nothing saved to send; the '
                   f'reconnect email is the only word today')
             return False
+        # Every row came from this family's own store. The send path's
+        # account screen refuses any row that names no owner, and on
+        # 2026-11-02 that refused all five reconnect letters ("blocked 45
+        # item(s) from another account"). Stamp the owner the way the live
+        # path does, right before the sender sees the rows.
+        from account_boundary import carry_source_owner
+        parsed = carry_source_owner(str(user_id), parsed)
         from digest_sender import DigestSender
         sender = DigestSender(None, base_url, db, user_id=user_id)
         sender._oneshot_path = True

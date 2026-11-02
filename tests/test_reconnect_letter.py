@@ -183,6 +183,19 @@ def test_pause_handler_mails_the_store_letter_and_keeps_its_old_duties(db, monke
     _store(db, uid, today)
     user = db.get_user(uid)
     jid = db.create_digest_job(uid, trigger_source='scheduled')
+    # 2026-11-02: store rows reached the sender with no owner stamped and
+    # the account screen refused every reconnect letter. Hand the pause
+    # handler rows that name nobody, as a fresh store build does.
+    real_build = rl.build
+
+    def bare_build(*args, **kwargs):
+        parsed = real_build(*args, **kwargs)
+        for key in ('events', 'action_items'):
+            for row in parsed.get(key) or []:
+                for owner_key in ('user_id', 'account_id', 'owner_id'):
+                    row.pop(owner_key, None)
+        return parsed
+    monkeypatch.setattr(rl, 'build', bare_build)
     result = main._handle_reauth_pause(
         db, uid, user, jid, ValueError('Please re-authenticate.'),
         recipient_emails=['parent@example.com', 'coparent@example.com'],
