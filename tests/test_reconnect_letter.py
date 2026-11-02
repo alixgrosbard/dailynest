@@ -194,6 +194,9 @@ def test_pause_handler_mails_the_store_letter_and_keeps_its_old_duties(db, monke
             for row in parsed.get(key) or []:
                 for owner_key in ('user_id', 'account_id', 'owner_id'):
                     row.pop(owner_key, None)
+        # The suite's autouse fixture stamps ownership on every send; this
+        # test is about the reconnect path doing it itself, so opt out.
+        parsed['_ownership_unproven'] = True
         return parsed
     monkeypatch.setattr(rl, 'build', bare_build)
     result = main._handle_reauth_pause(
