@@ -237,3 +237,73 @@ def test_scheduler_no_longer_skips_a_lapsed_family_unless_switched_off(monkeypat
     assert rl.enabled() is False
     monkeypatch.delenv(rl.FLAG)
     assert rl.enabled() is True
+
+
+# ---- the wording firms up with time (Alix 2026-11-02) ---------------------
+
+def test_the_block_wording_moves_with_the_days_since_the_lapse(db, monkeypatch):
+    """The letter never stops; the block on top gets firmer each week.
+    The day it names is the lapse day on the record, never a guess."""
+    monkeypatch.setenv('SECRET_KEY', 'test-secret')
+    uid = _family(db)
+    db.mark_reauth_required(uid)
+    user = db.get_user(uid)
+    user['reauth_required_at'] = '2026-11-01T12:00:00'
+
+    first = rl.notice(user, today_iso='2026-11-03')
+    assert first['stage'] == 0
+    assert first['lead'] == "We can't see your inbox to include new events & to-dos."
+    assert first['body'] == 'Reauthorize Gmail access to keep DailyNest emails coming.'
+
+    still_first_week = rl.notice(user, today_iso='2026-11-07')
+    assert still_first_week['stage'] == 0
+
+    second = rl.notice(user, today_iso='2026-11-08')
+    assert second['stage'] == 1
+    assert second['lead'] == "Still can't see your inbox."
+    assert second['body'] == ('This briefing only has what we saved before '
+                              "Nov 1. Anything new since then isn't in it.")
+
+    third = rl.notice(user, today_iso='2026-11-15')
+    assert third['stage'] == 2
+    assert third['lead'] == 'This briefing is running on old information.'
+    assert third['body'] == ("We haven't been able to read your inbox since "
+                             'Nov 1, so new events and to-dos are missing. '
+                             'Reauthorize Gmail to get them back.')
+    much_later = rl.notice(user, today_iso='2027-01-20')
+    assert much_later['stage'] == 2
+    for block in (first, second, third, much_later):
+        assert block['button'] == 'Reauthorize Gmail'
+        assert block['url'].startswith('https://dailynest.io/renew-gmail/')
+
+
+def test_no_lapse_day_on_the_record_means_the_first_wording_and_no_date(db, monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'test-secret')
+    uid = _family(db)
+    user = db.get_user(uid)
+    user['reauth_required_at'] = None
+    block = rl.notice(user, today_iso='2027-01-20')
+    assert block['stage'] == 0
+    assert block['lapsed'] == ''
+    assert 'since' not in block['body'] and 'before' not in block['body']
+
+
+def test_the_later_wordings_render_on_both_surfaces(db, monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'test-secret')
+    monkeypatch.setenv('RENEWAL_BANNER', '0')
+    today = date.today()
+    uid = _family(db)
+    db.mark_reauth_required(uid)
+    _store(db, uid, today)
+    user = db.get_user(uid)
+    user['reauth_required_at'] = (today - timedelta(days=20)).isoformat()
+    parsed = rl.build(db, user, today.isoformat())
+    sender = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
+    sender._oneshot_path = True
+    sender._cached_user_email = 'parent@example.com'
+    sender._reconnect_notice = rl.notice(user, today_iso=today.isoformat())
+    html = sender._generate_html_v2_one_brain(dict(parsed), 0)
+    text = sender._generate_text_one_brain(dict(parsed))
+    assert 'running on old information' in html
+    assert 'running on old information' in text
+    assert html.index(rl.MARKER) < html.rindex('Soccer practice')
