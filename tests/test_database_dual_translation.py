@@ -274,22 +274,29 @@ def test_ledger_reads_union_the_household(db):
 # ---------------------------------------------------------------------------
 
 def test_judge_cache_put_get_and_replace(db):
-    assert db.get_judge_cached_verdict('h1') is None
-    assert db.put_judge_cached_verdict('h1', 'm', 'v1', 'raw one') is True
-    got = db.get_judge_cached_verdict('h1')
+    uid = _make_user(db)
+    other = _make_user(db)
+    assert db.get_judge_cached_verdict('h1', user_id=uid) is None
+    assert db.put_judge_cached_verdict('h1', 'm', 'v1', 'raw one',
+                                       user_id=uid) is True
+    got = db.get_judge_cached_verdict('h1', user_id=uid)
     assert got['raw_response'] == 'raw one'
     assert got['prompt_version'] == 'v1'
     assert got['verdict_json'] is None
+    # Another account never receives this answer.
+    assert db.get_judge_cached_verdict('h1', user_id=other) is None
     # Replace keeps ONE row and takes the new payload.
     assert db.put_judge_cached_verdict('h1', 'm', 'v2', 'raw two',
-                                       verdict_json='{"k":1}') is True
-    got = db.get_judge_cached_verdict('h1')
+                                       verdict_json='{"k":1}',
+                                       user_id=uid) is True
+    got = db.get_judge_cached_verdict('h1', user_id=uid)
     assert got['raw_response'] == 'raw two'
     assert got['prompt_version'] == 'v2'
     assert got['verdict_json'] == '{"k":1}'
     assert _fetch_val(db, "SELECT COUNT(*) FROM judge_verdict_cache") == 1
-    assert db.put_judge_cached_verdict('h2', 'm', 'v', '   ') is False
-    assert db.get_judge_cached_verdict('') is None
+    assert db.put_judge_cached_verdict('h2', 'm', 'v', '   ',
+                                       user_id=uid) is False
+    assert db.get_judge_cached_verdict('', user_id=uid) is None
 
 
 def test_judge_shadow_record_and_read(db):

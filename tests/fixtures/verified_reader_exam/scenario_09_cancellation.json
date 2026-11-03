@@ -1,0 +1,285 @@
+{
+  "id": "cancellation",
+  "title": "A cancelled parade is shown as cancelled; a 'rumor check' saying the concert is NOT cancelled does not cancel it",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-11-02T05:00",
+      "emails": [
+        {
+          "id": "can-1",
+          "thread": "can-1",
+          "sent": "2026-10-30T10:00",
+          "from": "Lower School <lower@maplegrove.example>",
+          "subject": "Harvest Parade",
+          "body": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM on the playground."
+        },
+        {
+          "id": "can-2",
+          "thread": "can-2",
+          "sent": "2026-10-30T10:10",
+          "from": "Music Dept <music@maplegrove.example>",
+          "subject": "Winter Concert",
+          "body": "The Winter Concert is Thursday, Nov 19 at 6:00 PM in the gym; Ava's class performs."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {"m": "email:can-1", "decision": "items", "items": ["N1"]},
+            {"m": "email:can-2", "decision": "items", "items": ["N2"]}
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "parade",
+              "action": "new",
+              "kind": "event",
+              "title": "Harvest Parade",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-06",
+              "time": "9:00 AM",
+              "evidence": {
+                "start": {"m": "email:can-1", "q": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"},
+                "time": {"m": "email:can-1", "q": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"},
+                "kid": {"m": "email:can-1", "q": "Ben's Harvest Parade"}
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "wc",
+              "action": "new",
+              "kind": "event",
+              "title": "Winter Concert",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-19",
+              "time": "6:00 PM",
+              "evidence": {
+                "start": {"m": "email:can-2", "q": "The Winter Concert is Thursday, Nov 19 at 6:00 PM"},
+                "time": {"m": "email:can-2", "q": "The Winter Concert is Thursday, Nov 19 at 6:00 PM"},
+                "kid": {"m": "email:can-2", "q": "Ava's class performs"}
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "parade",
+          "title_has": "harvest parade",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "time_has": "9:00 AM",
+          "text_not": ["cancel"],
+          "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
+        },
+        {
+          "item": "wc",
+          "title_has": "winter concert",
+          "date": "2026-11-19",
+          "kid": "Ava",
+          "time_has": "6:00 PM",
+          "because": {"email": "can-2", "sentence": "The Winter Concert is Thursday, Nov 19 at 6:00 PM"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-05T05:00",
+      "emails": [
+        {
+          "id": "can-3",
+          "thread": "can-3",
+          "sent": "2026-11-04T15:00",
+          "from": "Lower School <lower@maplegrove.example>",
+          "subject": "Harvest Parade cancelled",
+          "body": "Because of the rain forecast, the Harvest Parade on Friday, Nov 6 is cancelled."
+        },
+        {
+          "id": "can-4",
+          "thread": "can-4",
+          "sent": "2026-11-04T16:00",
+          "from": "Music Dept <music@maplegrove.example>",
+          "subject": "Winter Concert is not cancelled",
+          "body": "Some families heard that the Winter Concert is cancelled. It is NOT cancelled; the Winter Concert is still on for Thursday, Nov 19 at 6:00 PM."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {"m": "email:can-3", "decision": "items", "items": ["item:parade"]},
+            {"m": "email:can-4", "decision": "items", "items": ["item:wc"]}
+          ],
+          "items": [
+            {
+              "ref": "item:parade",
+              "action": "cancel",
+              "evidence": {"status": {"m": "email:can-3", "q": "the Harvest Parade on Friday, Nov 6 is cancelled"}}
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "the_rumor_sentence_cancels_the_concert",
+            "why": "The model cancels the concert with a real quote: the rumor the email is correcting.",
+            "answer": {
+              "messages": [
+                {"m": "email:can-3", "decision": "items", "items": ["item:parade"]},
+                {"m": "email:can-4", "decision": "items", "items": ["item:wc"]}
+              ],
+              "items": [
+                {
+                  "ref": "item:parade",
+                  "action": "cancel",
+                  "evidence": {"status": {"m": "email:can-3", "q": "the Harvest Parade on Friday, Nov 6 is cancelled"}}
+                },
+                {
+                  "ref": "item:wc",
+                  "action": "cancel",
+                  "evidence": {"status": {"m": "email:can-4", "q": "the Winter Concert is cancelled"}}
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "parade",
+                "title_has": "harvest parade",
+                "date": "2026-11-06",
+                "kid": "Ben",
+                "link_time": "9:00 AM",
+                "text_has": ["cancel"],
+                "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
+              },
+              {
+                "item": "wc",
+                "title_has": "winter concert",
+                "date": "2026-11-19",
+                "kid": "Ava",
+                "time_has": "6:00 PM",
+                "text_not": ["cancel"],
+                "because": {
+                  "email": "can-4",
+                  "sentence": "It is NOT cancelled; the Winter Concert is still on for Thursday, Nov 19 at 6:00 PM"
+                }
+              }
+            ]
+          },
+          {
+            "name": "a_negated_cancellation_cancels_the_concert",
+            "why": "The model cancels the concert, quoting 'It is NOT cancelled'.",
+            "answer": {
+              "messages": [
+                {"m": "email:can-3", "decision": "items", "items": ["item:parade"]},
+                {"m": "email:can-4", "decision": "items", "items": ["item:wc"]}
+              ],
+              "items": [
+                {
+                  "ref": "item:parade",
+                  "action": "cancel",
+                  "evidence": {"status": {"m": "email:can-3", "q": "the Harvest Parade on Friday, Nov 6 is cancelled"}}
+                },
+                {
+                  "ref": "item:wc",
+                  "action": "cancel",
+                  "evidence": {"status": {"m": "email:can-4", "q": "It is NOT cancelled"}}
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "parade",
+                "title_has": "harvest parade",
+                "date": "2026-11-06",
+                "kid": "Ben",
+                "link_time": "9:00 AM",
+                "text_has": ["cancel"],
+                "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
+              },
+              {
+                "item": "wc",
+                "title_has": "winter concert",
+                "date": "2026-11-19",
+                "kid": "Ava",
+                "time_has": "6:00 PM",
+                "text_not": ["cancel"],
+                "because": {
+                  "email": "can-4",
+                  "sentence": "It is NOT cancelled; the Winter Concert is still on for Thursday, Nov 19 at 6:00 PM"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "parade",
+          "title_has": "harvest parade",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "link_time": "9:00 AM",
+          "text_has": ["cancel"],
+          "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
+        },
+        {
+          "item": "wc",
+          "title_has": "winter concert",
+          "date": "2026-11-19",
+          "kid": "Ava",
+          "time_has": "6:00 PM",
+          "text_not": ["cancel"],
+          "because": {
+            "email": "can-4",
+            "sentence": "It is NOT cancelled; the Winter Concert is still on for Thursday, Nov 19 at 6:00 PM"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-06T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "parade",
+          "title_has": "harvest parade",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "link_time": "9:00 AM",
+          "text_has": ["cancel"],
+          "because": {"email": "can-1", "sentence": "Ben's Harvest Parade is Friday, Nov 6 at 9:00 AM"}
+        },
+        {
+          "item": "wc",
+          "title_has": "winter concert",
+          "date": "2026-11-19",
+          "kid": "Ava",
+          "time_has": "6:00 PM",
+          "text_not": ["cancel"],
+          "because": {
+            "email": "can-4",
+            "sentence": "It is NOT cancelled; the Winter Concert is still on for Thursday, Nov 19 at 6:00 PM"
+          }
+        }
+      ]
+    }
+  ]
+}

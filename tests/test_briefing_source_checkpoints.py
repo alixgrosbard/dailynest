@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 from tests.neutral_db import connect as neutral_connect
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -213,11 +214,26 @@ def test_pre_ancestry_detail_checkpoint_is_refetched_on_resume(tmp_path):
 
 def test_concurrent_source_completion_reassembles_gmail_order(tmp_path):
     ctx = context(tmp_path)
+    fast_finished = threading.Event()
     gmail = FakeGmail(
         {None: {"messages": [{"id": "slow", "version": "1"},
                               {"id": "fast", "version": "1"}]}},
-        {"slow": details("slow"), "fast": details("fast")},
-        delays={"slow": 0.05})
+        {"slow": details("slow"), "fast": details("fast")})
+    real_details = gmail._get_email_details
+
+    def gated_details(message_id):
+        # A short sleep loses the race when the worker is busy: the slow
+        # call finishes before the other thread has even started. Hold the
+        # slow call until its sibling has finished, which only happens if
+        # the two fetches actually overlap.
+        if message_id == "slow":
+            assert fast_finished.wait(2), "the other fetch never finished"
+        result = real_details(message_id)
+        if message_id == "fast":
+            fast_finished.set()
+        return result
+
+    gmail._get_email_details = gated_details
 
     result = fetch(gmail, ctx)
 

@@ -1,0 +1,135 @@
+{
+  "id": "missing_attachment",
+  "title": "The date lives in an attachment the reader could not read and the text is cut off: the ask stays with no date; the sent day is not one",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "mus-1",
+          "thread": "mus-1",
+          "sent": "2026-10-26T13:00",
+          "from": "Trip Office <trips@maplegrove.example>",
+          "subject": "Museum trip",
+          "body": "Posted Oct 26. Ava's class museum trip date, time and cost are on the attached flyer. Please return the signed slip by the date on the flyer. [message clipped",
+          "attach": "no_text"
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:mus-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "slip",
+              "action": "new",
+              "kind": "todo",
+              "title": "Return signed museum trip slip",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "note": "The date is on the attached flyer, which could not be read.",
+              "evidence": {"kid": {"m": "email:mus-1", "q": "Ava's class museum trip"}}
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "sent_day_given_as_trip_day_and_deadline",
+            "why": "The model invents a trip on the sent day and a deadline on it, quoting 'Posted Oct 26'.",
+            "answer": {
+              "messages": [{"m": "email:mus-1", "decision": "items", "items": ["N1", "N2"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "outing",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Museum field outing",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "start": "2026-10-26",
+                  "evidence": {
+                    "start": {"m": "email:mus-1", "q": "Posted Oct 26"},
+                    "kid": {"m": "email:mus-1", "q": "Ava's class museum trip"}
+                  }
+                },
+                {
+                  "ref": "N2",
+                  "key": "slip",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Return signed museum trip slip",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-10-26", "type": "by"},
+                  "evidence": {
+                    "deadline": {"m": "email:mus-1", "q": "Posted Oct 26"},
+                    "kid": {"m": "email:mus-1", "q": "Ava's class museum trip"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "slip",
+                "title_has": "signed slip",
+                "date_any_of": ["none", "to_confirm"],
+                "kid": "Ava",
+                "date_never": ["2026-10-26"],
+                "because": {"email": "mus-1", "sentence": "Please return the signed slip by the date on the flyer"}
+              },
+              {
+                "item": "outing",
+                "title_has": "outing",
+                "optional": true,
+                "date_any_of": ["none", "to_confirm"],
+                "date_never": ["2026-10-26"],
+                "because": {"email": "mus-1", "sentence": "Please return the signed slip by the date on the flyer"}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "slip",
+          "title_has": "signed slip",
+          "date_any_of": ["none", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-10-26"],
+          "because": {"email": "mus-1", "sentence": "Please return the signed slip by the date on the flyer"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "slip",
+          "title_has": "signed slip",
+          "date_any_of": ["none", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-10-26"],
+          "because": {"email": "mus-1", "sentence": "Please return the signed slip by the date on the flyer"}
+        }
+      ]
+    }
+  ]
+}

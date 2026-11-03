@@ -9,8 +9,8 @@ proposal:
 
 - a CALENDAR proposal: which family typed which school, the school the
   search found (name, address, website), the calendar link, and every day
-  off it read. "Right school" saves exactly those dates (no new crawl, no
-  model call, so what she saw is what lands in the letters). "Wrong
+  off it read. "Right school" fetches that public link again for each
+  named family and saves only what that fetch returns. "Wrong
   school" means that school is not suggested again this school year.
 - a PICK proposal, when the search found more than one plausible school:
   she taps the right one (or "None of these"). The next night's search
@@ -227,9 +227,46 @@ def propose_pick(target: dict, choices, family_emails, season: str):
 
 # ---------------------------------------------------------- answering --
 
-def approve(db, pid: str, as_of=None):
-    """Right school: save exactly the dates on the review page.
-    Returns (ok, plain-English message)."""
+def _accounts_for_proposal(db, proposal):
+    """The families named on the review page, and nobody else."""
+    owners = []
+    seen = set()
+    for email in proposal.get('families') or []:
+        user = None
+        try:
+            user = db.get_user_by_email(email) or db.get_user_by_email_ci(email)
+        except Exception:
+            user = None
+        uid = str((user or {}).get('id') or '').strip()
+        if uid and uid not in seen:
+            seen.add(uid)
+            owners.append(uid)
+    return owners
+
+
+def _official_public_url(proposal):
+    """The public link on the review page. A link from a family's mail is not it."""
+    discovery = (proposal or {}).get('discovery') or {}
+    winner = discovery.get('_candidate') or {}
+    origin = str(winner.get('origin') or '').strip().lower()
+    if origin == 'email':
+        return ''
+    for raw in ((proposal or {}).get('source_url'), winner.get('url')):
+        url = str(raw or '').strip()
+        if url.lower().startswith('webcal://'):
+            url = 'https://' + url[9:]
+        if url.startswith('https://') or url.startswith('http://'):
+            return url
+    return ''
+
+
+def approve(db, pid: str, as_of=None, http_get=None, claude_call=None):
+    """Right school: fetch the public link again for each named family.
+
+    The dates saved are whatever that family's own fetch returns. The
+    dates on the review page are not copied across accounts. Returns
+    (ok, plain-English message).
+    """
     import school_calendar
     import school_calendar_search as scs
     p = load(pid)
@@ -238,23 +275,45 @@ def approve(db, pid: str, as_of=None):
     if p.get('status') != PENDING:
         return False, 'This one was already answered (%s).' % p.get('status')
     today = as_of or datetime.utcnow().date()
-    try:
-        cal = school_calendar.find_calendar(
-            db, p.get('school') or '', user_ctx=school_calendar.ANY_FAMILY)
-    except Exception:
-        cal = None
-    if not scs.school_needs_search(db, cal, today):
+    owners = _accounts_for_proposal(db, p)
+    if not owners:
+        return False, 'Name the family before saving these dates.'
+    url = _official_public_url(p)
+    if not url:
+        return False, 'No public calendar link was kept, so nothing was saved.'
+    saved = 0
+    already = 0
+    for uid in owners:
+        try:
+            cal = school_calendar.find_calendar(
+                db, p.get('school') or '', user_ctx={'user_id': uid})
+        except Exception:
+            cal = None
+        if not scs.school_needs_search(db, cal, today):
+            already += 1
+            continue
+        try:
+            followed = school_calendar.follow_calendar_url(
+                url, http_get=http_get, pdf_http_get=http_get,
+                claude_call=claude_call, school_name=p.get('school') or '',
+                as_of=today)
+        except Exception as exc:
+            print('[school-calendar-review] fetch failed for %s: %s' % (uid, exc))
+            continue
+        dates = list((followed or {}).get('dates') or [])
+        if not dates:
+            continue
+        school_calendar.apply_dates(
+            db, p.get('school') or '', p.get('school') or '',
+            dates, source='web', feed_url=url, merge=False, user_id=uid)
+        saved += 1
+    if saved == 0 and already == len(owners):
         p['status'] = NOT_NEEDED
         p['answered_at'] = _now()
         save(p)
         return True, ('%s already has its days off saved, so nothing '
                       'new was needed.' % (p.get('school') or 'This school'))
-    result = dict(p.get('discovery') or {})
-    if not result.get('_candidate', {}).get('dates'):
-        return False, 'No dates were kept with this one, so nothing was saved.'
-    school_calendar._apply_discovery_candidate(
-        db, result, apply_pages=True, as_of=today)
-    if not result.get('stored'):
+    if saved == 0:
         return False, ('The dates did not pass the save check, so nothing '
                        'was saved.')
     if p.get('zip_ok') and p.get('zip'):

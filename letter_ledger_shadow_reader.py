@@ -91,7 +91,8 @@ class ShadowCustomerReader:
               lower(trim(c.school)) = lower(trim(sc.school_name)) OR
               lower(trim(c.school)) = lower(trim(sc.school_key)))
             JOIN users u ON u.id=c.user_id
-            WHERE u.household_id=? ORDER BY sc.id
+            WHERE u.household_id=? AND sc.user_id = c.user_id
+            ORDER BY sc.id
         """, (household_id,))
         result = []
         for row in rows:

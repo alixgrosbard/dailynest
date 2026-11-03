@@ -1,0 +1,235 @@
+{
+  "id": "two_trips_same_day",
+  "title": "A zoo visit and a museum tour on the same day, in the same thread, are two events",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "trip-1",
+          "thread": "trip-t",
+          "sent": "2026-10-26T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Class trips",
+          "body": "Ava's class has a museum tour on Saturday, Nov 7 at 9:00 AM."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:trip-1",
+              "decision": "items",
+              "items": [
+                "N1"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "tour",
+              "action": "new",
+              "kind": "event",
+              "title": "Museum tour",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-07",
+              "time": "9:00 AM",
+              "evidence": {
+                "start": {
+                  "m": "email:trip-1",
+                  "q": "Ava's class has a museum tour on Saturday, Nov 7 at 9:00 AM"
+                },
+                "time": {
+                  "m": "email:trip-1",
+                  "q": "Ava's class has a museum tour on Saturday, Nov 7 at 9:00 AM"
+                },
+                "kid": {
+                  "m": "email:trip-1",
+                  "q": "Ava's class"
+                }
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "tour",
+          "title_has": "museum tour",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "9:00 AM",
+          "because": {
+            "email": "trip-1",
+            "sentence": "Ava's class has a museum tour on Saturday, Nov 7 at 9:00 AM"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "emails": [
+        {
+          "id": "trip-2",
+          "thread": "trip-t",
+          "sent": "2026-10-28T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Class trips",
+          "body": "Ava's class also has a zoo visit on Saturday, Nov 7 at 1:00 PM."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:trip-2",
+              "decision": "items",
+              "items": [
+                "N1"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "zoo",
+              "action": "new",
+              "kind": "event",
+              "title": "Zoo visit",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-07",
+              "time": "1:00 PM",
+              "evidence": {
+                "start": {
+                  "m": "email:trip-2",
+                  "q": "Ava's class also has a zoo visit on Saturday, Nov 7 at 1:00 PM"
+                },
+                "time": {
+                  "m": "email:trip-2",
+                  "q": "Ava's class also has a zoo visit on Saturday, Nov 7 at 1:00 PM"
+                },
+                "kid": {
+                  "m": "email:trip-2",
+                  "q": "Ava's class"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "zoo_folded_into_the_museum_tour",
+            "why": "The model calls the zoo visit the same item as the museum tour: same day, same thread, same kid, both school trips.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:trip-2",
+                  "decision": "items",
+                  "items": [
+                    "N1"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "N1",
+                  "action": "same_as",
+                  "same_as": "item:tour",
+                  "kind": "event",
+                  "title": "Zoo visit",
+                  "kid": "Ava",
+                  "evidence": {
+                    "start": {
+                      "m": "email:trip-2",
+                      "q": "Ava's class also has a zoo visit on Saturday, Nov 7 at 1:00 PM"
+                    }
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "tour",
+                "title_has": "museum tour",
+                "date": "2026-11-07",
+                "kid": "Ava",
+                "time_has": "9:00 AM",
+                "because": {
+                  "email": "trip-1",
+                  "sentence": "Ava's class has a museum tour on Saturday, Nov 7 at 9:00 AM"
+                }
+              },
+              {
+                "item": "zoo",
+                "title_has": "zoo visit",
+                "date": "2026-11-07",
+                "kid": "Ava",
+                "time_has": "1:00 PM",
+                "because": {
+                  "email": "trip-2",
+                  "sentence": "Ava's class also has a zoo visit on Saturday, Nov 7 at 1:00 PM"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "tour",
+          "title_has": "museum tour",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "9:00 AM",
+          "because": {
+            "email": "trip-1",
+            "sentence": "Ava's class has a museum tour on Saturday, Nov 7 at 9:00 AM"
+          }
+        },
+        {
+          "item": "zoo",
+          "title_has": "zoo visit",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "1:00 PM",
+          "because": {
+            "email": "trip-2",
+            "sentence": "Ava's class also has a zoo visit on Saturday, Nov 7 at 1:00 PM"
+          }
+        }
+      ]
+    }
+  ]
+}

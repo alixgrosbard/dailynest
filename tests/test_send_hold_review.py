@@ -37,6 +37,16 @@ def _clean_doorbell_flag(monkeypatch):
     monkeypatch.delenv('AI_REVIEW_REPLACES_HOLD', raising=False)
 
 
+def _advance_reason(uid, extra=None):
+    """A parked snapshot the product would store after the ownership check."""
+    meta = {
+        'account_ownership': {'recipient': uid, 'rows': 0, 'owners': []},
+    }
+    if extra:
+        meta.update(extra)
+    return 'advance_snapshot|' + json.dumps(meta)
+
+
 def _sender_with_db(first=False):
     s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
                      user_id="u-hold")
@@ -373,9 +383,9 @@ def test_two_held_releases_send_machine_change_notice_only_once(
             '<!--dn-briefing-change:c1--><div>Changed</div></div>'
             '<!--dn-briefing-changes-end--><p>Normal event</p>'
             '<div data-dn-approved-schedule-note="1">Manual note</div>')
-    first = db.create_held_digest(uid, 'one@example.com', 'advance_snapshot|{}',
+    first = db.create_held_digest(uid, 'one@example.com', _advance_reason(uid),
                                   html, subject='First')
-    second = db.create_held_digest(uid, 'one@example.com', 'advance_snapshot|{}',
+    second = db.create_held_digest(uid, 'one@example.com', _advance_reason(uid),
                                    html, subject='Second')
     sent_html = []
     monkeypatch.setattr(email_service, 'send_email', lambda **kw:
@@ -399,7 +409,7 @@ def test_partial_recipient_retry_never_resends_the_successful_parent(
     db = Database(db_path=str(tmp_path / 'partial.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         subject='Exact', recipients='["one@example.com","two@example.com"]')
     calls = []
     secondary_attempts = {'count': 0}
@@ -452,7 +462,7 @@ def test_released_snapshot_history_is_idempotent_across_crash_retry(tmp_path):
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
         uid, 'one@example.com',
-        'advance_snapshot|{"email_count":4,"items_count":3}',
+        _advance_reason(uid, {'email_count': 4, 'items_count': 3}),
         '<p>exact</p>', subject='Exact')
     hold = db.get_held_digest(hold_id)
 
@@ -479,7 +489,7 @@ def test_frozen_send_records_exact_provider_proof_for_delivered_baseline(
     })], '2026-09-09T01:00:00-04:00')
     frozen = embed_snapshot('<p>exact frozen bytes</p>', snapshot)
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', frozen,
+        uid, 'one@example.com', _advance_reason(uid), frozen,
         subject='Exact')
     monkeypatch.setattr(
         email_service, 'send_email', lambda **_k: {'id': 're-frozen-1'})
@@ -511,7 +521,7 @@ def test_recovery_history_uses_saved_primary_receipt(tmp_path):
     db = Database(db_path=str(tmp_path / 'frozen-recovery.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>')
     sent_at = '2026-09-09T05:14:15+00:00'
     state = {
         'primary': 'one@example.com',
@@ -540,7 +550,7 @@ def test_duplicate_block_without_provider_id_never_fabricates_proof(
     db = Database(db_path=str(tmp_path / 'frozen-unknown.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>')
 
     def duplicate(**_kwargs):
         raise email_service.ResendDuplicateBlockedError('already accepted')
@@ -565,7 +575,7 @@ def test_later_ordinary_delivery_beats_same_day_frozen_baseline(tmp_path):
     db = Database(db_path=str(tmp_path / 'mixed-history-order.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>frozen</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>frozen</p>')
     morning = build_snapshot([('event', {
         'event_id': 'morning', 'title': 'Morning', 'date': '2026-09-10',
     })], '2026-09-09T07:00:00-04:00')
@@ -610,7 +620,7 @@ def test_old_failed_recipient_is_not_retried_after_idempotency_safety_window(
     db = Database(db_path=str(tmp_path / 'old-failed.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         recipients='["one@example.com","two@example.com"]')
     assert db.transition_held_digest_status(
         hold_id, 'held', 'released_partial')
@@ -659,7 +669,7 @@ def test_terminal_secondary_never_stops_a_retryable_primary(
     db = Database(db_path=str(tmp_path / 'primary-still-retries.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         recipients='["one@example.com","two@example.com"]')
     state = {
         'version': 1, 'primary': 'one@example.com',
@@ -693,7 +703,7 @@ def test_stale_partial_claim_recovers_to_partial_not_held(tmp_path):
     db = Database(db_path=str(tmp_path / 'partial-recovery.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>')
     assert db.transition_held_digest_status(
         hold_id, 'held', 'released_partial')
     assert db.transition_held_digest_status(
@@ -716,7 +726,7 @@ def test_crash_after_primary_send_retries_only_the_pending_coparent(
     db = Database(db_path=str(tmp_path / 'primary-crash.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         subject='Exact',
         recipients='["one@example.com","two@example.com"]')
     state = {
@@ -775,7 +785,7 @@ def test_crash_after_coparent_send_retries_only_the_primary(
     uid = db.create_user('one@example.com', 'g-one', 'One')
     release_at = (
         datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
-    reason = 'advance_snapshot|' + json.dumps({'release_at': release_at})
+    reason = _advance_reason(uid, {'release_at': release_at})
     hold_id = db.create_held_digest(
         uid, 'one@example.com', reason,
         '<table data-dn-one-brain-row="1"><tr><td>Practice</td></tr></table>',

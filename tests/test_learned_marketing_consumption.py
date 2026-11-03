@@ -10,9 +10,11 @@ def setup_function(_):
 
 
 def test_learned_domain_unions_into_strict_check():
+    assert not is_marketing_domain_strict('x@learned-blast.org', user_id='ada')
+    set_learned_marketing_domains({'learned-blast.org'}, user_id='ada')
+    assert is_marketing_domain_strict('x@learned-blast.org', user_id='ada')
+    assert not is_marketing_domain_strict('x@learned-blast.org', user_id='bea')
     assert not is_marketing_domain_strict('x@learned-blast.org')
-    set_learned_marketing_domains({'learned-blast.org'})
-    assert is_marketing_domain_strict('x@learned-blast.org')
 
 
 def test_hardcoded_still_works():
@@ -29,11 +31,15 @@ def test_conditional_venue_kept_when_about_my_kid():
 
 
 def test_conditional_learned_kept_when_about_my_kid_else_dropped():
-    set_learned_marketing_domains({'venue-camp.org'})
+    set_learned_marketing_domains({'venue-camp.org'}, user_id='ada')
     tokens = {'venuecampsummer'}
-    assert marketing_drop_decision('a@venue-camp.org', 'Late Shift party', tokens) is True
     assert marketing_drop_decision(
-        'a@venue-camp.org', 'VenueCampSummer day 1 logistics', tokens) is False
+        'a@venue-camp.org', 'Late Shift party', tokens, user_id='ada') is True
+    assert marketing_drop_decision(
+        'a@venue-camp.org', 'VenueCampSummer day 1 logistics', tokens,
+        user_id='ada') is False
+    assert marketing_drop_decision(
+        'a@venue-camp.org', 'Late Shift party', tokens, user_id='bea') is False
 
 
 def test_pure_commercial_is_unconditional():
@@ -55,10 +61,10 @@ def test_refresh_clears_set_when_flag_off(monkeypatch):
     set_learned_marketing_domains({'stale.org'})
 
     class _DB:
-        def get_active_marketing_domains(self):
+        def get_active_marketing_domains(self, user_id=None):
             return {'should-not-load.org'}
-    ar.refresh_learned_marketing_domains(_DB())
-    assert ar._LEARNED_MARKETING_DOMAINS == set()  # flag off -> cleared, nothing loaded
+    ar.refresh_learned_marketing_domains(_DB(), user_id='ada')
+    assert ar._LEARNED_BY_ACCOUNT == {}  # flag off -> cleared, nothing loaded
 
 
 def test_refresh_loads_when_flag_on(monkeypatch):
@@ -67,7 +73,10 @@ def test_refresh_loads_when_flag_on(monkeypatch):
     set_learned_marketing_domains(set())
 
     class _DB:
-        def get_active_marketing_domains(self):
+        def get_active_marketing_domains(self, user_id=None):
+            assert user_id == 'ada'
             return {'loaded.org'}
-    ar.refresh_learned_marketing_domains(_DB())
-    assert 'loaded.org' in ar._LEARNED_MARKETING_DOMAINS
+    ar.refresh_learned_marketing_domains(_DB(), user_id='ada')
+    assert 'loaded.org' in ar.learned_domains_for('ada')
+    assert ar.learned_domains_for('bea') == set()
+    assert ar.learned_domains_for(None) == set()

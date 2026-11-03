@@ -37,7 +37,8 @@ PER_LETTER_ALARM = 5
 BASELINE_DAYS = 7
 EXAMPLES_PER_LETTER = 5
 
-_NAMES = {'date_check': 'the date check'}
+_NAMES = {'date_check': 'the date check',
+          'second_read': 'the second read of dates and times'}
 
 
 def alarm_enabled():
@@ -52,13 +53,17 @@ def record(db, user_id, user_email, changer, mode, changes, live=True):
     changes = [c for c in (changes or []) if c]
     if not changes or db is None or not hasattr(db, 'log_quality_event'):
         return False
-    moved = sum(1 for c in changes if c[3])
+    counts = {'moved': 0, 'removed': 0, 'filled': 0, 'details': 0}
+    for c in changes:
+        counts[_bucket(c)] += 1
     payload = {
         'changer': changer,
         'mode': 'act' if mode == 'act' else 'shadow',
         'live': bool(live),
-        'moved': moved,
-        'removed': len(changes) - moved,
+        'moved': counts['moved'],
+        'removed': counts['removed'],
+        'filled': counts['filled'],
+        'details': counts['details'],
         'examples': [{'title': str(c[1])[:60], 'was': c[2], 'now': c[3]}
                      for c in changes[:EXAMPLES_PER_LETTER]],
     }
@@ -70,6 +75,18 @@ def record(db, user_id, user_email, changer, mode, changes, live=True):
     except Exception as exc:  # noqa: BLE001
         print(f'[letter-changes] record skipped (non-fatal): {exc}')
         return False
+
+
+def _bucket(change):
+    """What one change actually was. Issue 672: a dropped detail sentence
+    and a filled-in last day were both counted as a "moved date", so the
+    Oct 18 alarm read "10 moved" when one date had moved."""
+    reason = str(change[4] if len(change) > 4 else '')
+    if reason.startswith('drop_detail'):
+        return 'details'
+    if reason.startswith(('set_end', 'set_time', 'fill_date')):
+        return 'filled'
+    return 'moved' if change[3] else 'removed'
 
 
 def _parse_ts(raw):
@@ -104,17 +121,38 @@ def _rows(db, start, end):
     return out
 
 
+def _total(counts):
+    return sum(int(counts.get(k) or 0)
+               for k in ('moved', 'removed', 'filled', 'details'))
+
+
+def _what(s):
+    """'2 moved, 8 erased' plus the new buckets only when they are not
+    zero, so a report with none of them reads as before."""
+    out = f'{s["moved"]} moved, {s["removed"]} erased'
+    if s.get('filled'):
+        out += f', {s["filled"]} filled in'
+    if s.get('details'):
+        out += f', {s["details"]} detail sentences dropped'
+    return out
+
+
+def _noun(s):
+    return 'dates' if not (s.get('filled') or s.get('details')) else 'dates or details'
+
+
 def summarize(rows):
     """Totals per (changer, mode)."""
     out = {}
     for r in rows:
         key = (r.get('changer') or 'unknown', r.get('mode') or 'act')
-        s = out.setdefault(key, {'moved': 0, 'removed': 0, 'letters': 0,
+        s = out.setdefault(key, {'moved': 0, 'removed': 0, 'filled': 0,
+                                 'details': 0, 'letters': 0,
                                  'families': set(), 'worst': None,
                                  'examples': []})
-        n = int(r.get('moved') or 0) + int(r.get('removed') or 0)
-        s['moved'] += int(r.get('moved') or 0)
-        s['removed'] += int(r.get('removed') or 0)
+        n = _total(r)
+        for k in ('moved', 'removed', 'filled', 'details'):
+            s[k] += int(r.get(k) or 0)
         s['letters'] += 1
         s['families'].add(r.get('user_id'))
         if s['worst'] is None or n > s['worst'][0]:
@@ -140,17 +178,19 @@ def evaluate(db, start, end):
     for (changer, mode), s in sorted(today.items()):
         if mode != 'act':
             continue
-        total = s['moved'] + s['removed']
+        total = _total(s)
         b = base.get((changer, mode)) or {}
-        usual = (int(b.get('moved') or 0) + int(b.get('removed') or 0)) / BASELINE_DAYS
+        usual = _total(b) / BASELINE_DAYS
         worst_n, worst_who = s['worst'] or (0, '')
         name = _NAMES.get(changer, changer)
+        noun = _noun(s)
         if worst_n >= PER_LETTER_ALARM:
-            alarms.append(f'{name} changed {worst_n} dates in one letter '
+            alarms.append(f'{name} changed {worst_n} {noun} in one letter '
                           f'({worst_who}).')
         if total >= ALARM_MIN_ROWS and total >= SPIKE_FACTOR * usual:
-            alarms.append(f'{name} changed {total} dates in {s["letters"]} '
-                          f'letters, against about {round(usual)} on a usual day.')
+            alarms.append(f'{name} changed {total} {noun} in {s["letters"]} '
+                          f'letters, against about {round(usual)} on a usual day '
+                          f'({_what(s)}).')
     return {'status': 'complete', 'summary': today, 'alarms': alarms}
 
 
@@ -166,13 +206,28 @@ def lines(result):
     for (changer, mode), s in sorted(summary.items()):
         name = _NAMES.get(changer, changer).capitalize()
         verb = 'changed' if mode == 'act' else 'would have changed (watch-only, letters untouched)'
-        out.append(f'{name} {verb} {s["moved"] + s["removed"]} dates in '
+        out.append(f'{name} {verb} {_total(s)} {_noun(s)} in '
                    f'{s["letters"]} letters for {len(s["families"])} families: '
-                   f'{s["moved"]} moved, {s["removed"]} erased.')
+                   f'{_what(s)}.')
         for ex in s['examples'][:3]:
             out.append(f'  e.g. "{ex.get("title")}" {ex.get("was")} -> '
                        f'{ex.get("now") or "no date"}')
     return out
+
+
+_SWITCHES = {
+    'date_check': 'the date check: unset LETTER_DATE_PROOF (watch-only).',
+    'second_read': 'the second read of dates and times: set '
+                   'DATE_SECOND_READ=shadow (watch-only) or 0 (off).',
+}
+
+
+def _switch_lines(result):
+    """Which switch stops which step. Issue 672: the Oct 18 alarm named
+    the date check's switch for a second-read alarm."""
+    changers = {c for (c, m) in (result.get('summary') or {}) if m == 'act'}
+    out = [f'  {_SWITCHES[c]}' for c in sorted(changers) if c in _SWITCHES]
+    return out or ['  ' + v for v in _SWITCHES.values()]
 
 
 def run_alarm_tick(db, now=None):
@@ -195,8 +250,9 @@ def run_alarm_tick(db, now=None):
     body = '\n'.join(
         ['An automatic step is changing a lot of dates in letters today.', '']
         + lines(result)
-        + ['', 'If this is wrong, turn the date check back to watch-only '
-           '(unset LETTER_DATE_PROOF) and read the delivered letters.'])
+        + ['', 'If this is wrong, read the delivered letters and put the '
+           'step back to watch-only:']
+        + _switch_lines(result))
     try:
         from notifications import send_alert_email
         send_alert_email('[DailyNest] Letters are having dates changed or erased',

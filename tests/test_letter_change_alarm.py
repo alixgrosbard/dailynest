@@ -145,3 +145,49 @@ def test_the_business_report_leads_with_the_alarm():
         {'report_date': '2026-10-04'}, {}, {}, letter_changes=changes)
     assert 'ALARM' in subject
     assert 'Automatic changes to letters\n• ALARM:' in text
+
+
+# ------------------------------------------------------------- issue 672
+# Oct 18: the alarm said "10 moved, 0 erased" when one date had moved; the
+# rest were last days filled in and detail sentences dropped. And its
+# footer named the date check's switch for a second-read alarm.
+
+def _second_read_changes():
+    return [
+        ('event', 'PS9: Parent/Teacher Conferences', '2026-11-05', '2026-11-02',
+         'correct_date: date stated in the email', 'original'),
+        ('event', 'Pace Academy: ERB Testing', None, '2026-10-29',
+         'set_end: span stated in the email', 'original'),
+        ('event', 'PS. 102: Book Fair', None, '09:05',
+         'set_time: time stated in the email', 'original'),
+        ('event', 'Super Soccer Stars: no class', 'No class this Sunday.', '(dropped)',
+         'drop_detail: stale relative phrase', 'original'),
+        ('action', 'Close windows', 'Do this Monday.', '(dropped)',
+         'drop_detail: stale relative phrase', 'original'),
+    ]
+
+
+def test_a_dropped_sentence_and_a_filled_day_are_not_moved_dates():
+    db = _db()
+    lca.record(db, 'u1', 'u1@x.com', 'second_read', 'act', _second_read_changes())
+    r = lca.evaluate(db, DAY, NOW + timedelta(hours=1))
+    s = r['summary'][('second_read', 'act')]
+    assert (s['moved'], s['removed'], s['filled'], s['details']) == (1, 0, 2, 2)
+    text = '\n'.join(lca.lines(r))
+    assert '5 dates or details in 1 letters' in text
+    assert '1 moved, 0 erased, 2 filled in, 2 detail sentences dropped' in text
+    assert any('in one letter' in a for a in r['alarms'])
+
+
+def test_the_alarm_names_the_switch_for_the_step_that_fired(monkeypatch):
+    import notifications
+    sent = []
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda subject, body, **k: sent.append(body))
+    db = _db()
+    for i in range(4):
+        lca.record(db, f'u{i}', f'u{i}@x.com', 'second_read', 'act',
+                   _second_read_changes())
+    assert lca.run_alarm_tick(db)['status'] == 'sent'
+    assert 'DATE_SECOND_READ=shadow' in sent[0]
+    assert 'LETTER_DATE_PROOF' not in sent[0]
