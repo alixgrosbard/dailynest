@@ -336,7 +336,7 @@ class NotionClient:
             cursor = resp.get('next_cursor')
         return out
 
-    def _block_to_plain_text(self, block: Dict) -> str:
+    def _block_to_plain_text(self, block: Dict, with_links: bool = False) -> str:
         """
         Render a block's rich_text back to markdown-flavored text so callers
         that parse for **bold** prefixes (e.g. PROPERTY_RE) keep working.
@@ -354,11 +354,13 @@ class NotionClient:
             text = part.get('plain_text', '')
             if not text:
                 continue
-            href = part.get('href') or ''
-            if not href:
-                link = (part.get('text') or {}).get('link') or {}
-                if isinstance(link, dict):
-                    href = link.get('url') or ''
+            href = ''
+            if with_links:
+                href = part.get('href') or ''
+                if not href:
+                    link = (part.get('text') or {}).get('link') or {}
+                    if isinstance(link, dict):
+                        href = link.get('url') or ''
             if href:
                 label = text.replace('[', '').replace(']', '')
                 safe_href = href.replace(')', '%29').replace(' ', '%20').replace('\n', '').replace('\r', '')
@@ -380,7 +382,7 @@ class NotionClient:
         list_types = {'bulleted_list_item', 'numbered_list_item'}
         for block in blocks:
             block_type = block.get('type', '')
-            text = self._block_to_plain_text(block)
+            text = self._block_to_plain_text(block, with_links=True)
             if block_type == 'heading_1':
                 line = f"# {text}"
             elif block_type == 'heading_2':

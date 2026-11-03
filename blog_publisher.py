@@ -69,7 +69,7 @@ def publish_now_enabled() -> bool:
 CURRENT_DRAFT_RE = re.compile(r'^##\s*Current Draft\s*\([^)]*\)\s*$', re.MULTILINE)
 ESCAPE_RE = re.compile(r'\\([$*_\[\]()#\\])')
 BOLD_RE = re.compile(r'\*\*(.+?)\*\*')
-MD_LINK_RE = re.compile(r'\[([^\[\]]+)\]\(([^)\s]+)\)')
+MD_LINK_RE = re.compile(r'\[([^\[\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)')
 META_LIMIT = 155
 _ALLOWED_LINK_SCHEMES = frozenset({'http', 'https', 'mailto'})
 
@@ -102,7 +102,8 @@ def _extract_latest_draft(page_markdown: str) -> Optional[Tuple[Optional[str], s
 
 
 def _html_escape(text: str) -> str:
-    return (text.replace('&', '&amp;')
+    return (text.replace('\x00', '')
+            .replace('&', '&amp;')
             .replace('<', '&lt;')
             .replace('>', '&gt;')
             .replace('"', '&quot;'))
@@ -111,6 +112,11 @@ def _html_escape(text: str) -> str:
 def _is_internal_host(host: str) -> bool:
     host = (host or '').lower().rstrip('.')
     return host == 'dailynest.io' or host.endswith('.dailynest.io')
+
+
+def _is_notion_page_host(host: str) -> bool:
+    host = (host or '').lower().rstrip('.')
+    return any(host == d or host.endswith('.' + d) for d in ('notion.so', 'notion.com'))
 
 
 def _classify_link(url: str) -> Optional[Tuple[str, bool]]:
@@ -150,6 +156,8 @@ def _classify_link(url: str) -> Optional[Tuple[str, bool]]:
         tail += '?' + parsed.query
     if parsed.fragment:
         tail += '#' + parsed.fragment
+    if _is_notion_page_host(host):
+        return None
     if _is_internal_host(host):
         rel = path or '/'
         if not rel.startswith('/'):
@@ -166,11 +174,13 @@ def _safe_anchor(label: str, url: str) -> str:
     href, external = decided
     href_attr = _html_escape(href)
     if external:
-        return f'<a href="{href_attr}" rel="noopener">{label_html}</a>'
+        # Same tab. The other site does not get our page, and does not get control of it.
+        return f'<a href="{href_attr}" rel="noopener noreferrer">{label_html}</a>'
     return f'<a href="{href_attr}">{label_html}</a>'
 
 
 def _inline_md_to_html(text: str) -> str:
+    text = text.replace('\x00', '').replace('\ue000', '').replace('\ue001', '')
     text = ESCAPE_RE.sub(r'\1', text)
     pieces = []
     links = []
@@ -178,7 +188,7 @@ def _inline_md_to_html(text: str) -> str:
     for match in MD_LINK_RE.finditer(text):
         pieces.append(text[pos:match.start()])
         links.append((match.group(1), match.group(2)))
-        pieces.append(f'\x00L{len(links) - 1}\x00')
+        pieces.append(f'\ue000L{len(links) - 1}\ue001')
         pos = match.end()
     pieces.append(text[pos:])
     html = BOLD_RE.sub(r'<strong>\1</strong>', _html_escape(''.join(pieces)))
@@ -187,7 +197,8 @@ def _inline_md_to_html(text: str) -> str:
         label, url = links[int(match.group(1))]
         return _safe_anchor(label, url)
 
-    return re.sub(r'\x00L(\d+)\x00', put, html)
+    html = re.sub(r'\ue000L(\d+)\ue001', put, html)
+    return html.replace('\ue000', '').replace('\ue001', '')
 
 
 def _md_to_html(md: str) -> str:
@@ -224,6 +235,7 @@ def _md_to_html(md: str) -> str:
 
 
 def _plain_inline(text: str) -> str:
+    text = text.replace('\x00', '')
     text = ESCAPE_RE.sub(r'\1', text)
     text = BOLD_RE.sub(r'\1', text)
     text = MD_LINK_RE.sub(r'\1', text)
@@ -243,6 +255,23 @@ def _first_prose_line(body_md: str) -> str:
     return ''
 
 
+_NON_TERMINAL_ABBREV = frozenset(
+    "mr mrs ms mx dr prof fr rev sr jr st ave rd blvd".split()
+)
+
+
+def _ends_in_abbreviation(plain: str, period_idx: int) -> bool:
+    start = period_idx
+    while start > 0 and plain[start - 1].isalpha():
+        start -= 1
+    word = plain[start:period_idx]
+    if not word:
+        return False
+    if word.lower() in _NON_TERMINAL_ABBREV:
+        return True
+    return len(word) == 1 and word.isupper()
+
+
 def _trim_meta(plain: str, limit: int = META_LIMIT) -> str:
     """Keep a whole sentence when one fits, otherwise stop on a word."""
     if len(plain) <= limit:
@@ -254,10 +283,11 @@ def _trim_meta(plain: str, limit: int = META_LIMIT) -> str:
             break
         if match.group() == '.' and match.start() > 0 and plain[match.start() - 1].isdigit():
             continue
+        if match.group() == '.' and _ends_in_abbreviation(plain, match.start()):
+            continue
         if end < len(plain) and plain[end] not in ' \t':
             continue
-        if end >= 40:
-            best = end
+        best = end
     if best != -1:
         return plain[:best].rstrip()
     cut = plain[:limit].rsplit(' ', 1)[0]
@@ -738,8 +768,18 @@ def republish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
     except Exception as e:
         print(f"[blog_publisher] republish event log failed: {e}")
 
+    if overlay_ok:
+        note = (
+            'Saved on main. A post already on the site shows the new words '
+            'on the next ship. Nothing was mailed.'
+        )
+    else:
+        note = (
+            'Saved on main, but the spare copy did not save. A post already '
+            'on the site shows the new words on the next ship. Nothing was mailed.'
+        )
     return {
-        'status': 'republished' if overlay_ok else 'committed_overlay_failed',
+        'status': 'committed' if overlay_ok else 'committed_overlay_failed',
         'execute': True,
         'title': entry['title'],
         'slug': entry['slug'],
@@ -749,10 +789,7 @@ def republish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
         'commit_url': commit.get('commit_url'),
         'live_url': live_url,
         'overlay': overlay,
-        'note': (
-            'Rewritten on main. A post already in the running copy of the '
-            'blog shows the new words on the next ship. Nothing else was mailed.'
-        ),
+        'note': note,
     }
 
 

@@ -45,10 +45,11 @@ def _entry():
 
 def test_links_are_kept_and_unsafe_schemes_are_dropped():
     content = _entry()["content"]
-    assert '<a href="https://www.parentsquare.com/help?q=1&amp;x=2" rel="noopener">parent FAQ</a>' in content
+    assert '<a href="https://www.parentsquare.com/help?q=1&amp;x=2" rel="noopener noreferrer">parent FAQ</a>' in content
+    assert "target=" not in content
     assert '<a href="/pricing">pricing</a>' in content
     assert '<a href="/blog/how-to-stop-parentsquare-notifications-mostly">' in content
-    assert 'rel="noopener"' not in content.split('href="/pricing"')[1].split('</a>')[0]
+    assert 'rel="noopener' not in content.split('href="/pricing"')[1].split('</a>')[0]
     assert "click" in content
     assert "javascript" not in content.lower()
     assert "data:text" not in content
@@ -129,7 +130,8 @@ def test_meta_does_not_split_on_a_price_decimal():
 def test_external_lookalike_host_stays_external():
     html = bp._inline_md_to_html("[x](https://dailynest.io.evil.com/phish)")
     assert 'href="https://dailynest.io.evil.com/phish"' in html
-    assert 'rel="noopener"' in html
+    assert 'rel="noopener noreferrer"' in html
+    assert "target=" not in html
     assert 'href="/phish"' not in html
 
 
@@ -178,10 +180,65 @@ def test_notion_rich_text_keeps_links_and_paragraph_gaps():
     entry = bp.build_post_entry("18. ParentSquare", markdown, "2026-10-18")
     assert entry["meta_description"] == FIRST
     assert "Secret planning" not in entry["content"]
-    assert '<a href="https://www.parentsquare.com/help" rel="noopener">parent FAQ</a>' in entry["content"]
+    assert '<a href="https://www.parentsquare.com/help" rel="noopener noreferrer">parent FAQ</a>' in entry["content"]
     assert '<strong><a href="/pricing">Two</a></strong>' in entry["content"]
     assert "<li>" in entry["content"]
     assert entry["content"].count("<ul>") == 1
+
+
+def test_property_reader_stays_plain_text_but_markdown_keeps_links():
+    from notion_api import PROPERTY_RE
+
+    client = NotionClient.__new__(NotionClient)
+    block = _block("paragraph", [
+        _rich("Live URL:", bold=True),
+        _rich(" https://dailynest.io/blog/example", href="https://dailynest.io/blog/example"),
+    ])
+    text = client._block_to_plain_text(block)
+    m = PROPERTY_RE.match(text)
+    assert m
+    assert m.group(2).strip() == "https://dailynest.io/blog/example"
+    assert "](" not in text
+    assert "](https://dailynest.io/blog/example)" in client._blocks_to_markdown([block])
+
+
+def test_parenthesis_urls():
+    html = bp._inline_md_to_html("[x](javascript:alert(1))")
+    assert html == "x"
+    assert ")" not in html and "javascript" not in html and "<a" not in html
+    wiki = bp._inline_md_to_html("[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))")
+    assert 'href="https://en.wikipedia.org/wiki/Foo_(bar)"' in wiki
+
+
+def test_null_placeholder_in_source_is_inert():
+    html = bp._inline_md_to_html("see \x00L0\x00 and [Real](https://example.com/a)")
+    assert "\x00" not in html
+    assert html.count("<a ") == 1
+    assert ">Real</a>" in html
+    bold = bp._inline_md_to_html("**[Two](https://example.com/b)**")
+    assert bold.startswith("<strong><a ") and "*" not in bold
+
+
+def test_meta_does_not_end_on_an_abbreviation():
+    line = "Ask Mr. Smith about the schedule and the pickup line " + ("more " * 40)
+    out = bp._trim_meta(line)
+    assert not out.endswith("Mr.")
+    assert out.endswith("...")
+    line = "Talk to J. Smith about the schedule and the pickup line " + ("more " * 40)
+    assert not bp._trim_meta(line).endswith("J.")
+
+
+def test_short_first_sentence_can_end_the_description():
+    text = "School email is overwhelming. " + ("word " * 60) + "end."
+    assert bp._trim_meta(text) == "School email is overwhelming."
+
+
+def test_notion_page_links_do_not_publish():
+    for url in ("https://www.notion.so/Some-Page-abc", "https://app.notion.com/p/abc"):
+        html = bp._inline_md_to_html(f"[notes]({url})")
+        assert html == "notes"
+        assert "href" not in html and "notion" not in html
+    assert '<a href="https://example.com/x"' in bp._inline_md_to_html("[ok](https://example.com/x)")
 
 
 GITHUB_FILE = '''BLOG_POSTS = [
@@ -263,7 +320,7 @@ def test_republish_execute_replaces_the_post_and_keeps_the_date(monkeypatch, tmp
     monkeypatch.setattr(bp, "_github_put_blog_posts_file", fake_put)
     db = FakeDB()
     out = bp.republish_post("page-18", notion=_Notion(), db=db, execute=True)
-    assert out["status"] == "republished"
+    assert out["status"] == "committed"
     assert out["date"] == "2026-10-18"
     assert saved["sha"] == "sha-1"
     text = saved["content"]
@@ -273,7 +330,8 @@ def test_republish_execute_replaces_the_post_and_keeps_the_date(monkeypatch, tmp
     assert "Old merged paragraph" not in text
     assert FIRST in text
     assert "The email announcing" in text
-    assert 'rel="noopener"' in text
+    assert 'rel="noopener noreferrer"' in text
+    assert "target=" not in text
     assert "javascript" not in text.lower()
     assert db.events[0]["event_type"] == "republished"
     import blog_live
@@ -319,7 +377,7 @@ def test_republish_route_is_key_gated_and_dry_by_default(monkeypatch):
 
     def fake(page_id, notion=None, db=None, execute=False):
         calls.append((page_id, execute))
-        return {"status": "dry_run" if not execute else "republished"}
+        return {"status": "dry_run" if not execute else "committed"}
 
     monkeypatch.setattr(bp, "republish_post", fake)
     client = app.test_client()

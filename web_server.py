@@ -28682,7 +28682,7 @@ def admin_blog_republish():
     try:
         import blog_publisher
         result = blog_publisher.republish_post(page_id, execute=execute)
-        ok = result.get('status') in ('dry_run', 'republished', 'committed_overlay_failed')
+        ok = result.get('status') in ('dry_run', 'committed', 'committed_overlay_failed')
         return result, (200 if ok else 400)
     except Exception as e:
         import traceback
