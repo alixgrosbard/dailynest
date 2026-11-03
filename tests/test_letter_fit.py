@@ -187,7 +187,9 @@ def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypa
         assert body.count(row['task']) == 1
     assert 'Further out' in html
     assert html.count('data-dn-compact="1"') > 0
-    assert len(html.encode('utf-8')) <= FINAL_BYTE_BUDGET
+    # The bytes Resend gets (origin tags stripped by mailed_html) are
+    # exactly what they were before the tags existed.
+    assert letter_fit.mailed_bytes(html) <= FINAL_BYTE_BUDGET
     assert lint_digest_html(html, {'oneshot': True}) == []
     assert sender._one_brain_fit_deferred == 0
     assert 'more thing' not in html

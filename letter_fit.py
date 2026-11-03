@@ -104,14 +104,33 @@ def enabled() -> bool:
 
 
 # ------------------------------------------------------------------ rule 1
+# Invisible per-row origin tags (row_origin.py). They live in the stored
+# copy so measurement can read them and never ride to Resend.
+_ORIGIN_ATTR_RE = re.compile(r' data-dn-origin(?:-merged)?="[a-z_,]*"')
+_CLEAN_HELD_RE = re.compile(r'<!--dn-clean-held:[^>]*-->')
+_SINCE_NOTE_RE = re.compile(r'<!--dn-since:[A-Za-z0-9_-]+-->')
+
+
 def mailed_html(html: str) -> str:
-    """The bytes Resend gets: the letter without its invisible snapshot.
+    """The bytes Resend gets: the letter without its invisible snapshot
+    and without its invisible row-origin tags.
 
     The stored copy (``digest_history``, ``held_digests``) is never touched
-    here; callers strip only the value they hand to the provider.
+    here; callers strip only the value they hand to the provider. The
+    origin tags are removed whether or not the fit switch is on, so the
+    mailed bytes equal what they were before the tags existed.
     """
-    if not html or not enabled():
-        return html or ''
+    if not html:
+        return ''
+    html = _ORIGIN_ATTR_RE.sub('', html)
+    # The clean letter's invisible list of far-off rows held back today
+    # (clean_letter.py) is for carry_forward, never for the inbox.
+    html = _CLEAN_HELD_RE.sub('', html)
+    # The since-yesterday note (since_yesterday.py) is tomorrow's baseline,
+    # never for the inbox.
+    html = _SINCE_NOTE_RE.sub('', html)
+    if not enabled():
+        return html
     return _SNAPSHOT_RE.sub('', html)
 
 

@@ -159,10 +159,12 @@ def test_merge_does_not_overwrite_conflicting_known_hours(
     assert survivor['end_time'] == survivor_end
 
 
-def test_ordinary_twin_description_behavior_is_unchanged():
+def test_ordinary_twin_keeps_both_descriptions():
     import oneshot_digest as od
 
     survivor = event('Family open house', description='Short original detail.')
     twin = event('Family open house', description='The existing longer description wins.')
     od._one_brain_merge_twin(survivor, twin)
-    assert survivor['description'] == twin['description']
+    # A fold keeps every fact: the survivor's detail plus what only the twin said.
+    assert survivor['description'] == (
+        'Short original detail. The existing longer description wins.')

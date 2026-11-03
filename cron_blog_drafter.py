@@ -2,7 +2,8 @@
 Weekly content engine cron.
 
 On Render: BLOG_DRAFTER_TRIGGER_URL + ADMIN_KEY are set, so this script
-makes one HTTP request to /admin/blog/draft-next on the web service.
+makes a short HTTP request to /admin/blog/draft-next on the web service,
+then polls its job status until completion or failure.
 The web service runs the content engine (pick one timely post, stage or
 draft if needed, email Alix) because it owns the persistent disk.
 
@@ -18,18 +19,8 @@ from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run_via_http(url: str, admin_key: str) -> int:
-    import requests
-    # Drafting takes 30-60s with Opus 4.7. Give it room.
-    r = requests.get(url, params={'key': admin_key}, timeout=240)
-    if r.status_code == 200:
-        try:
-            body = r.json()
-            print(f"[cron_blog_drafter] OK: {json.dumps(body, indent=2)}")
-        except Exception:
-            print(f"[cron_blog_drafter] OK (status 200, non-JSON body)")
-        return 0
-    print(f"[cron_blog_drafter] FAILED (status {r.status_code}): {redact_secrets(r.text[:1000])}")
-    return 1
+    from cron_blog_http import run_via_http
+    return run_via_http(url, admin_key, 'cron_blog_drafter')
 
 
 def _run_locally() -> int:

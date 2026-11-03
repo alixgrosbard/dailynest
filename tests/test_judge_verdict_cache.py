@@ -86,8 +86,8 @@ def _cache_rows(tmp_path):
 def test_off_every_call_hits_model_and_table_stays_empty(monkeypatch, tmp_path):
     _env(monkeypatch, tmp_path, cache=None)
     client = _SeqClient([_v(), _v()])
-    v1 = jl.judge_entity(ENTITY, KIDS, client, "m")
-    v2 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v1 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
+    v2 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2
     assert v1 == v2
     assert _cache_rows(tmp_path) == []
@@ -97,12 +97,12 @@ def test_hit_skips_api_call_and_verdict_is_identical(monkeypatch, tmp_path):
     _env(monkeypatch, tmp_path, cache="1")
     hits0 = jl.CACHE_STATS["hits"]
     client = _SeqClient([_v()])
-    v1 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v1 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 1
     rows = _cache_rows(tmp_path)
     assert len(rows) == 1
     assert rows[0][2] == jl.judge_prompt_version()   # prompt-version stored
-    v2 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v2 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 1                    # cache hit: no 2nd call
     assert v2 == v1                                  # identical verdict
     assert jl.CACHE_STATS["hits"] == hits0 + 1       # hit counter logged
@@ -111,11 +111,11 @@ def test_hit_skips_api_call_and_verdict_is_identical(monkeypatch, tmp_path):
 def test_prompt_edit_invalidates_whole_cache(monkeypatch, tmp_path):
     _env(monkeypatch, tmp_path, cache="1")
     client = _SeqClient([_v(), _v(rel="compress", kids=())])
-    jl.judge_entity(ENTITY, KIDS, client, "m")
+    jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 1
     monkeypatch.setattr(jl, "JUDGE_SYSTEM_PROMPT",
                         jl.JUDGE_SYSTEM_PROMPT + "\n(v2 edit)")
-    v2 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v2 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2                    # old entry NOT reused
     assert v2["relevance"] == "compress"             # fresh verdict served
 
@@ -123,9 +123,9 @@ def test_prompt_edit_invalidates_whole_cache(monkeypatch, tmp_path):
 def test_different_entity_is_a_different_key(monkeypatch, tmp_path):
     _env(monkeypatch, tmp_path, cache="1")
     client = _SeqClient([_v(), _v()])
-    jl.judge_entity(ENTITY, KIDS, client, "m")
+    jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     other = dict(ENTITY, title="Ramapo Visiting Day")
-    jl.judge_entity(other, KIDS, client, "m")
+    jl.judge_entity(other, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2
     assert len(_cache_rows(tmp_path)) == 2
 
@@ -135,9 +135,9 @@ def test_roster_change_is_a_different_key(monkeypatch, tmp_path):
     # the family re-judges everything rather than reusing a stale verdict.
     _env(monkeypatch, tmp_path, cache="1")
     client = _SeqClient([_v(), _v()])
-    jl.judge_entity(ENTITY, KIDS, client, "m")
+    jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     kids2 = KIDS + [{"name": "Lucie", "grade": "3", "school": "B", "camp": ""}]
-    jl.judge_entity(ENTITY, kids2, client, "m")
+    jl.judge_entity(ENTITY, kids2, client, "m", user_id="family-a")
     assert len(client.calls) == 2
 
 
@@ -150,7 +150,7 @@ def test_cache_error_fails_open_to_real_call(monkeypatch, tmp_path):
 
     monkeypatch.setattr(Database, "get_judge_cached_verdict", _boom)
     client = _SeqClient([_v()])
-    v = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 1
     assert v["relevance"] == "show"
 
@@ -160,10 +160,19 @@ def test_enrichment_pass_cached_under_its_own_key(monkeypatch, tmp_path):
     ent = dict(ENTITY, full_body="Full email: wear red on Friday at Ramapo.")
     # pass 1 not self-sufficient -> enrichment second call fires.
     client = _SeqClient([_v(ss=False), _v(ss=True)])
-    v1 = jl.judge_entity_enriched(ent, KIDS, client, "m")
+    v1 = jl.judge_entity_enriched(ent, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2
     assert len(_cache_rows(tmp_path)) == 2           # two distinct keys
     # Identical re-run: BOTH passes served from cache, zero API calls.
-    v2 = jl.judge_entity_enriched(ent, KIDS, client, "m")
+    v2 = jl.judge_entity_enriched(ent, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2
     assert v2 == v1
+
+
+def test_another_account_does_not_reuse_the_verdict(monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path, cache="1")
+    client = _SeqClient([_v(), _v(rel="compress")])
+    jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
+    other = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-b")
+    assert len(client.calls) == 2
+    assert other["relevance"] == "compress"

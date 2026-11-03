@@ -33,7 +33,11 @@ def test_handbook_stays_family():
     assert out['action_items'][0]['child'] == 'Family'
 
 
-def test_picnic_rsvp_gets_event_date():
+def test_picnic_rsvp_stays_undated():
+    # PR 704's rule, applied to the older (non one-brain) mode too: an RSVP
+    # with no stated due date stays undated. It used to borrow the picnic's
+    # day, which printed "RSVP due Sep 8" for a reply nobody asked for by
+    # then. The event keeps its date.
     data = {
         'events': [{
             'title': 'ECFS Welcome Picnic',
@@ -45,7 +49,8 @@ def test_picnic_rsvp_gets_event_date():
         }],
     }
     out = oneshot_digest._normalize_parsed(data, cmp.ALIX_KIDS)
-    assert out['action_items'][0]['deadline'] == '2026-09-08'
+    assert out['action_items'][0]['deadline'] is None
+    assert out['events'][0]['date'] == '2026-09-08'
 
 
 def test_ambiguous_rsvp_stays_undated():

@@ -32,7 +32,7 @@ class TestBackToSchoolFlagOn:
         assert "The first week of school." in body
         assert "Already handled." in body
         # CTA button text
-        assert "Try it free" in body
+        assert "Start free trial" in body
         assert "Start before the first bell" not in body
 
     def test_true_string_also_enables(self, client, app, monkeypatch):
@@ -66,7 +66,7 @@ class TestBackToSchoolR2Layout:
         body = client.get("/back-to-school").get_data(as_text=True)
         assert "The first week of school." in body
         assert "Already handled." in body
-        assert "Try it free" in body
+        assert "Start free trial" in body
         assert "Start before the first bell" not in body
 
     def test_does_not_use_homepage_kid_inbox_copy(self, client, app, monkeypatch):

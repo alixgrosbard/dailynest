@@ -77,24 +77,27 @@ class TestThinness:
 
     def test_past_only_calendar_is_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Old School')
         sc.apply_dates(db, 'oldschool', 'Old School', [
             {'date': '2026-01-05', 'title': 'Winter break - school closed',
              'kind': 'no_school'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('oldschool')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('oldschool', uid)
         assert scs.school_needs_search(db, cal, TODAY) is True
 
     def test_one_upcoming_closure_in_60_days_is_not_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Nearby School')
         sc.apply_dates(db, 'nearby', 'Nearby School', [
             {'date': '2026-10-20', 'title': 'Conference day - no classes',
              'kind': 'conference'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('nearby')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('nearby', uid)
         assert scs.school_needs_search(db, cal, TODAY) is False
 
     def test_three_later_this_year_is_not_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Far Out School')
         sc.apply_dates(db, 'farout', 'Far Out School', [
             {'date': '2026-12-15', 'title': 'Winter recess - school closed',
              'kind': 'no_school'},
@@ -102,20 +105,33 @@ class TestThinness:
              'kind': 'no_school'},
             {'date': '2027-02-15', 'title': 'Presidents Day - school closed',
              'kind': 'no_school'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('farout')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('farout', uid)
         assert scs.school_needs_search(db, cal, TODAY) is False
 
     def test_two_later_this_year_and_nothing_near_is_still_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Thin Two School')
         sc.apply_dates(db, 'thin2', 'Thin Two School', [
             {'date': '2026-12-15', 'title': 'Winter recess - school closed',
              'kind': 'no_school'},
             {'date': '2027-01-18', 'title': 'MLK Day - school closed',
              'kind': 'no_school'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('thin2')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('thin2', uid)
         assert scs.school_needs_search(db, cal, TODAY) is True
+
+
+def test_switches_on_unless_set_off(monkeypatch):
+    # Unset = ON since 2026-10-10 (Render's env list is full).
+    assert scs.web_search_enabled()
+    assert scs.web_search_execute_enabled()
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'off')
+    assert not scs.web_search_enabled()
+    assert not scs.web_search_execute_enabled()
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '1')
+    assert scs.web_search_enabled()
 
 
 def test_in_season():
@@ -168,11 +184,11 @@ class TestSearchTargets:
 
     def test_not_thin_school_is_excluded(self, tmp):
         db = _db(tmp)
-        _family(db, 'Covered School', tz='America/New_York')
+        uid = _family(db, 'Covered School', tz='America/New_York')
         sc.apply_dates(db, 'covered-school', 'Covered School', [
             {'date': '2026-10-20', 'title': 'Conference day',
              'kind': 'conference'},
-        ], source='web')
+        ], source='web', user_id=uid)
         targets = scs.search_targets(db, TODAY)
         assert targets == []
 
@@ -418,12 +434,14 @@ class TestFetchAndStore:
             {'date': '2026-11-25', 'end_date': '2026-11-27',
              'title': 'Thanksgiving recess - school closed', 'kind': 'no_school'},
         ])
+        uid = _family(db, 'Riverside Elementary')
         result = scs.fetch_and_store(
             db, 'Riverside Elementary', _good_verified(), execute=True,
-            as_of=TODAY, http_get=_no_ics_anywhere, claude_call=claude_call)
+            as_of=TODAY, http_get=_no_ics_anywhere, claude_call=claude_call,
+            user_id=uid)
         assert result['outcome'] == 'saved'
         assert result['n_structure'] == 3
-        cal = db.get_school_calendar_by_key('riverside')
+        cal = db.get_school_calendar_by_key('riverside', uid)
         assert cal['status'] == 'active'
         events = db.get_school_calendar_events(cal['id'])
         assert len(events) == 3
@@ -483,17 +501,18 @@ class TestFetchAndStore:
     def test_existing_calendar_with_upcoming_dates_is_never_overwritten(
             self, tmp, monkeypatch):
         db = _db(tmp)
+        uid = _family(db, 'Riverside Elementary')
         sc.apply_dates(db, 'riverside', 'Riverside Elementary', [
             {'date': '2026-10-20', 'title': 'Conference day',
              'kind': 'conference'},
-        ], source='web')
+        ], source='web', user_id=uid)
         monkeypatch.setattr(
             sc, 'fetch_document_text',
             lambda *a, **k: (_ for _ in ()).throw(
                 AssertionError('should never fetch — the school is not thin')))
         result = scs.fetch_and_store(
             db, 'Riverside Elementary', _good_verified(), execute=True,
-            as_of=TODAY, http_get=_no_ics_anywhere)
+            as_of=TODAY, http_get=_no_ics_anywhere, user_id=uid)
         assert result['outcome'] == 'skipped_no_longer_thin'
         assert result['stored'] is False
 
@@ -575,7 +594,7 @@ class TestRunNightly:
 
     def test_saved_school_end_to_end_through_run_nightly(self, tmp, monkeypatch):
         db = _db(tmp)
-        _family(db, 'Riverside Elementary')
+        uid = _family(db, 'Riverside Elementary')
         parsed = {'candidates': [{
             'name': 'Riverside Elementary',
             'official_website': 'https://riverside.org',
@@ -604,7 +623,7 @@ class TestRunNightly:
         # Alix confirms every calendar: the night itself saves nothing.
         assert summary['saved'] == 0
         assert summary['to_confirm'] == 1
-        cal = db.get_school_calendar_by_key('riverside')
+        cal = db.get_school_calendar_by_key('riverside', uid)
         assert cal is None or cal.get('status') != 'active'
         subject, body = scs.report_email(summary)
         assert '1 to confirm' in subject
@@ -622,13 +641,33 @@ class TestRunNightly:
         assert review.verify_token(
             proposal['id'], review.review_url(proposal['id']).split('t=')[1])
 
-        # Right school saves exactly those dates, no new crawl.
-        monkeypatch.setattr(sc, 'fetch_document_text',
-                            lambda *a, **k: (_ for _ in ()).throw(
-                                AssertionError('no crawl on approve')))
+        # Right school fetches the public link again for this family.
+        # The dates already on the review page are not what gets saved.
+        fetches = []
+
+        def _no_ics(url, http_get=None):
+            fetches.append(url)
+            return sc.FetchResult(False, error='not_ics', body='',
+                                   content_type='text/html')
+
+        fresh = [
+            {'date': '2026-12-01', 'title': 'Fetched closure - school closed',
+             'kind': 'no_school'},
+        ]
+        monkeypatch.setattr(sc, 'fetch_ics', _no_ics)
+        monkeypatch.setattr(
+            sc, 'fetch_document_text',
+            lambda url, http_get=None: (GOOD_PAGE_TEXT, 'ok'))
+        monkeypatch.setattr(
+            sc, 'extract_dates_from_text', lambda *a, **k: list(fresh))
         ok, msg = review.approve(db, proposal['id'], as_of=date(2026, 9, 27))
         assert ok, msg
-        cal = db.get_school_calendar_by_key('riverside')
+        assert fetches
+        stored_titles = {
+            row['title'] for row in db.get_school_calendar_events_for_user(uid)}
+        assert 'Fetched closure - school closed' in stored_titles
+        assert 'Yom Kippur - school closed' not in stored_titles
+        cal = db.get_school_calendar_by_key('riverside', uid)
         assert cal is not None and cal['status'] == 'active'
         assert review.load(proposal['id'])['status'] == 'approved'
 

@@ -298,8 +298,10 @@ class TestCraft:
                                        kind='action')),
                           '', KIDS, sent_at=SENT)
         assert 'todo_is_a_task' in _rules(result)
-        # Founder 2026-10-05: "Stop sending fidgets - should not be a to do."
-        assert not result['passes']
+        # Alix 2026-10-05: the AI reading the email decides; the pattern
+        # check is a soft backstop, so it costs points but never fails
+        # the letter on its own ("that rule sounds very unforgiving").
+        assert result['passes']
 
     def test_a_row_with_no_source_is_marked(self):
         result = ls.grade(_letter(_section('Later'),
@@ -580,6 +582,27 @@ class TestExtraWork:
             '', KIDS, sent_at=SENT)
         assert 'todo_is_a_task' in _rules(result)
 
+    def test_a_dont_of_any_kind_is_not_a_task(self):
+        # Alix 2026-10-05: the nature of the to-do, not the toy.
+        for title in ('Do not send toys to school', 'No phones in class',
+                      'Leave scooters at home on field trip day',
+                      'Kids should not bring nuts to camp',
+                      'Remind Lucie not to bring slime'):
+            result = ls.grade(_letter(_section('To do'),
+                                      _row(title, kind='action', rid='a')),
+                              '', KIDS, sent_at=SENT)
+            assert 'todo_is_a_task' in _rules(result), title
+            assert result['passes'], title      # soft backstop
+
+    def test_a_real_ask_wearing_a_negative_is_still_a_task(self):
+        for title in ("Don't forget to pay the WSSL fee",
+                      "Don't forget to return the library books Friday",
+                      'Do not miss the permission form deadline'):
+            result = ls.grade(_letter(_section('To do'),
+                                      _row(title, kind='action', rid='a')),
+                              '', KIDS, sent_at=SENT)
+            assert 'todo_is_a_task' not in _rules(result), title
+
     def test_a_real_ask_is_not_an_everyday_rule(self):
         result = ls.grade(_letter(
             _section('To do'),
@@ -600,3 +623,53 @@ class TestExtraWork:
         result = ls.grade(_letter(_section('To do'), *rows), '', KIDS,
                           sent_at=SENT)
         assert 'short_todo_list' not in _rules(result)
+
+
+class TestOneReferenceClock:
+    """Astra's review (2026-10-04), finding 2: the send-time check and the
+    nightly grader judged "already happened" against two different clocks.
+    Now both ask letter_standard.reference_hour: the family's own slot when
+    the letter lands within two hours of it, else the landing hour, with
+    fifteen minutes' grace."""
+
+    def test_slots_are_read_off_the_stored_digest_time(self):
+        assert ls.parse_slots('07:00') == [(7, 0)]
+        assert ls.parse_slots('07:00,19:30') == [(7, 0), (19, 30)]
+        assert ls.parse_slots('') == [(7, 0)] and ls.parse_slots(None) == [(7, 0)]
+        assert ls.parse_slots('garbage,7:00') == [(7, 0)]
+
+    def test_the_slot_is_the_clock_when_the_letter_lands_soon_after_it(self):
+        assert ls.reference_hour(7.4, [(7, 0)]) == 7.0
+        assert ls.reference_hour(8.9, [(7, 0)]) == 7.0           # within 2h
+        assert ls.reference_hour(9.5, [(7, 0)]) == 9.5           # too late: landing hour
+        assert ls.reference_hour(19.2, [(7, 0), (19, 0)]) == 19.0
+        assert ls.reference_hour(12.0, []) == 12.0
+        assert ls.reference_hour(None, [(7, 0)]) is None
+
+    def test_a_seven_am_letter_landing_at_seven_forty_keeps_its_drop_off(self):
+        html = _letter(_section('Today'),
+                       _row('Drop-off', 'Sat, Sep 26', '7:00 AM'),
+                       _row('Before-care', 'Sat, Sep 26', '6:30 AM', rid='b'))
+        late = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=7.67,
+                        slots=[(7, 0)])
+        gone = [f['detail'] for f in late['findings']
+                if f['rule'] == 'already_happened']
+        assert len(gone) == 1 and 'Before-care' in gone[0]
+        # Without the slots the old 45-minute allowance still applies, so a
+        # caller that cannot name them is never stricter than before.
+        assert 'already_happened' not in _rules(
+            ls.grade(_letter(_section('Today'),
+                             _row('Drop-off', 'Sat, Sep 26', '7:00 AM')),
+                     '', KIDS, sent_at=SENT, local_hour=7.4))
+
+    def test_the_grader_and_the_send_check_agree_on_the_same_row(self):
+        # The send-time check in digest_sender computes minutes off the
+        # same helper; the two can only disagree if one stops calling it.
+        import inspect
+        import digest_sender
+        src = inspect.getsource(digest_sender.DigestSender._one_brain_conform_to_standard)
+        assert '_ls.reference_hour(' in src and '_ls.parse_slots(' in src
+        ref = ls.reference_hour(7.67, [(7, 0)])
+        minutes = int(round(ref * 60))
+        assert minutes == 420
+        assert ls.GRACE_WITH_SLOT_HOURS * 60 == 15

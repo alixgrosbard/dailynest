@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, date, timezone
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
+from calendar_dates import calendar_interval
 from urllib.parse import quote as url_quote, quote_plus as url_quote_plus
 
 EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
@@ -402,6 +403,7 @@ from digest_qa_checks import (GMAIL_CLIP_HTML_BYTES,
                               FINAL_BYTE_BUDGET as _FINAL_BYTE_BUDGET,
                               HARD_FIT_CEILING as _HARD_FIT_CEILING)
 import letter_fit as _letter_fit
+import row_origin as _row_origin_mod
 from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
@@ -1446,6 +1448,30 @@ def verify_hidden_review_token(user_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+# The letter's visible unsubscribe anchor, whatever host the renderer printed
+# and whatever case or spacing its inline style used. The one-brain footer
+# prints `color:#8A8A94` and the older v2 footer `color:#8a8a94`; the swap used
+# to match one exact lowercase string, so a co-parent's copy of the one-brain
+# letter kept the account holder's dead link (Oct 7 2026) while the plain-text
+# part, appended unconditionally, carried the right one. Match the anchor by
+# what it IS (an <a> to a bare /unsubscribe whose label is "Unsubscribe"),
+# keep every attribute the renderer wrote, and change only the href and,
+# for a co-parent, the label.
+_LETTER_UNSUB_ANCHOR_RE = re.compile(
+    r"""<a\b(?P<pre>[^>]*?)\bhref\s*=\s*(?P<q>["'])"""
+    r"""(?:https?://[^"'?#\s]*)?/unsubscribe/?(?P=q)"""
+    r"""(?P<post>[^>]*)>\s*Unsubscribe\s*</a>""",
+    re.IGNORECASE)
+_LETTER_V1_MANAGE_ANCHOR_RE = re.compile(
+    r"""<a\b(?P<pre>[^>]*?)\bhref\s*=\s*(?P<q>["'])"""
+    r"""https?://(?:www\.)?dailynest\.io/settings/?(?P=q)"""
+    r"""(?P<post>[^>]*)>\s*Manage preferences or unsubscribe\s*</a>""",
+    re.IGNORECASE)
+_LETTER_UNSUB_TEXT_LINE_RE = re.compile(
+    r"^(?P<label>[ \t]*Unsubscribe:[ \t]*)https?://\S*?/unsubscribe/?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE)
+
+
 def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
                                        unsub_url: str):
     """Rewrite the in-body Unsubscribe footer for a DIGEST RECIPIENT's copy.
@@ -1462,6 +1488,11 @@ def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
     RECIPIENT_UNSUBSCRIBE_ENABLED is on, so the account holder's copy is never
     touched. Returns (html, text).
 
+    The anchor is found by shape (see _LETTER_UNSUB_ANCHOR_RE), not by one exact
+    string: the one-brain letter prints its footer in a different case than the
+    older v2 footer, and a miss here leaves the co-parent's HTML with the
+    holder's dead link while the text part still gets the right one.
+
     Fully fail-open: any error, empty input, or an unrecognized footer shape
     returns the inputs UNCHANGED. A missed swap costs the recipient the body
     link (they still have the header link); it must never break a send.
@@ -1469,38 +1500,57 @@ def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
     if not unsub_url:
         return html, text
     try:
-        base = (base_url or 'https://dailynest.io').rstrip('/')
+        safe_url = html_escape_attr(unsub_url)
         out_html = html
         if isinstance(out_html, str) and out_html:
-            # v2 footer (every live digest): the quiet standalone line.
-            out_html = out_html.replace(
-                f'<a href="{base}/unsubscribe" '
-                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
-                f'<a href="{unsub_url}" '
-                'style="color:#8a8a94;text-decoration:none;">'
-                'Unsubscribe from this digest</a>',
-            )
+            # v2 / one-brain footer (every live digest): the quiet line.
+            out_html = _LETTER_UNSUB_ANCHOR_RE.sub(
+                lambda m: (f'<a{m.group("pre")}href={m.group("q")}{safe_url}'
+                           f'{m.group("q")}{m.group("post")}>'
+                           'Unsubscribe from this digest</a>'),
+                out_html)
             # v1 fallback footer (only renders if the v2 assembly raised).
             # Points at /settings, which needs the holder's login.
-            out_html = out_html.replace(
-                '<a href="https://dailynest.io/settings" '
-                'style="color: #C7C7CC; text-decoration: underline;">'
-                'Manage preferences or unsubscribe</a>',
-                f'<a href="{unsub_url}" '
-                'style="color: #C7C7CC; text-decoration: underline;">'
-                'Unsubscribe from this digest</a>',
-            )
+            out_html = _LETTER_V1_MANAGE_ANCHOR_RE.sub(
+                lambda m: (f'<a{m.group("pre")}href={m.group("q")}{safe_url}'
+                           f'{m.group("q")}{m.group("post")}>'
+                           'Unsubscribe from this digest</a>'),
+                out_html)
         out_text = text
-        if isinstance(out_text, str) and out_text:
-            # The text part has no unsubscribe line at all today; give the
-            # recipient one rather than leaving plain-text readers stranded.
-            out_text = out_text + (
-                f"\n\nStop receiving this digest: {unsub_url}\n"
-            )
+        if isinstance(out_text, str) and out_text and unsub_url not in out_text:
+            # The one-brain text already ends with the holder's bare
+            # `Unsubscribe: <base>/unsubscribe`; that line becomes the
+            # recipient's own. Older text parts have none, so one is added.
+            swapped = _LETTER_UNSUB_TEXT_LINE_RE.sub(
+                lambda m: f"Stop receiving this digest: {unsub_url}", out_text)
+            if swapped == out_text:
+                swapped = out_text + (
+                    f"\n\nStop receiving this digest: {unsub_url}\n")
+            out_text = swapped
         return out_html, out_text
     except Exception as e:
         print(f"[digest] recipient unsub footer skipped (non-fatal): {e}")
         return html, text
+
+
+def html_escape_attr(value: str) -> str:
+    """An href value safe to place inside a quoted attribute. The signed links
+    are plain ASCII with a bare `&` between parameters, exactly as the
+    letter has always printed them, so only a quote or angle bracket (never
+    present in a real link) is neutralised."""
+    return (value or '').replace('"', '%22').replace("'", '%27') \
+        .replace('<', '%3C').replace('>', '%3E')
+
+
+def _letter_unsubscribe_headers(target: str) -> dict:
+    """List-Unsubscribe headers for one recipient's copy of the letter.
+
+    `target` is the recipient's signed link (account holder, co-parent, or
+    another account on the send). The RFC 8058 one-click marker rides only on
+    a signed link: it is a POST the target must be able to verify, and
+    /settings or a bare page cannot."""
+    from email_service import unsubscribe_headers
+    return unsubscribe_headers(target)
 
 
 def cancel_anytime_footer_html(base_url: str) -> str:
@@ -1549,6 +1599,9 @@ def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
     instead, so the two never cross: a recipient must never receive a link
     keyed to the holder's user_id. Returns (html, text).
 
+    Like the recipient swap, the anchor is matched by shape so the one-brain
+    footer (`#8A8A94`) and the older v2 footer (`#8a8a94`) both take it.
+
     Fully fail-open: any error, empty input, or an unrecognized footer shape
     returns the inputs UNCHANGED. A missed swap leaves today's broken link,
     which is bad but survivable; it must never break a send.
@@ -1556,25 +1609,24 @@ def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
     if not unsub_url:
         return html, text
     try:
-        base = (base_url or 'https://dailynest.io').rstrip('/')
+        safe_url = html_escape_attr(unsub_url)
         out_html = html
         if isinstance(out_html, str) and out_html:
-            # v2 footer (every live digest): the quiet standalone line. Only
-            # the Unsubscribe href changes. "Cancel anytime" sits next to it
-            # and is a different URL (/settings/account), so this swap
+            # Only the Unsubscribe href changes. "Cancel anytime" sits next to
+            # it and is a different URL (/settings/account), so this swap
             # leaves it alone.
-            out_html = out_html.replace(
-                f'<a href="{base}/unsubscribe" '
-                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
-                f'<a href="{unsub_url}" '
-                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
-            )
+            out_html = _LETTER_UNSUB_ANCHOR_RE.sub(
+                lambda m: (f'<a{m.group("pre")}href={m.group("q")}{safe_url}'
+                           f'{m.group("q")}{m.group("post")}>Unsubscribe</a>'),
+                out_html)
         out_text = text
-        if isinstance(out_text, str) and out_text:
-            # The text part carries no unsubscribe line at all today.
-            out_text = out_text + (
-                f"\n\nManage or stop these emails: {unsub_url}\n"
-            )
+        if isinstance(out_text, str) and out_text and unsub_url not in out_text:
+            swapped = _LETTER_UNSUB_TEXT_LINE_RE.sub(
+                lambda m: f"{m.group('label')}{unsub_url}", out_text)
+            if swapped == out_text:
+                swapped = out_text + (
+                    f"\n\nManage or stop these emails: {unsub_url}\n")
+            out_text = swapped
         return out_html, out_text
     except Exception as e:
         print(f"[digest] holder unsub footer skipped (non-fatal): {e}")
@@ -1734,23 +1786,21 @@ def _gcal_url(title: str, start: str, end: str = None, description: str = None,
 
     # Format dates — Google expects YYYYMMDD for all-day, YYYYMMDDTHHmmSS for timed
     try:
-        start_clean = start.strip()[:10]  # "2026-04-24"
-        if all_day or ':' not in start:
-            # All-day: dates=YYYYMMDD/YYYYMMDD (end is exclusive, so +1 day)
-            s = start_clean.replace('-', '')
-            if end:
-                e = end.strip()[:10].replace('-', '')
-            else:
-                # Single-day: end = start + 1 day
-                dt = datetime.strptime(start_clean, '%Y-%m-%d')
-                e = (dt + timedelta(days=1)).strftime('%Y%m%d')
-            params['dates'] = f"{s}/{e}"
+        # One interval rule for every calendar path (calendar_dates): an
+        # all-day item, or a camp with a start clock and only a last DATE,
+        # is an all-day span through the day after its last day; an explicit
+        # end clock (an overnight event included) is kept as written.
+        _iv = calendar_interval(start, end, all_day)
+        if _iv.all_day:
+            # dates=YYYYMMDD/YYYYMMDD (Google reads the end as exclusive)
+            params['dates'] = (f"{_iv.start.replace('-', '')}/"
+                               f"{_iv.end.replace('-', '')}")
         else:
             # Timed event
             dt_start = _parse_gcal_datetime(start)
             try:
-                dt_end = (_parse_gcal_datetime(end)
-                    if end and ':' in end else None)
+                dt_end = (_parse_gcal_datetime(_iv.end)
+                    if _iv.end else None)
             except (TypeError, ValueError):
                 dt_end = None
             if dt_end is None:
@@ -5051,6 +5101,7 @@ class DigestSender:
             # timed releaser from mailing unreviewed bytes; the existing
             # freeze drawer can inspect and edit the exact snapshot.
             release_at = (_dt.now(_tz.utc) + _td(days=365)).isoformat()
+            from account_boundary import ownership_proof
             meta = {
                 'release_at': release_at,
                 'source_contract_hold': True,
@@ -5058,6 +5109,12 @@ class DigestSender:
                 'email_count': int(email_count or 0),
                 'items_count': self._body_true_items_count(parsed_data),
                 'base_subject': (subject or '').strip() or None,
+                # The send path already refused a missing or foreign
+                # owner. Keep that evidence so a later release can
+                # check it again instead of mailing a snapshot that
+                # never recorded who the rows belong to.
+                'account_ownership': ownership_proof(
+                    self.user_id, parsed_data),
             }
             hold_id = self.db.replace_held_digest(
                 self.user_id, user.get('email') or '',
@@ -5076,10 +5133,39 @@ class DigestSender:
             raise RuntimeError(
                 'source controls unavailable: hold_store_failed') from hold_error
 
+    def _without_stopped_partner_copies(self, to_emails):
+        """Drop the address of a household partner who stopped THEIR OWN copy
+        (users.digest_copy_stopped_at). Only that address goes; the account
+        holder's copy, every co-parent and the rest of the household still get
+        the letter. Fail-open: any error, or a result that would leave nobody,
+        keeps the list as it was."""
+        try:
+            holder = ''
+            try:
+                holder = ((self.db.get_user(self.user_id) or {})
+                          .get('email') or '').strip().lower()
+            except Exception:
+                holder = ''
+            kept = []
+            for addr in to_emails or []:
+                key = (addr or '').strip().lower()
+                if (key and key != holder
+                        and self.db.digest_copy_stopped_for_email(key) is True):
+                    print(f"[digest] {key} stopped their own copy; "
+                          f"skipping that address only")
+                    continue
+                kept.append(addr)
+            return kept or to_emails
+        except Exception as e:  # noqa: BLE001
+            print(f"[digest] stopped-copy filter skipped (non-fatal): {e}")
+            return to_emails
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+        if not dry_run:
+            to_emails = self._without_stopped_partner_copies(to_emails)
         self._horizon_empty_skipped = False
 
         self._anchor_live_ledger_render_clock(parsed_data)
@@ -5253,6 +5339,9 @@ class DigestSender:
         if self._one_brain_horizon_empty(parsed_data):
             self._horizon_empty_skipped = True
             if getattr(self, '_freeze_park', None):
+                # Same ownership rule as a letter that will be mailed.
+                # An empty marker is still a snapshot with this account's name.
+                self._refuse_foreign_letter(parsed_data)
                 try:
                     self._park_horizon_empty_marker(
                         to_emails, parsed_data, email_count,
@@ -5385,6 +5474,10 @@ class DigestSender:
         except Exception as _mf_err:
             print(f"[manifest] build skipped (non-fatal): {_mf_err}")
 
+        # Measurement only (row_origin.py): which sources made the rows
+        # that actually printed in this letter. Counts, never titles.
+        _row_origin_mod.log_printed(self.user_id, base_html)
+
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
         # CATASTROPHIC verdict the digest is HELD (persisted + founder
@@ -5500,12 +5593,17 @@ class DigestSender:
             if (_fz or _must_park) and not dry_run and self.db and self.user_id:
                 if not _fz:
                     raise RuntimeError('park stamp missing')
+                # Before any deliverable snapshot. This branch returns
+                # before the mail-provider check, so a missing or foreign
+                # owner must stop the park itself.
+                self._refuse_foreign_letter(parsed_data)
                 import json as _fz_json
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
                     (parsed_data or {}).get('_letter_ledger_live'))
                 _fz_items = self._body_true_items_count(parsed_data)
-                _fz_meta = _fz_json.dumps({
+                from account_boundary import ownership_proof
+                _fz_meta = {
                     'release_at': _fz.get('release_at'),
                     'founder_test': bool(_fz.get('founder_test')),
                     'email_count': email_count,
@@ -5521,7 +5619,10 @@ class DigestSender:
                     'letter_ledger_manifest': (
                         parsed_data.get('_letter_ledger_manifest')
                         if _fz_is_advance else None),
-                })
+                    'account_ownership': ownership_proof(
+                        self.user_id, parsed_data),
+                }
+                _fz_meta = _fz_json.dumps(_fz_meta)
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
@@ -5529,6 +5630,18 @@ class DigestSender:
                 # unsupported source controls before the hold CAS so a legacy
                 # or manually mutated raw Gmail link cannot be persisted.
                 _source_contract_diagnostics = []
+                try:
+                    from source_delivery_contract import neutralize_source_controls
+                    _neutral_html, _neutral_codes = neutralize_source_controls(
+                        base_html, owner_id=self.user_id, db=self.db,
+                        base_url=self.base_url)
+                    if _neutral_codes:
+                        print(f'[source-contract] disabled {len(_neutral_codes)} '
+                              f'unprovable source control(s) before park '
+                              f'(user={self.user_id}, codes={_neutral_codes})')
+                        base_html = _neutral_html
+                except Exception as _neutral_err:  # noqa: BLE001
+                    print(f'[source-contract] pre-park disable skipped: {_neutral_err}')
                 try:
                     from source_delivery_contract import assert_source_controls
                     assert_source_controls(
@@ -5607,6 +5720,9 @@ class DigestSender:
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
+            from account_boundary import ForeignAccountItem
+            if isinstance(_fz_err, ForeignAccountItem):
+                raise
             _must_park = bool(getattr(self, '_freeze_must_park', False))
             _prebuild = False
             try:
@@ -5710,11 +5826,32 @@ class DigestSender:
                       f'(notice suppressed): {_bc_claim_err}')
         _briefing_frozen_html = base_html
         _briefing_frozen_text = base_text
+        # Ownership is the last check before the mail provider. The letter
+        # is already rendered, so this sees the rows that would actually
+        # go out. A missing owner is a block, not a guess.
+        self._refuse_foreign_letter(parsed_data)
         # This is the final normal-send boundary. It intentionally sits after
         # editor, contract, and change-notice mutations, immediately before
         # the provider send loop. The older digest safety gate is advisory and
         # fail-open, so this independent source contract is fail-closed.
         _source_contract_diagnostics = []
+        # A See email control PROVEN bad (too long, not ours) is disabled in
+        # place, the same rewrite the releaser applies to a parked letter, so
+        # one bad button never withholds the whole letter. Controls that could
+        # not be checked are left as they are and still hold below.
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _neutral_html, _neutral_codes = neutralize_source_controls(
+                _briefing_frozen_html, owner_id=self.user_id, db=self.db,
+                base_url=self.base_url)
+            if _neutral_codes:
+                print(f'[source-contract] disabled {len(_neutral_codes)} '
+                      f'unprovable source control(s) before send '
+                      f'(user={self.user_id}, codes={_neutral_codes})')
+                _briefing_frozen_html = _neutral_html
+                base_html = _neutral_html       # the send loop mails base_html
+        except Exception as _neutral_err:  # noqa: BLE001
+            print(f'[source-contract] pre-send disable skipped: {_neutral_err}')
         try:
             from source_delivery_contract import assert_source_controls
             assert_source_controls(
@@ -5953,6 +6090,36 @@ class DigestSender:
                                 apply_holder_unsubscribe_footer(
                                     html_to_send, text_to_send,
                                     self.base_url, _hu))
+                else:
+                    # An address that is neither this sender's account holder
+                    # nor a digest_recipients row (a household member, or a
+                    # row that lost its id). It still gets a link that works
+                    # for THAT address: their own account's or their one
+                    # recipient row's. Never the holder's token.
+                    from email_service import unsubscribe_url_for_email
+                    _ou = unsubscribe_url_for_email(
+                        _addr, base_url=self.base_url)
+                    if (_ou and 't=' in _ou
+                            and '/unsubscribe/address' not in _ou):
+                        # &a=digest: this press stops THEIR copy of the
+                        # letter. For a household partner the route turns it
+                        # into a stop of their own address only, never the
+                        # primary's letter.
+                        _unsub_target = (
+                            _ou if '/unsubscribe/recipient' in _ou
+                            else _ou + '&a=digest')
+                        if '/unsubscribe/recipient' in _ou:
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send,
+                                    self.base_url, _ou))
+                            html_to_send = strip_holder_cancel_footer(
+                                html_to_send, self.base_url)
+                        else:
+                            html_to_send, text_to_send = (
+                                apply_holder_unsubscribe_footer(
+                                    html_to_send, text_to_send,
+                                    self.base_url, _ou))
             except Exception as _unsub_err:
                 print(f"[digest] recipient unsub-url skipped (non-fatal): "
                       f"{_unsub_err}")
@@ -6130,10 +6297,7 @@ class DigestSender:
                     subject=subject_to_send,
                     html_body=html_to_send,
                     text_body=text_to_send,
-                    extra_headers={
-                        'List-Unsubscribe': f'<{_unsub_target}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    },
+                    extra_headers=_letter_unsubscribe_headers(_unsub_target),
                     idempotency_key=idem_key,
                 )
                 # Capture the Resend message_id for the FIRST recipient
@@ -6212,6 +6376,7 @@ class DigestSender:
         related event is beyond the selected horizon.
         """
         today = self._v2_now_local().date()
+        parsed_data = self._one_brain_resolve_undated(parsed_data, today)
         projected = one_brain_render_projection(parsed_data, today)
         self._render_horizon_days = projected['_render_horizon_days']
         self._render_horizon_source_count = projected[
@@ -6219,6 +6384,109 @@ class DigestSender:
         self._render_horizon_deferred_count = projected[
             '_render_deferred_row_count']
         return self._one_brain_conform_to_standard(projected, today)
+
+    def _one_brain_resolve_undated(self, parsed_data: Dict, today) -> Dict:
+        """An event with no day is never left to a "Date to confirm"
+        heading when the letter or the family's published calendar knows its
+        date (founder 2026-10-06: "we should know those dates").
+
+        Runs on the full letter BEFORE the 30/60/90 window, so a row that
+        is the same fact as one the window leaves out leaves with it:
+
+        1. an undated event that is the same fact as a dated row folds into
+           the dated row (``letter_standard.fold_undated_into_dated``);
+        2. an undated school closure that matches a published-calendar row
+           folds into it, or, when that row is not in the letter, takes its
+           dates from the family's stored calendar
+           (``letter_standard.fold_undated_closure_into_calendar``).
+
+        Render-local: no store write. Fail-open to the letter as it was.
+        Kill switch UNDATED_FOLD (unset = ON, `0` = off). Cached per letter
+        object so every surface agrees and the store is read at most once."""
+        try:
+            import letter_standard as _ls
+            import row_hygiene as _rh
+            if not isinstance(parsed_data, dict) or not _ls.undated_fold_enabled():
+                return parsed_data
+            cached = getattr(self, '_undated_resolution', None)
+            if cached and cached[0] is parsed_data:
+                return cached[1]
+            events = parsed_data.get('events') or []
+            visible = [e for e in events
+                       if isinstance(e, dict) and self._one_brain_row_is_visible(e)]
+            result = parsed_data
+            if visible and any(not _rh.row_date(e, 'event') for e in visible):
+                result = self._one_brain_fold_undated(
+                    parsed_data, events, visible, today)
+            self._undated_resolution = (parsed_data, result)
+            return result
+        except Exception as e:
+            print(f'[one-brain] undated resolution skipped (non-fatal): {e}')
+            return parsed_data
+
+    def _one_brain_fold_undated(self, parsed_data, events, visible, today):
+        import letter_standard as _ls
+        import row_hygiene as _rh
+        try:
+            family = ((self.db.get_user_children(self.user_id) or [])
+                      if self.db and self.user_id else [])
+        except Exception:
+            family = []
+        kid_names = [str(c.get('name') or '').strip() for c in family
+                     if str(c.get('name') or '').strip()]
+        org_names = _rh.org_names_from_children(family)
+        after, pairs = _ls.fold_undated_into_dated(visible, kid_names, org_names)
+        # Pass 1: the letter's own published-calendar rows.
+        import schedule_change_lead as _scl
+        published = [e for e in after if _scl._published_calendar_row(e)]
+        if published:
+            after, closure_pairs = _ls.fold_undated_closure_into_calendar(
+                after, published, family)
+            pairs = list(pairs) + list(closure_pairs)
+        import school_calendar as _sc
+        _sc_closure = _sc._PUBLISHED_CLOSURE_RE
+        # Pass 2: a closure still undated takes its dates from the stored
+        # calendar when the letter does not carry that row.
+        left = [e for e in after
+                if not _rh.row_date(e, 'event') and not _rh.is_curated(e)
+                and _sc_closure.search(_ls._closure_title(e))]
+        if left and self.db and self.user_id:
+            stored = self._one_brain_stored_closure_rows(today)
+            if stored:
+                after, more = _ls.fold_undated_closure_into_calendar(
+                    after, stored, family)
+                pairs = list(pairs) + list(more)
+        kept_ids = {id(e) for e in after}
+        gone = {id(e) for e in visible if id(e) not in kept_ids}
+        for row, kept in pairs:
+            print(f"[one-brain] undated row folded: "
+                  f"{str(row.get('title') or '')[:70]!r} into "
+                  f"{str(kept.get('title') or '')[:70]!r} "
+                  f"({str(kept.get('date') or '')[:10]})")
+        if not gone:
+            return parsed_data
+        return dict(parsed_data,
+                    events=[e for e in events if id(e) not in gone])
+
+    def _one_brain_stored_closure_rows(self, today):
+        """The family's stored published school-closure rows from today on
+        (read once per sender), or []."""
+        cached = getattr(self, '_stored_closure_rows', None)
+        if cached is not None and cached[0] == today:
+            return cached[1]
+        rows = []
+        try:
+            import school_calendar as _sc
+            rows = self.db.get_school_calendar_events_for_user(
+                self.user_id, start=today.isoformat(),
+                end=(today + timedelta(days=400)).isoformat(),
+                kinds=sorted(_sc.STRUCTURE_KINDS)) or []
+            rows = [r for r in rows if isinstance(r, dict)]
+        except Exception as e:
+            print(f'[one-brain] stored closure read skipped (non-fatal): {e}')
+            rows = []
+        self._stored_closure_rows = (today, rows)
+        return rows
 
     def _one_brain_conform_to_standard(self, projected: Dict, today) -> Dict:
         """THE LETTER STANDARD at the source (docs/LETTER_STANDARD.md,
@@ -6264,18 +6532,20 @@ class DigestSender:
                         explicit_minute=getattr(self, '_evening_letter_slot_minute', None))
             except Exception:
                 evening, slot = False, None
-            ref = None          # minutes after midnight the letter lands
+            ref = None          # minutes after midnight, the reference clock
+            grace_min = int(round(_ls.grace_hours(None) * 60))
             try:
                 landing = self._letter_standard_local_hour()
                 if landing is not None:
-                    ref = int(round(float(landing) * 60))
+                    # The SAME reference clock the nightly grader uses
+                    # (letter_standard.reference_hour, by name): the
+                    # family's own slot when the letter lands within two
+                    # hours after it, else the landing hour.
                     user_obj = (self.db.get_user(self.user_id)
                                 if self.db and self.user_id else None)
-                    from digest_recovery import slot_times as _slot_times
-                    before = [h * 60 + m for h, m in (_slot_times(user_obj or {}) or [])
-                              if 0 <= ref - (h * 60 + m) <= 120]
-                    if before:
-                        ref = max(before)
+                    slots = _ls.parse_slots((user_obj or {}).get('digest_time'))
+                    ref = int(round(float(_ls.reference_hour(landing, slots)) * 60))
+                    grace_min = int(round(_ls.grace_hours(slots) * 60))
             except Exception:
                 ref = None
 
@@ -6301,7 +6571,7 @@ class DigestSender:
                     if clock is None:
                         clock = _el._parse_clock(str(item.get('date') or ''))
                     if clock is not None and ref is not None and (
-                            clock[0] * 60 + clock[1] + _el.GRACE_MINUTES < ref):
+                            clock[0] * 60 + clock[1] + grace_min < ref):
                         return 'already_happened'
                     if clock is None and evening and slot:
                         return 'evening_is_about_tomorrow'
@@ -6332,9 +6602,11 @@ class DigestSender:
                     dropped.append((why, item.get('title')))
                 else:
                     events.append(item)
+            from letter_date_repair import window_has_closed as _window_closed
             for item in projected.get('action_items') or []:
                 if (isinstance(item, dict)
-                        and _rh.is_stale_todo(item, today_iso)):
+                        and (_rh.is_stale_todo(item, today_iso)
+                             or _window_closed(item, today))):
                     dropped.append(('nothing_past', item.get('task')))
                 else:
                     actions.append(item)
@@ -6419,6 +6691,9 @@ class DigestSender:
             'letter_ledger_manifest': parsed_data.get(
                 '_letter_ledger_manifest'),
         }
+        from account_boundary import ownership_proof
+        meta['account_ownership'] = ownership_proof(
+            self.user_id, parsed_data)
         user = self.db.get_user(self.user_id) or {}
         if not meta['slot_at'] and not meta['founder_test']:
             raise RuntimeError('horizon-empty marker has no intended slot')
@@ -6465,10 +6740,17 @@ class DigestSender:
                     self._v2_now_local().date())
             except Exception:
                 _past_breaks = set()
+            _raw_parsed = parsed_data
             parsed_data = self._one_brain_render_projection(parsed_data)
             if self._one_brain_sunday_planning_active():
                 _first = self._v2_first_name() or 'there'
                 return f"The week ahead, {_first}."
+            if self._clean_letter_active():
+                # CLEAN LETTER: the subject leads only with a row the
+                # letter prints (clean_letter.py).
+                _lead = self._clean_letter_subject_lead(_raw_parsed)
+                return ('DailyNest: ' + _lead[:90] if _lead
+                        else 'DailyNest: Your daily briefing')
             # A cancellation or schedule change in the next week IS the
             # subject (Jen Himmel 2026-10-01). Same rows the letter's top
             # section shows.
@@ -6488,6 +6770,8 @@ class DigestSender:
             except Exception as _change_error:
                 print(f'[schedule-change] subject skipped (non-fatal): {_change_error}')
             must = []
+            _letter_events = [item for item in (parsed_data.get('events') or [])
+                              if self._one_brain_row_is_visible(item)]
             for kind, key in (('event', 'events'),
                               ('action', 'action_items')):
                 for item in parsed_data.get(key) or []:
@@ -6500,9 +6784,12 @@ class DigestSender:
                     if title:
                         day = str(item.get(
                             'date' if kind == 'event' else 'deadline') or '9999')
-                        must.append((day, title))
+                        must.append((self._subject_planned_off(
+                            kind, item, _letter_events), day, title))
             if must:
-                lead = sorted(must, key=lambda row: row[0])[0][1]
+                # A planned day off (a holiday, a PD day) is never the
+                # subject while anything else could be (2026-10-09).
+                lead = sorted(must, key=lambda row: (row[0], row[1]))[0][2]
                 return 'DailyNest: ' + lead[:90]
             return 'DailyNest: Your daily briefing'
         if getattr(self, '_use_v2_layout', False):
@@ -6613,12 +6900,38 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
 
+    def _refuse_foreign_letter(self, parsed_data):
+        """Stop the send unless every final row names this account.
+
+        Called once the letter has been rendered, immediately before the
+        mail provider. A row with no owner, the wrong owner, or two
+        owners is logged and ForeignAccountItem is raised. Nothing here
+        writes an owner onto a row.
+        """
+        from account_boundary import screen_items, screen_parsed
+        recipient = str(getattr(self, 'user_id', None) or '').strip()
+        if not recipient:
+            return parsed_data
+        screen_parsed(recipient, parsed_data or {}, surface='letter')
+        rendered = []
+        for pair in getattr(self, '_v2_rendered_op_items', None) or []:
+            item = (pair[1] if isinstance(pair, (list, tuple)) and len(pair) >= 2
+                    else pair)
+            if isinstance(item, dict):
+                rendered.append(item)
+        if rendered:
+            screen_items(recipient, rendered, surface='letter')
+        return parsed_data
+
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
                 rendered_html = self._generate_html_v2(parsed_data, email_count)
                 return self._briefing_changes_finalize(rendered_html)[0]
             except Exception as e:
+                from account_boundary import ForeignAccountItem
+                if isinstance(e, ForeignAccountItem):
+                    raise
                 if (parsed_data or {}).get('_one_brain_two_layer'):
                     print(f'[one-brain] HTML render failed; refusing legacy '
                           f'fallback: {e}')
@@ -7183,11 +7496,13 @@ class DigestSender:
             source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">See email</a>'
         elif source_subject:
-            # Fallback: Gmail search by subject (when no gmail_id was captured)
-            from urllib.parse import quote
-            search_query = quote(f'subject:({source_subject})')
-            gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
-            source_link = f'<a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a>'
+            # No gmail_id was captured: our server searches her Gmail for the
+            # subject and opens the match (a Gmail #search link opens the
+            # inbox on a phone). A preview with no family, or no signing
+            # secret, keeps the plain Gmail search.
+            find_url = self._v2_gmail_search_url({'source_subject': source_subject})
+            source_link = (f'<a href="{_esc(find_url)}" style="color: #AEAEB2; font-size: 11px; '
+                           f'text-decoration: underline;">See email</a>') if find_url else ''
         else:
             source_link = ''
 
@@ -7266,6 +7581,15 @@ class DigestSender:
             'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
             'Date to confirm': [], 'To do': [],
         }
+        # THE CLEAN LETTER (founder 2026-10-05, clean_letter.py): every
+        # printed item important, printed once. Four accounts, default on
+        # for them only; every other family is byte-identical.
+        _clean = self._clean_letter_active()
+        _kid_names, _org_names = [], []
+        _restated_todos = []
+        # An event row is always an event: only a to-do can be prep, so a
+        # writer event titled like an instruction ("Dress Rehearsal for the
+        # Fall Play", "Field Day: wear sneakers") is never turned into one.
 
         def _clock_rank(item):
             value = str(item.get('time') or '').strip()
@@ -7291,8 +7615,11 @@ class DigestSender:
                 _family = []
             _kid_names = [str(c.get('name') or '').strip() for c in _family
                           if str(c.get('name') or '').strip()]
-            _org_names = sorted({str(c.get('school') or '').strip() for c in _family
-                                 if str(c.get('school') or '').strip()})
+            import row_hygiene as _rh_orgs
+            # The registered schools, plus which kid attends which, so the
+            # one-fact passes can prove "Mason: picture day" and "PS 267:
+            # Picture Day" are one row for a kid registered at PS 267.
+            _org_names = _rh_orgs.org_names_from_children(_family)
             _events = [item for item in (parsed_data.get('events') or [])
                        if self._one_brain_row_is_visible(item)]
             _actions = [item for item in (parsed_data.get('action_items') or [])
@@ -7303,9 +7630,15 @@ class DigestSender:
             # published break leave, a row whose time was replaced leaves,
             # and the standard's one_fact_one_row folds the rest.
             import letter_standard as _ls_render
+            self._weekly_held = []
             _events, _actions, _dropped = _ls_render.one_fact_one_row(
                 _events, _actions, _kid_names, _org_names)
             _gone_ids = {id(_g) for _g, _k in _dropped}
+            # A weekly class prints once; the later weeks are listed
+            # invisibly so carry_forward brings each back as its day nears.
+            self._weekly_held = [('event', _g, 'weekly_series')
+                                 for _g, _k in _dropped
+                                 if isinstance(_k, dict) and _k.get('_weekly_series')]
             if any(id(_a) in _gone_ids
                    for _a in (parsed_data.get('action_items') or [])):
                 parsed_data = dict(parsed_data, action_items=_actions)
@@ -7357,16 +7690,92 @@ class DigestSender:
             _layout_v2 = _todo_layout.layout_v2_enabled()
         except Exception:
             _layout_v2 = False
+        if _clean:
+            # The clean letter is the to-dos-at-the-bottom layout.
+            _layout_v2 = True
         if _layout_v2:
             _moved = []
             for _event in context_events:
                 _nested = _event.pop('_context_actions', None) or []
                 _event.pop('_context_promoted', None)
-                _prep = [a for a in _nested if not _todo_layout.is_real_ask(a)]
-                _moved.extend(a for a in _nested if _todo_layout.is_real_ask(a))
+                # A to-do the same-fact judge read as only preparing for this
+                # event (`_judged_prep`: "pack the white jersey") nests here
+                # but is a gray line only when it is not a real ask. Belt and
+                # braces: a payment, hand-in or RSVP keeps its Done button and
+                # its date as a To do row whatever a model said.
+                if _clean:
+                    # Clean letter: a to-do that is pure prep or homework
+                    # (bring, wear, pack, return library books, study) is
+                    # the gray line under its event, and one that only
+                    # restates its event ("Complete ELA Unit 1 Test") says
+                    # nothing new; everything else, a must-know to-do
+                    # included, is a To do row. The gray ones are kept on
+                    # the event so the clean letter can still print one due
+                    # today or tomorrow if the event itself does not print.
+                    import clean_letter as _clean_letter
+                    _prep = [a for a in _nested
+                             if _clean_letter.is_holdback(a)
+                             or (not _clean_letter.is_must_know(a)
+                                 and not _clean_letter.is_real_ask(a)
+                                 and _clean_letter.restates_event(
+                                     a, _event, _kid_names))]
+                    _asks = [a for a in _nested
+                             if not any(a is p for p in _prep)]
+                    # A to-do due before its event's day (due today or
+                    # tomorrow, or just overdue) would only show as a gray
+                    # line on the event's day, after it is due: it is a To
+                    # do row, whatever it restates.
+                    _early = [a for a in _prep
+                              if _clean_letter.due_before_event(
+                                  a, _event, today)]
+                    _prep = [a for a in _prep
+                             if not any(a is e for e in _early)]
+                    _moved.extend(_asks)
+                    _moved.extend(_early)
+                    _event.pop('_clean_prep_actions', None)
+                    if _prep:
+                        _event['_clean_prep_actions'] = list(_prep)
+                    _restated_todos.extend(
+                        a for a in _prep
+                        if _clean_letter.restates_event(a, _event, _kid_names))
+                    _prep = [a for a in _prep
+                             if not _clean_letter.restates_event(
+                                 a, _event, _kid_names)]
+                else:
+                    _prep = [a for a in _nested
+                             if not _todo_layout.is_real_ask(a)]
+                    _moved.extend(a for a in _nested
+                                  if _todo_layout.is_real_ask(a))
+                    # A prep to-do due today, tomorrow or just overdue,
+                    # earlier than its event's day, is a dated To do (in
+                    # one place only, not also the gray line): the line
+                    # has no date, so the deadline would be lost
+                    # (founder 2026-10-06). Dates and the link only.
+                    try:
+                        _early = [a for a in _prep
+                                  if _todo_layout.prep_needs_own_row(
+                                      a, _event, today)]
+                    except Exception:
+                        _early = []
+                    if _early:
+                        _prep = [a for a in _prep
+                                 if not any(a is e for e in _early)]
+                        _moved.extend(_early)
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
+                    # The prep to-dos behind the gray line, kept whole so
+                    # the opener can name tomorrow's prep with its source
+                    # (tomorrow_prep.py). Render-local, never persisted.
+                    _event['_prep_actions'] = list(_prep)
+                    # Measurement only (row_origin.py): the prep to-dos
+                    # folded into this event's gray line.
+                    try:
+                        import row_origin as _ro_ctx
+                        for _a in _prep:
+                            _ro_ctx.merge_origin(_event, _a)
+                    except Exception:
+                        pass
             context_actions = list(context_actions) + _moved
 
         for kind, items in (('event', context_events), ('action', context_actions)):
@@ -7468,16 +7877,61 @@ class DigestSender:
         # The bottom To do list shows the five most urgent, period (founder
         # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
         # is hidden or stored differently; the rest wait their turn.
+        _held_todos = []
+        if _clean and grouped.get('To do'):
+            # Clean letter: every to-do except pure prep and homework, due
+            # within 14 days or undated (a must-know one at any date), fed
+            # to the existing cap unchanged (it puts undated after dated).
+            # Prep or homework with no event to be the gray line under
+            # prints only when due today or tomorrow.
+            try:
+                import clean_letter as _clean_letter
+                _all_todo = list(grouped['To do'])
+                grouped['To do'] = [
+                    (kind, item) for kind, item in _all_todo
+                    if kind == 'action'
+                    and _clean_letter.todo_prints(item, today)]
+                _held_todos = [row for row in _all_todo
+                               if not any(row[1] is kept[1]
+                                          for kept in grouped['To do'])]
+            except Exception as _clean_todo_error:
+                print(f'[clean-letter] to-do filter skipped (non-fatal): '
+                      f'{_clean_todo_error}')
+        _pre_cap_todo = list(grouped.get('To do') or [])
         try:
             import todo_cap as _todo_cap
             if (_layout_v2 and _todo_cap.enabled()
                     and grouped.get('To do')):
-                grouped['To do'] = _todo_cap.most_urgent_v2(
-                    grouped['To do'], today)
+                if _clean:
+                    # Same cap, same order; a must-know to-do the cap would
+                    # cut follows the five instead of vanishing.
+                    import clean_letter as _clean_letter
+                    grouped['To do'] = _clean_letter.cap_keeping_must_know(
+                        grouped['To do'], today, kid_names=_kid_names)
+                else:
+                    grouped['To do'] = _todo_cap.most_urgent_v2(
+                        grouped['To do'], today,
+                        is_new=self._one_brain_new_ask_predicate(),
+                        kid_names=_kid_names)
             elif _todo_cap.enabled() and grouped.get('To do'):
-                grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
+                grouped['To do'] = _todo_cap.most_urgent(
+                    grouped['To do'], kid_names=_kid_names)
         except Exception as _cap_error:
             print(f'[one-brain] to-do cap skipped (non-fatal): {_cap_error}')
+        # Name what the cap left out (2026-10-10: Lucie's lunch-guest and
+        # Mystery Reader sign-ups vanished and nothing in the log said
+        # where). Once per letter; the projection runs several times.
+        try:
+            _kept_ids = {id(item) for _k, item in grouped.get('To do') or []}
+            _cut = [str(item.get('task') or item.get('title') or '')[:80]
+                    for _k, item in _pre_cap_todo if id(item) not in _kept_ids]
+            _cut_sig = tuple(_cut)
+            if _cut and getattr(self, '_todo_cap_logged', None) != _cut_sig:
+                self._todo_cap_logged = _cut_sig
+                print(f'[todo-cap] user={self._cached_user_email or self.user_id} '
+                      f'kept={len(_kept_ids)} cut={len(_cut)} titles={_cut!r}')
+        except Exception:
+            pass
 
         # An evening letter never says "Today" (founder 2026-09-02): what is
         # left of today at the send slot is tonight's.
@@ -7485,17 +7939,134 @@ class DigestSender:
             _tonight = bool(self._evening_letter_active())
         except Exception:
             _tonight = False
+        # No "Date to confirm" heading (founder 2026-10-06: "we should know
+        # those dates"): an event still undated after the folds in
+        # _one_brain_resolve_undated prints in the ordinary full row, never
+        # dropped, in its own neutral "Also mentioned" group after every
+        # dated group and before To do. Never under Later or Further out
+        # (that implies a time it does not have), never "Date to confirm".
+        # The clean letter's shape still reads the old heading, so it keeps
+        # it.
+        _undated_tail = []
+        try:
+            import letter_standard as _ls_undated
+            if not _clean and _ls_undated.undated_fold_enabled():
+                _undated_tail = list(grouped.get('Date to confirm') or [])
+                grouped['Date to confirm'] = []
+        except Exception:
+            _undated_tail = []
         ordered = [('Tonight' if (_tonight and heading == 'Today') else heading,
                     grouped[heading]) for heading in (
             'Earlier', 'Today', 'Tomorrow', 'Later',
             _letter_fit.FURTHER_OUT_HEADING,
             'Date to confirm', 'To do') if grouped.get(heading)]
+        if _undated_tail:
+            _at = next((i for i, (h, _r) in enumerate(ordered)
+                        if h == 'To do'), len(ordered))
+            ordered.insert(_at, (_ls_undated.ALSO_MENTIONED_HEADING,
+                                 _undated_tail))
         # A cancellation or schedule change in the next week is the first
         # thing in the letter (Jen Himmel 2026-10-01: Ari's canceled
         # after-school sat second under Today). Same rows, printed once.
         import schedule_change_lead as _change_lead
-        return _change_lead.pull_to_top(ordered, today, _clock_rank,
-                                        past_topics=_past_breaks)
+        ordered = _change_lead.pull_to_top(ordered, today, _clock_rank,
+                                           past_topics=_past_breaks)
+        if _clean:
+            import clean_letter as _clean_letter
+            ordered, _clean_report = _clean_letter.shape(
+                ordered, today, _kid_names, _org_names, _clock_rank)
+            # Every to-do that does not print is listed too (the filter's
+            # and the five-item cap's), so the stored letter accounts for
+            # every row it did not show.
+            _printed_todo = {id(item) for _h, rows in ordered
+                             for _k, item in rows}
+            for _row in list(_held_todos) + [
+                    r for r in _pre_cap_todo if id(r[1]) not in _printed_todo
+            ] + [('action', a) for a in _restated_todos]:
+                if id(_row[1]) not in _printed_todo:
+                    _clean_report['held'].append(
+                        ('action', _row[1], 'todo_not_printed'))
+            self._clean_letter_report = _clean_report
+        return ordered
+
+    def _clean_letter_subject_lead(self, parsed_data: Dict) -> str:
+        """The soonest printed schedule change, else the soonest printed
+        must-know row, else ''. Same rule as the ordinary one-brain subject,
+        read off exactly the rows the clean letter prints."""
+        try:
+            sections = self._one_brain_chronological_sections(parsed_data)
+            today = self._v2_now_local().date()
+            try:
+                evening = bool(self._evening_letter_active())
+            except Exception:
+                evening = False
+            import schedule_change_lead as _change_lead
+
+            def _title(kind, item):
+                return str(item.get('title' if kind == 'event' else 'task')
+                           or '').strip()
+
+            def _day_of(kind, item):
+                return str(item.get('date' if kind == 'event' else 'deadline')
+                           or '')[:10]
+
+            if sections and _change_lead.is_heading(sections[0][0]):
+                for kind, item in sections[0][1]:
+                    # A row the second reader marked uncertain never leads.
+                    if _subject_demoted(item):
+                        continue
+                    # An evening letter is about tonight and tomorrow: an
+                    # all-day change for today has already happened.
+                    if (evening and _day_of(kind, item) == today.isoformat()
+                            and not str(item.get('time') or '').strip()):
+                        continue
+                    if _title(kind, item):
+                        return _title(kind, item)
+            must = []
+            letter_events = [item for _heading, rows in sections
+                             for kind, item in rows if kind == 'event']
+            for _heading, rows in sections:
+                for kind, item in rows:
+                    if item.get('_editorial_layer') != 'must_know':
+                        continue
+                    if _subject_demoted(item):
+                        continue
+                    if _title(kind, item):
+                        must.append((self._subject_planned_off(
+                            kind, item, letter_events),
+                            _day_of(kind, item) or '9999',
+                            _title(kind, item)))
+            if must:
+                # A planned day off leads only when nothing else can.
+                return sorted(must, key=lambda row: (row[0], row[1]))[0][2]
+        except Exception as e:
+            print(f'[clean-letter] subject lead skipped (non-fatal): {e}')
+        return ''
+
+    @staticmethod
+    def _subject_planned_off(kind, item, letter_events) -> bool:
+        """True for a planned day off (holiday, break, PD or institute day)
+        that should not be the subject while any other row can be: six of
+        twelve letters on 2026-10-09 led with one. Same rule the schedule-
+        change lead uses (schedule_change_lead.is_planned_day_off), with the
+        letter's own rows as evidence. Fail-open: an error is 'not planned',
+        the old subject."""
+        if kind != 'event':
+            return False
+        try:
+            import schedule_change_lead as _scl
+            return bool(_scl.is_planned_day_off_subject(item, letter_events))
+        except Exception:
+            return False
+
+    def _clean_letter_active(self) -> bool:
+        """THE CLEAN LETTER for this account (clean_letter.py). Fail-closed:
+        any error is the ordinary letter."""
+        try:
+            import clean_letter as _clean_letter
+            return _clean_letter.enabled_for(self._one_brain_account_email())
+        except Exception:
+            return False
 
     # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
     # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
@@ -7587,12 +8158,20 @@ class DigestSender:
             roster = self._render_children()
             day = self._one_brain_letter_day()
             hour = self._letter_standard_local_hour()
+            slots = []
+            try:
+                user_obj = (self.db.get_user(self.user_id)
+                            if self.db and self.user_id else None)
+                slots = _ls.parse_slots((user_obj or {}).get('digest_time'))
+            except Exception:
+                slots = []
             if _ls.enforce_enabled():
                 new_html, new_subject, before, after, actions = _ls.enforce(
-                    html, subject, roster, letter_day=day, local_hour=hour)
+                    html, subject, roster, letter_day=day, local_hour=hour,
+                    slots=slots)
             else:
                 before = _ls.grade(html, subject, roster, letter_day=day,
-                                   local_hour=hour)
+                                   local_hour=hour, slots=slots)
                 new_html, new_subject, after, actions = html, subject, None, []
             final = after or before
             broken = sorted({f['rule'] for f in final['findings'] if f['hard']})
@@ -7715,6 +8294,180 @@ class DigestSender:
                 print(f'[weather] park date unreadable (non-fatal): {e}')
         return local_now.date()
 
+    # ------------------------------------------------------------------
+    # SINCE YESTERDAY (2026-10-08, founder-only): what is new or changed
+    # since the last delivered letter, as one block under the weather.
+    # Deterministic, no model call, fail-open to no block. since_yesterday.py.
+    def _one_brain_since_rows(self, sections) -> list:
+        """Every (kind, item) about to print, nested to-dos included."""
+        rows = []
+        try:
+            for _title, items in sections or []:
+                for kind, item in items or []:
+                    if not isinstance(item, dict):
+                        continue
+                    rows.append((kind, item))
+                    if kind == 'event':
+                        for action in item.get('_context_actions') or []:
+                            if isinstance(action, dict):
+                                rows.append(('action', action))
+        except Exception:
+            return []
+        return rows
+
+    def _one_brain_since_yesterday_active(self) -> bool:
+        try:
+            import since_yesterday
+            return since_yesterday.enabled_for(self._cached_user_email)
+        except Exception:
+            return False
+
+    def _one_brain_since_yesterday_baseline(self):
+        """The last delivered letter's note, read once per sender."""
+        if hasattr(self, '_since_yesterday_note'):
+            return self._since_yesterday_note
+        note, since = None, None
+        try:
+            import since_yesterday
+            today_iso = self._one_brain_letter_day().isoformat()
+            sent, note = since_yesterday.baseline(
+                self.db, self.user_id, today_iso)
+            since = since_yesterday.parse_sent_at(sent)
+        except Exception as exc:
+            print(f'[since-yesterday] baseline skipped (non-fatal): {exc}')
+            note, since = None, None
+        self._since_yesterday_note = note
+        self._since_yesterday_since = since
+        return note
+
+    def _one_brain_new_ask_predicate(self):
+        """True for a to-do whose source email provably arrived after the
+        last delivered letter (the since-yesterday clock rule: no clock on
+        either side is never new). None when there is no last letter."""
+        try:
+            self._one_brain_since_yesterday_baseline()
+            since = getattr(self, '_since_yesterday_since', None)
+            if since is None:
+                return None
+            import since_yesterday
+            return lambda item: (since_yesterday.is_fresh(item, since)
+                                 and not item.get('_from_store')
+                                 and not item.get('_carried'))
+        except Exception as exc:
+            print(f'[todo-cap] new-ask clock skipped (non-fatal): {exc}')
+            return None
+
+    def _one_brain_since_yesterday_lines(self, rows) -> list:
+        if not self._one_brain_since_yesterday_active():
+            return []
+        try:
+            import since_yesterday
+            note = self._one_brain_since_yesterday_baseline()
+            if not note:
+                return []
+            own = {str(self._cached_user_email or '').lower()}
+            try:
+                user = self.db.get_user(self.user_id) if self.db else None
+                if user and user.get('email'):
+                    own.add(str(user['email']).lower())
+            except Exception:
+                pass
+            lines = since_yesterday.compare(
+                note, rows, self._one_brain_letter_day(), own_emails=own,
+                since=getattr(self, '_since_yesterday_since', None))
+            if lines:
+                print(f'[since-yesterday] user={self._cached_user_email or self.user_id} '
+                      f'lines={len(lines)} '
+                      f'kinds={",".join(line["kind"] for line in lines)}')
+            return lines
+        except Exception as exc:
+            print(f'[since-yesterday] skipped (non-fatal): {exc}')
+            return []
+
+    def _one_brain_since_yesterday_html(self, rows) -> str:
+        lines = self._one_brain_since_yesterday_lines(rows)
+        if not lines:
+            return ''
+        try:
+            import since_yesterday
+
+            def _url(item):
+                return self._v2_source_url(
+                    str(item.get('gmail_id') or item.get('source_email_id') or ''),
+                    str(item.get('source_subject') or ''), item=item)
+
+            return since_yesterday.render_html(
+                lines, self._one_brain_since_yesterday_baseline(),
+                self._one_brain_letter_day(), source_url_for=_url,
+                kid_pill=self._v2_kid_pill)
+        except Exception as exc:
+            print(f'[since-yesterday] render skipped (non-fatal): {exc}')
+            return ''
+
+    def _one_brain_since_yesterday_text(self, rows) -> list:
+        lines = self._one_brain_since_yesterday_lines(rows)
+        if not lines:
+            return []
+        try:
+            import since_yesterday
+            return since_yesterday.render_text(
+                lines, self._one_brain_since_yesterday_baseline(),
+                self._one_brain_letter_day())
+        except Exception:
+            return []
+
+    def _one_brain_since_yesterday_embed(self, html: str, rows) -> str:
+        """Write tomorrow's baseline into the stored letter. OFF = untouched."""
+        if not self._one_brain_since_yesterday_active():
+            return html
+        try:
+            import since_yesterday
+            return since_yesterday.embed(
+                html, since_yesterday.snapshot_rows(rows),
+                self._v2_now_local().isoformat())
+        except Exception as exc:
+            print(f'[since-yesterday] note skipped (non-fatal): {exc}')
+            return html
+
+    # ------------------------------------------------------------------
+    # TOMORROW PREP (2026-10-08, founder-only): one sentence under the
+    # weather naming what tomorrow needs, from the printing to-dos and
+    # their sources. Morning letters only. tomorrow_prep.py.
+    def _one_brain_tomorrow_prep_sentence(self, rows) -> str:
+        if hasattr(self, '_tomorrow_prep_cache'):
+            return self._tomorrow_prep_cache
+        text = ''
+        try:
+            import tomorrow_prep
+            if (tomorrow_prep.enabled_for(self._cached_user_email)
+                    and not self._evening_letter_active()):
+                tomorrow = tomorrow_prep.tomorrow_of(self._one_brain_letter_day())
+                text = tomorrow_prep.build(rows, tomorrow)
+                if text:
+                    print(f'[tomorrow-prep] user={self._cached_user_email or self.user_id} '
+                          f'items={text.count(";") + 1}')
+        except Exception as exc:
+            print(f'[tomorrow-prep] skipped (non-fatal): {exc}')
+            text = ''
+        self._tomorrow_prep_cache = text
+        return text
+
+    def _one_brain_tomorrow_prep_html(self, rows) -> str:
+        try:
+            import tomorrow_prep
+            return tomorrow_prep.render_html(
+                self._one_brain_tomorrow_prep_sentence(rows))
+        except Exception:
+            return ''
+
+    def _one_brain_tomorrow_prep_text(self, rows) -> list:
+        try:
+            import tomorrow_prep
+            return tomorrow_prep.render_text(
+                self._one_brain_tomorrow_prep_sentence(rows))
+        except Exception:
+            return []
+
     def _one_brain_weather_sentence(self) -> str:
         """WEATHER_LINE_ENABLED -- one line of real forecast numbers and
         what to put the kids in. '' when off, when there is no ZIP on
@@ -7801,6 +8554,84 @@ class DigestSender:
             return lines
         except Exception as e:                          # noqa: BLE001
             print(f'[weather] text skipped (non-fatal): {e}')
+            return []
+
+    def _one_brain_renewal_banner(self):
+        """RENEWAL_BANNER (Alix 2026-11-01): Google's six-month check-in,
+        said inside the letter from three weeks out, with the family's own
+        one-tap button. See `renewal_banner.py`.
+
+        Computed ONCE per render and cached on self so the HTML and the
+        plain-text twin carry the same block (the surface-parity rule).
+        The observed-renewal mark is written only from a live build that
+        just read the inbox: never from a preview, a parked re-render or
+        a strict shadow."""
+        if hasattr(self, '_one_brain_renewal_banner_cache'):
+            return self._one_brain_renewal_banner_cache
+        banner = None
+        try:
+            if self._is_oneshot_render() and self.db and self.user_id:
+                import renewal_banner
+                user = self.db.get_user(self.user_id) or {}
+                live_read = bool(
+                    getattr(self, '_oneshot_path', False)
+                    and not getattr(self, '_strict_shadow_render', False)
+                    and not getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_no_model_render', False))
+                banner = renewal_banner.evaluate(
+                    self.db, user, self._v2_now_local().date(),
+                    base_url=self.base_url, allow_write=live_read)
+                if banner:
+                    print('[renewal-banner] %s: due %s (%s), %s'
+                          % (user.get('email') or self.user_id,
+                             banner['expiry'], banner['source'],
+                             'urgent' if banner['urgent'] else 'reminder'))
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] skipped (non-fatal): {e}')
+            banner = None
+        self._one_brain_renewal_banner_cache = banner
+        return banner
+
+    def _one_brain_renewal_banner_html(self) -> str:
+        try:
+            import renewal_banner
+            return renewal_banner.render_html(self._one_brain_renewal_banner())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_reconnect_html(self) -> str:
+        """RECONNECT LETTER (Alix 2026-11-01): a family whose inbox we
+        cannot read still gets a briefing, and it opens with this block.
+        Set by reconnect_letter.send_after_pause; absent on every ordinary
+        letter, so the ordinary letter is byte-identical."""
+        try:
+            block = getattr(self, '_reconnect_notice', None)
+            if not block:
+                return ''
+            import reconnect_letter
+            return reconnect_letter.render_html(block)
+        except Exception as e:                          # noqa: BLE001
+            print(f'[reconnect-letter] HTML skipped (non-fatal): {e}')
+            return ''
+
+    def _one_brain_reconnect_text(self) -> list:
+        try:
+            block = getattr(self, '_reconnect_notice', None)
+            if not block:
+                return []
+            import reconnect_letter
+            return reconnect_letter.render_text(block)
+        except Exception as e:                          # noqa: BLE001
+            print(f'[reconnect-letter] text skipped (non-fatal): {e}')
+            return []
+
+    def _one_brain_renewal_banner_text(self) -> list:
+        try:
+            import renewal_banner
+            return renewal_banner.render_text(self._one_brain_renewal_banner())
+        except Exception as e:                          # noqa: BLE001
+            print(f'[renewal-banner] text skipped (non-fatal): {e}')
             return []
 
     def _one_brain_sunday_planning_groups(self, parsed_data: Dict):
@@ -7895,7 +8726,15 @@ class DigestSender:
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
         lines.extend(self._one_brain_weather_text())
+        # RECONNECT LETTER, then RENEWAL BANNER: same blocks as the HTML,
+        # same place (under the weather, above everything else).
+        lines.extend(self._one_brain_reconnect_text())
+        lines.extend(self._one_brain_renewal_banner_text())
         sections = self._one_brain_chronological_sections(parsed_data)
+        # TOMORROW PREP (founder-only): one line under the weather, same
+        # place as the HTML (tomorrow_prep.py).
+        lines.extend(self._one_brain_tomorrow_prep_text(
+            self._one_brain_since_rows(sections)))
         # A schedule-change section prints first, as in the HTML.
         import schedule_change_lead as _change_lead
         change_sections = []
@@ -7904,6 +8743,10 @@ class DigestSender:
         change_lines = []
         lines.append('')  # placeholder, replaced below
         change_at = len(lines) - 1
+        # SINCE YESTERDAY: same lines as the HTML block, same place (after
+        # a schedule-change lead, before the day highlights).
+        lines.extend(self._one_brain_since_yesterday_text(
+            self._one_brain_since_rows(change_sections + sections)))
         lines.extend(self._one_brain_day_highlights_text(parsed_data))
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
@@ -7940,7 +8783,17 @@ class DigestSender:
                     lines.append('  ' + ' | '.join(meta))
                 if item.get('_fit_mode') == 'compact':
                     # LETTER FIT: the HTML shows this far-out row as one
-                    # line, so the text twin does too.
+                    # line, so the text twin does too. The clean letter's
+                    # compact row also shows its description and its gray
+                    # prep line (the HTML compact row's detail), so its
+                    # text twin carries both.
+                    if self._clean_letter_active():
+                        _compact_description = str(
+                            item.get('description') or '').strip()
+                        if _compact_description:
+                            lines.append('  ' + _compact_description)
+                        if kind == 'event' and item.get('_context_line'):
+                            lines.append('  ' + str(item.get('_context_line')))
                     lines.append('')
                     continue
                 description = str(item.get('description') or '').strip()
@@ -7989,7 +8842,7 @@ class DigestSender:
                 lines.append('')
             if heading == _letter_fit.FURTHER_OUT_HEADING:
                 deferred_line = _letter_fit.deferred_line(
-                    int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
+                    self._one_brain_deferred_count())
                 if deferred_line:
                     lines.extend([deferred_line, ''])
 
@@ -8002,7 +8855,7 @@ class DigestSender:
         if (not any(heading == _letter_fit.FURTHER_OUT_HEADING
                     for heading, _rows in sections)):
             deferred_line = _letter_fit.deferred_line(
-                int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
+                self._one_brain_deferred_count())
             if deferred_line:
                 lines.extend([deferred_line, ''])
         if (parsed_data or {}).get('_already_done'):
@@ -10544,9 +11397,13 @@ class DigestSender:
             return 'See source'
         return 'See email'
 
-    @staticmethod
-    def _v2_gmail_search_url(item) -> str:
-        """Give email-derived rows a useful fallback when no exact ID survived."""
+    def _v2_gmail_search_url(self, item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived.
+
+        A raw mail.google.com #search link opens the inbox on a phone, so the
+        row links to our own signed /find-email route, which searches the
+        family's Gmail on the server and opens the email it finds.
+        """
         if not isinstance(item, dict):
             return ''
         source_id = str(
@@ -10554,18 +11411,30 @@ class DigestSender:
         source_kind = str(item.get('source_kind') or '').strip().casefold()
         if source_id.startswith('sms-') or source_kind == 'text':
             return ''
-        subject = str(item.get('source_subject') or '').strip()
-        visible_title = str(
-            item.get('title') or item.get('task') or '').strip()
-        if subject:
-            query = f'subject:({subject})'
-            encoded_query = url_quote(query, safe='')
-        elif visible_title:
-            encoded_query = url_quote_plus(visible_title, safe='')
-        else:
+        from source_email_links import email_find_query, signed_email_find_url
+        query = email_find_query(item)
+        owner = getattr(self, 'user_id', None)
+        base_url = getattr(self, 'base_url', '') or 'https://dailynest.io'
+        if not query:
             return ''
-        return ('https://mail.google.com/mail/u/0/#search/'
-                + encoded_query)
+        plain_search = 'https://mail.google.com/mail/u/0/#search/' + url_quote(query, safe='')
+        if not owner:
+            # A preview with no family has no mailbox for the server to
+            # search; keep the plain Gmail search there. Real letters always
+            # carry a user and never reach this.
+            return plain_search
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip() or owner
+        if mailbox != owner:
+            try:
+                from source_email_links import authorized_mailbox
+                db = getattr(self, 'db', None)
+                if not db or not authorized_mailbox(db, owner, mailbox):
+                    mailbox = owner
+            except Exception:
+                mailbox = owner
+        # No signing secret means no search capability (it fails closed);
+        # the row keeps the plain Gmail search rather than losing its link.
+        return signed_email_find_url(base_url, owner, mailbox, query) or plain_search
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -12674,7 +13543,7 @@ class DigestSender:
             rows = self.db.get_school_calendar_events_for_user(
                 self.user_id, start=date, end=date) or []
             children = self.db.get_user_children(self.user_id) or []
-            stored = self.db.list_school_calendars() or []
+            stored = self.db.list_school_calendars(self.user_id) or []
             ctx = sc.user_context(self.db, self.user_id)
         except Exception:
             return ''
@@ -26624,6 +27493,9 @@ class DigestSender:
             date_label = ''
         if context_nested and kind == 'action' and date_label:
             date_label = 'Due ' + date_label
+        if kind == 'action' and date_label and ' to ' not in date_label:
+            from letter_date_repair import action_range_suffix
+            date_label += action_range_suffix(item)
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;
@@ -26721,9 +27593,14 @@ class DigestSender:
             links.append(('Hide', None))
 
         done_url = str(item.get('_done_url') or '').strip()
-        if (todo and kind == 'action' and not terminal_status and done_url
-                and done_url != '#'):
-            links.append(('Did it', done_url))
+        if todo and kind == 'action' and not terminal_status:
+            if done_url and done_url != '#':
+                links.append(('Did it', done_url))
+            else:
+                # A preview or shadow render has no persisted row to
+                # confirm, so show the same grey, inert control the real
+                # letter has instead of dropping it. No invented link.
+                links.append(('Did it', None))
         if compact:
             # Compact rows keep their established lightweight actions: the
             # source and Hide controls. Calendar creation stays on full rows.
@@ -26737,17 +27614,34 @@ class DigestSender:
             'See source': 'Published source unavailable',
             'Hide': ('Hide unavailable: item canceled or completed'
                      if terminal_status else 'Hide unavailable'),
+            'Did it': 'Did it unavailable',
         }
-        links_html = ' · '.join(
-            (f'<a href="{_esc(href)}" class="dn-quiet-link">'
-             f'{_esc(label)}</a>' if href else
-             f'<span aria-disabled="true" style="color:gray" '
-             f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
-             f'{_esc(label)}</span>') for label, href in links)
-        checkbox = (
-            '<span style="display:inline-block;width:11px;height:11px;'
-            'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
-            'vertical-align:1px;"></span>' if todo and not terminal_status else '')
+        # The pre-one-brain button design (founder 2026-10-29/31): "Did it"
+        # first as a soft-blue button, then +Calendar in bold blue 14px, then
+        # See email · Hide in gray 11px, the old variant's exact sizes. Styles live once in the
+        # letter's <style> block so a row adds only a class name.
+        def _control(label, href):
+            if not href:
+                return (f'<span aria-disabled="true" style="color:gray" '
+                        f'title="{_esc(unavailable_reason.get(label, "Unavailable"))}">'
+                        f'{_esc(label)}</span>')
+            if label == 'Did it':
+                return (f'<a href="{_esc(href)}" class="dn-did-it">'
+                        f'Did it &#10003;</a>')
+            cls = 'dn-cal-link' if label == '+Calendar' else 'dn-quiet-link'
+            return f'<a href="{_esc(href)}" class="{cls}">{_esc(label)}</a>'
+        # Did it leads (founder 2026-10-31) so it reads as its own button.
+        _lead = ([(label, href) for label, href in links if label == 'Did it']
+                 + [(label, href) for label, href in links
+                    if label == '+Calendar'])
+        _quiet = [(label, href) for label, href in links
+                  if label not in ('+Calendar', 'Did it')]
+        links_html = (
+            ''.join(_control(label, href) for label, href in _lead)
+            + ' · '.join(_control(label, href) for label, href in _quiet))
+        # No box before a to-do's title (founder 2026-10-31): it looked
+        # tappable and was not. The "Did it" button is the one control.
+        checkbox = ''
         display_end_time = ''
         display_end_day_label = ''
         if kind == 'event' and (compact or schedule_changes_enabled):
@@ -26835,10 +27729,17 @@ class DigestSender:
                          if context_nested and kind == 'action' else title)
         context_attr = (' data-dn-context-action="1"'
                         if context_nested and kind == 'action' else '')
+        # Where this row came from: an invisible attribute for measuring
+        # which source pairs cause repeats (row_origin.py). Never printed.
+        try:
+            import row_origin as _ro_attr
+            origin_attr = _ro_attr.attrs_html(item)
+        except Exception:
+            origin_attr = ''
         if compact:
             row_html = (
                 '<table class="dn-row" data-dn-one-brain-row="1" data-dn-compact="1"'
-                + context_attr + ledger_attr + briefing_attr + '>'
+                + context_attr + ledger_attr + briefing_attr + origin_attr + '>'
                 '<!--dn-row-->'
                 f'<!--dn-acts:{sum(bool(href) for _, href in links)}-->'
                 '<tr><td style="padding:0 0 12px;">'
@@ -26856,7 +27757,7 @@ class DigestSender:
         else:
             row_html = (
                 '<table class="dn-row" data-dn-one-brain-row="1"'
-                + context_attr + ledger_attr + briefing_attr + '>'
+                + context_attr + ledger_attr + briefing_attr + origin_attr + '>'
                 '<!--dn-row-->'
                 f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
                 + (f'<div class="dn-row-date">'
@@ -26957,8 +27858,15 @@ class DigestSender:
         except Exception:
             return False
 
+    def _one_brain_deferred_count(self) -> int:
+        """Rows the fit ladder deferred, or 0 in a clean letter, which does
+        not print far-off rows at all (clean_letter.py)."""
+        if self._clean_letter_active():
+            return 0
+        return int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
+
     def _one_brain_deferred_line_html(self) -> str:
-        count = int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
+        count = self._one_brain_deferred_count()
         line = _letter_fit.deferred_line(count)
         if not line:
             return ''
@@ -27048,7 +27956,13 @@ class DigestSender:
                 f'text-transform:uppercase;margin:26px 0 10px 0;">'
                 f'{heading}</div>{rendered}')
 
+        self._clean_letter_report = None
         chronological = self._one_brain_chronological_sections(parsed_data)
+        # SINCE YESTERDAY (2026-10-08, founder-only): the rows about to
+        # print, flattened once, for the opener's comparison and for the
+        # invisible note the next letter compares against (since_yesterday.py).
+        since_rows = self._one_brain_since_rows(chronological)
+        since_html = self._one_brain_since_yesterday_html(since_rows)
         # A schedule-change section sits above everything else in the body,
         # day highlights and the Sunday blocks included.
         import schedule_change_lead as _change_lead
@@ -27058,6 +27972,19 @@ class DigestSender:
             chronological = chronological[1:]
         sections = ''.join(
             _section(title, rows) for title, rows in chronological)
+        # CLEAN LETTER: far-off events held back today, listed invisibly so
+        # carry_forward can bring them back as they get near. Never mailed
+        # (letter_fit.mailed_html strips it).
+        held_comment = ''
+        _clean_report = getattr(self, '_clean_letter_report', None)
+        _held = list((_clean_report or {}).get('held') or [])
+        _held += list(getattr(self, '_weekly_held', None) or [])
+        if _held:
+            try:
+                import clean_letter as _clean_letter
+                held_comment = _clean_letter.held_ids_comment(_held)
+            except Exception:
+                held_comment = ''
         if (not any(title == _letter_fit.FURTHER_OUT_HEADING
                     for title, _rows in chronological)):
             # Every far row was deferred: the count still has to be said.
@@ -27176,7 +28103,15 @@ class DigestSender:
             '.dn-headline{font-size:24px!important}'
             f'{sunday_mobile_css}'
             ' }'
-            '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
+            '.dn-cal-link{color:#4A7AE5;text-decoration:none;font-weight:700;'
+            'font-size:14px;letter-spacing:0.2px;display:inline-block;'
+            'padding:7px 14px 7px 0}'
+            '.dn-did-it{display:inline-block;background:#DCE7FB;color:#3565C7;'
+            'font-size:13px;font-weight:800;line-height:20px;padding:7px 14px;'
+            'border-radius:8px;text-decoration:none;margin-right:16px}'
+            '.dn-quiet-link{color:#8A8A94;text-decoration:none;font-weight:600;'
+            'font-size:11px;letter-spacing:0.3px;display:inline-block;'
+            'padding:7px 0}'
             '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
             '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
             '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
@@ -27192,7 +28127,10 @@ class DigestSender:
             '.dn-kid-sep{color:#C9C2B5;padding:0 2px}'
             '.dn-row-detail{font:13px/1.45 Nunito,Arial,sans-serif;'
             'color:#6B6B73;margin:5px 0 0}'
-            '.dn-row-links{font:10px/1.4 Nunito,Arial,sans-serif;margin-top:8px}'
+            # Buttons under each row: see the control comment in the row
+            # renderer (founder 2026-10-29: 10px was too small to tap).
+            '.dn-row-links{font:11px/1.4 Nunito,Arial,sans-serif;margin-top:6px;'
+            'color:#8A8A94}'
             '</style></head>'
             '<body style="margin:0;padding:0;background:#FFFFFF;">'
             f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
@@ -27222,10 +28160,13 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
-            f'{changes_html}'
+            f'{self._one_brain_reconnect_html()}'
+            f'{self._one_brain_renewal_banner_html()}'
+            f'{self._one_brain_tomorrow_prep_html(since_rows)}'
+            f'{changes_html}{since_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
-            f'{explanation_html}{sections}{hidden_html}'
+            f'{explanation_html}{sections}{held_comment}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
@@ -27238,6 +28179,8 @@ class DigestSender:
             f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
             'text-decoration:none;">Unsubscribe</a></div>'
             '</td></tr></table></td></tr></table></body></html>')
+        one_brain_html = self._one_brain_since_yesterday_embed(
+            one_brain_html, since_rows)
         return self._briefing_changes_finalize(one_brain_html)[0]
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:

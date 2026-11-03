@@ -38,22 +38,23 @@ def _trial_days(captured, cohort):
     return captured['subscription_data']['trial_period_days']
 
 
-def test_default_cohort_gets_30_days(captured_session_kwargs):
+def test_default_cohort_gets_14_days(captured_session_kwargs):
     # 14 -> 30 for everyone, 2026-07-30 (founder).
-    assert _trial_days(captured_session_kwargs, None) == 30
+    assert _trial_days(captured_session_kwargs, None) == 14
 
 
-def test_unknown_cohort_gets_30_days(captured_session_kwargs):
-    assert _trial_days(captured_session_kwargs, 'some_future_campaign') == 30
+def test_unknown_cohort_gets_14_days(captured_session_kwargs):
+    assert _trial_days(captured_session_kwargs, 'some_future_campaign') == 14
 
 
-def test_mothersday_cohort_gets_30_days(captured_session_kwargs):
-    assert _trial_days(captured_session_kwargs, 'mothersday_2026') == 30
+def test_mothersday_cohort_gets_14_days(captured_session_kwargs):
+    assert _trial_days(captured_session_kwargs, 'mothersday_2026') == 14
 
 
-def test_demo_funnel_cohort_gets_30_days(captured_session_kwargs):
-    """The bug: demo_funnel emails promise 30 days; checkout must honor it."""
-    assert _trial_days(captured_session_kwargs, 'demo_funnel') == 30
+def test_demo_funnel_cohort_gets_14_days(captured_session_kwargs):
+    """The bug: demo_funnel emails promised a length checkout did not grant.
+    Every cohort now gets the one TRIAL_DAYS (14 since 2026-10-07)."""
+    assert _trial_days(captured_session_kwargs, 'demo_funnel') == 14
 
 
 def test_no_second_copy_of_the_cohort_rule():
@@ -105,10 +106,10 @@ def test_single_source_of_truth_drives_every_caller():
 
     import auth
 
-    assert billing.trial_days_for_cohort(None) == 30
-    assert billing.trial_days_for_cohort('some_future_campaign') == 30
-    assert billing.trial_days_for_cohort('mothersday_2026') == 30
-    assert billing.trial_days_for_cohort('demo_funnel') == 30
+    assert billing.trial_days_for_cohort(None) == 14
+    assert billing.trial_days_for_cohort('some_future_campaign') == 14
+    assert billing.trial_days_for_cohort('mothersday_2026') == 14
+    assert billing.trial_days_for_cohort('demo_funnel') == 14
 
     for mod_src, who in (
         (inspect.getsource(billing.create_checkout_session), 'billing checkout'),

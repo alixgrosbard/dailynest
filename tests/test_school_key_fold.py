@@ -83,8 +83,8 @@ def test_guess_domain_ecfs():
     assert sc.guess_domain('Horace Mann School') == 'horacemann.org'
 
 
-def test_kristen_patricia_share_old_slug_calendar(tmp_path):
-    """One row under the old slug still reaches both roster strings."""
+def test_kristen_and_patricia_keep_separate_calendars(tmp_path):
+    """The same folded school name is still two calendars."""
     db = _db(str(tmp_path))
     kristen = db.create_user('kwalsh686@example.com', 'g-k', 'Kristen')
     patricia = db.create_user('patryfa@example.com', 'g-p', 'Patricia')
@@ -93,33 +93,36 @@ def test_kristen_patricia_share_old_slug_calendar(tmp_path):
     cal_id = db.upsert_school_calendar(
         school_key='walnut-acres-elementary-school',
         school_name='Walnut Acres Elementary School',
-        source='web', status='active')
+        source='web', status='active', user_id=kristen)
     db.replace_school_calendar_events(
         cal_id, [THANKSGIVING, WINTER], merge=False)
     kinds = sorted(sc.STRUCTURE_KINDS)
     ek = db.get_school_calendar_events_for_user(kristen, kinds=kinds)
     ep = db.get_school_calendar_events_for_user(patricia, kinds=kinds)
-    assert sorted((r['date'], r['title']) for r in ek) == sorted(
-        (r['date'], r['title']) for r in ep)
     assert len(ek) == 2
+    assert ep == []
     cals_k = db.list_school_calendars_for_user(kristen)
     cals_p = db.list_school_calendars_for_user(patricia)
-    assert len(cals_k) == 1 and len(cals_p) == 1
-    assert cals_k[0]['id'] == cals_p[0]['id'] == cal_id
+    assert len(cals_k) == 1 and cals_p == []
+    assert cals_k[0]['id'] == cal_id
+    assert cals_k[0]['user_id'] == kristen
 
 
 def test_little_acres_does_not_share_elementary_calendar(tmp_path):
     db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-parent', 'Parent')
+    ctx = {'user_id': uid}
     sc.apply_dates(
         db, 'Walnut Acres Elementary School',
-        'Walnut Acres Elementary School', [THANKSGIVING], source='web')
+        'Walnut Acres Elementary School', [THANKSGIVING], source='web',
+        user_id=uid)
     sc.apply_dates(
         db, 'Little Acres', "Walnut Acres Children's Center",
-        [WINTER], source='web')
-    elem = sc.find_calendar(db, 'Walnut Acres Elementary School')
-    center = sc.find_calendar(db, 'Little Acres')
+        [WINTER], source='web', user_id=uid)
+    elem = sc.find_calendar(db, 'Walnut Acres Elementary School', user_ctx=ctx)
+    center = sc.find_calendar(db, 'Little Acres', user_ctx=ctx)
     assert elem['id'] != center['id']
-    assert sc.find_calendar(db, 'Walnut Acres')['id'] == elem['id']
+    assert sc.find_calendar(db, 'Walnut Acres', user_ctx=ctx)['id'] == elem['id']
 
 
 def test_coverage_same_key_as_lists_the_other_roster_string(tmp_path):
@@ -130,7 +133,8 @@ def test_coverage_same_key_as_lists_the_other_roster_string(tmp_path):
     db.add_child(patricia, 'Ellie', school='Walnut Acres')
     sc.apply_dates(
         db, 'Walnut Acres Elementary School',
-        'Walnut Acres Elementary School', [THANKSGIVING], source='web')
+        'Walnut Acres Elementary School', [THANKSGIVING], source='web',
+        user_id=kristen)
     rows = db.school_calendar_coverage()
     by_school = {r['school']: r for r in rows}
     assert (by_school['Walnut Acres Elementary School']['school_key']
@@ -143,43 +147,50 @@ def test_coverage_same_key_as_lists_the_other_roster_string(tmp_path):
 
 def test_apply_dates_rekeys_old_slug_to_canonical(tmp_path):
     db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-rekey', 'Parent')
     old = 'walnut-acres-elementary-school'
     cal_id = db.upsert_school_calendar(
         school_key=old, school_name='Walnut Acres Elementary School',
-        source='web', status='active')
+        source='web', status='active', user_id=uid)
     cal = sc.apply_dates(
         db, 'Walnut Acres Elementary School',
-        'Walnut Acres Elementary School', [THANKSGIVING], source='web')
+        'Walnut Acres Elementary School', [THANKSGIVING], source='web',
+        user_id=uid)
     assert cal['school_key'] == 'walnut-acres'
     assert cal['id'] == cal_id
-    assert db.get_school_calendar_by_key(old) is None
-    assert db.get_school_calendar_by_key('walnut-acres')['id'] == cal_id
+    assert db.get_school_calendar_by_key(old, uid) is None
+    assert db.get_school_calendar_by_key('walnut-acres', uid)['id'] == cal_id
 
 
 def test_apply_dates_does_not_clobber_existing_canonical(tmp_path):
     db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-clobber', 'Parent')
     canon_id = db.upsert_school_calendar(
         school_key='walnut-acres', school_name='Walnut Acres',
-        source='web', status='active')
+        source='web', status='active', user_id=uid)
     old_id = db.upsert_school_calendar(
         school_key='walnut-acres-elementary-school',
         school_name='Walnut Acres Elementary School',
-        source='web', status='active')
+        source='web', status='active', user_id=uid)
     cal = sc.apply_dates(
         db, 'Walnut Acres Elementary School',
-        'Walnut Acres Elementary School', [THANKSGIVING], source='web')
+        'Walnut Acres Elementary School', [THANKSGIVING], source='web',
+        user_id=uid)
     assert cal['id'] == canon_id
     assert cal['id'] != old_id
-    leftover = db.get_school_calendar_by_key('walnut-acres-elementary-school')
+    leftover = db.get_school_calendar_by_key(
+        'walnut-acres-elementary-school', uid)
     assert leftover and leftover['id'] == old_id
 
 
 def test_find_calendar_old_edgemont_slug(tmp_path):
     db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-edge', 'Parent')
     cal_id = db.upsert_school_calendar(
         school_key='edgemont-elementary-school',
-        school_name='Edgemont Elementary School', status='active')
-    hit = sc.find_calendar(db, 'Edgemont')
+        school_name='Edgemont Elementary School', status='active',
+        user_id=uid)
+    hit = sc.find_calendar(db, 'Edgemont', user_ctx={'user_id': uid})
     assert hit and hit['id'] == cal_id
 
 

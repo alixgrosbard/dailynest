@@ -141,17 +141,21 @@ def test_reads_the_real_renderer_links():
     sender._render_variant = 'new'
     sender._force_layout_refresh = True
     sender._cached_user_email = FOUNDER
+    # Dates relative to today: a hard-coded 2026-10-08 became "yesterday" on
+    # 2026-10-09 and the renderer rightly dropped the past event.
+    from datetime import date as _date, timedelta as _td
+    _d = lambda n: (_date.today() + _td(days=n)).isoformat()  # noqa: E731
     parsed = {
         '_one_brain_two_layer': True, 'summary': '', 'schedule_changes': [],
         'items_to_bring': [], 'coming_up': [],
         'events': [
-            {'title': 'Soccer practice', 'date': '2026-10-08',
+            {'title': 'Soccer practice', 'date': _d(2),
              'time': '16:00', 'child': 'Jack', 'event_id': 'ev-1'},
-            {'title': 'Picture day', 'date': '2026-10-20',
+            {'title': 'Picture day', 'date': _d(11),
              'child': 'Lucie', 'event_id': 'ev-2'},
         ],
         'action_items': [
-            {'task': 'Sign the field trip form', 'deadline': '2026-10-11',
+            {'task': 'Sign the field trip form', 'deadline': _d(4),
              'child': 'Lucie', '_action_id': 'ac-1',
              '_done_url': 'https://dailynest.io/done/ac-1'},
         ],

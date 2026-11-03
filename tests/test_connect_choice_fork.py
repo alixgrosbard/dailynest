@@ -628,7 +628,7 @@ class TestCopy:
             s['user_id'] = uid
         html = client.get('/billing/setup-required').get_data(as_text=True)
         sentence = ("You'll add a payment method to start your trial; you "
-                    "won't be charged for 30 days, and you can cancel anytime "
+                    "won't be charged for 14 days, and you can cancel anytime "
                     "before then.")
         assert sentence in html
         # BEFORE the card, not a footnote after it. The card itself is entered

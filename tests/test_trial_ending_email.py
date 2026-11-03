@@ -417,8 +417,8 @@ def test_no_card_copy_states_the_price():
     charge is coming and there is no real number to be honest about; "$240"
     here would only make the same price read as expensive."""
     email = build_trial_ending_email('no_card', 'Sarah', 'Friday, August 8')
-    assert '$20 a month, billed annually' in email['html_body']
-    assert '$24 a month' in email['html_body']
+    assert '$9.99 a month, billed annually' in email['html_body']
+    assert '$12.99 a month' in email['html_body']
     assert '240' not in email['html_body']
 
 

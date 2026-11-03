@@ -86,7 +86,7 @@
     {
       "module": "calendar_connect.py",
       "qualname": "send_guinea_pig_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "manual-test",
       "policy": "Allowlisted calendar-connect pilot email; deliberate trial artifact, not recurring founder incident alert."
@@ -222,7 +222,7 @@
     {
       "module": "drip_scheduler.py",
       "qualname": "send_drip",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Scheduled customer onboarding email; customer lifecycle suppression remains authoritative."
@@ -230,7 +230,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_abandoned_billing_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer reminder to finish payment setup. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -238,15 +238,23 @@
     {
       "module": "email_service.py",
       "qualname": "send_connect_link_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer magic link to connect Gmail. Preserve this customer-mail policy independently of founder-alert cleanup."
     },
     {
       "module": "email_service.py",
-      "qualname": "send_fall_check_email",
+      "qualname": "send_customer_email",
       "callee": "send_email",
+      "count": 1,
+      "classification": "transport",
+      "policy": "Customer-mail wrapper: adds the recipient's own unsubscribe link (HTML and text) and List-Unsubscribe headers, then sends. Every customer email goes through it; founder alerts do not."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_fall_check_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer seasonal school/grade confirmation. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -254,7 +262,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_fall_check_no_kids_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer seasonal setup reminder without recorded children. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -262,7 +270,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_forward_in_confirmation",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer confirmation of received forwarded material. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -270,7 +278,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_gmail_connected_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer confirmation that Gmail connection completed. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -278,7 +286,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_grade_advance_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer grade-update notice. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -286,7 +294,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_grade_ask_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer request to confirm child grade. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -294,7 +302,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_household_announcement",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer household feature announcement. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -302,7 +310,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_household_invite",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Invitation to household member chosen by customer. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -310,7 +318,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_incomplete_onboarding_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer unfinished-setup reminder. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -318,7 +326,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_mothers_day_referral_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer referral campaign email. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -326,7 +334,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_partner_invite",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Invitation to partner recipient chosen by customer. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -334,7 +342,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_quiet_start_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer quiet-start onboarding message. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -342,7 +350,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_reauth_reconnect_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer request to reconnect previously linked Gmail. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -350,7 +358,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_recipient_removed_notice",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Notice to removed briefing recipient. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -358,7 +366,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_signup_confirmation_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Post-payment customer signup confirmation; caller owns feature flag and send-once claim."
@@ -366,7 +374,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_summer_camp_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer seasonal camp-setup reminder. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -374,7 +382,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_trial_ending_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer trial/billing reminder. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -390,7 +398,7 @@
     {
       "module": "email_service.py",
       "qualname": "send_winback_email",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Customer re-engagement email. Preserve this customer-mail policy independently of founder-alert cleanup."
@@ -450,6 +458,30 @@
       "count": 1,
       "classification": "transport",
       "policy": "Shared founder queue provider adapter; called only after durable founder envelope claim."
+    },
+    {
+      "module": "gmail_renewal_outreach.py",
+      "qualname": "send_due_renewals",
+      "callee": "send_customer_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Automatic customer renewal notice only within the account's local 10 a.m. window. Recheck service, Gmail connection, opt-out, prior consent, stage approval and duplicate receipt before using the account-specific link; hold uncertain provider outcomes for review. Never send to the founder as an alert."
+    },
+    {
+      "module": "gmail_renewal_personal_help.py",
+      "qualname": "deliver_personal_help",
+      "callee": "send_customer_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Deliberately approved, single-recipient personal Gmail reconnection help TO the frozen customer, never a founder alert or manual test. Default preview is read-only; execution requires the exact approved account/episode, recipient, manifest and copy hashes, fresh consent/opt-out/suppression/service checks, permanent-campaign recovery ownership, local business-day 10 a.m., 24-hour spacing and no imminent approved reminder. Shared access reservation, immutable help receipt and stable provider idempotency hold uncertain outcomes for review without blind retry. Manual admin/QA access sends must not run concurrently; help outcomes appear in existing customer history and the ordinary founder recap, without sending a separate founder incident alert."
+    },
+    {
+      "module": "letter_change_alarm.py",
+      "qualname": "run_alarm_tick",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "A letter or the day had many dates moved or erased by an automatic step; at most one email a day, acting changes only."
     },
     {
       "module": "letter_outage_pager.py",
@@ -582,7 +614,7 @@
     {
       "module": "rollout_announcement.py",
       "qualname": "send_to_user",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "One-time product announcement to active customers, guarded by sent state."
@@ -626,6 +658,22 @@
       "count": 1,
       "classification": "founder",
       "policy": "Founder notice that review timed out; must not imply human approval."
+    },
+    {
+      "module": "verified_reader_daily.py",
+      "qualname": "_send_to_founder",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives one labeled verified-reader test letter per test family per local day, for grading against the letter that family really got; a stable idempotency key and a sent mark prevent repeats; never sent to the family or any customer."
+    },
+    {
+      "module": "simple_letter_daily.py",
+      "qualname": "_send_to_founder",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives the labeled once-a-day test letters (the simple letter and today's letter written by Claude), or a one-line note when it could not be built, may not have arrived, or did not finish, for the founder's own account; every mail carries a stable idempotency key; never a customer delivery."
     },
     {
       "module": "sms_inbound.py",
@@ -718,7 +766,7 @@
     {
       "module": "web_server.py",
       "qualname": "admin_lup_send_heads_up",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Explicit admin-executed customer feature heads-up; default dry run."
@@ -798,7 +846,7 @@
     {
       "module": "web_server.py",
       "qualname": "admin_send_waitlist_launch",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "One-time waitlist launch email with per-recipient sent records."
@@ -806,7 +854,7 @@
     {
       "module": "web_server.py",
       "qualname": "admin_send_waitlist_postlaunch",
-      "callee": "send_email",
+      "callee": "send_customer_email",
       "count": 1,
       "classification": "customer",
       "policy": "Follow-up launch announcement only to waitlist recipients not previously sent."

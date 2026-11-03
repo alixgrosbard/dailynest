@@ -465,6 +465,36 @@ def _require_durable_reconnect(db, user_id, credentials):
             "again using the full consent screen and tap Allow.")
 
 
+def _gmail_grant_metadata(token_data):
+    """Read Google's remaining refresh-grant lifetime without guessing.
+
+    Google returns this optional field in the authorization-code exchange,
+    never use access-token expiry or routine token refresh as consent proof.
+    https://developers.google.com/identity/protocols/oauth2/web-server#exchange-authorization-code
+    """
+    value = (token_data or {}).get('refresh_token_expires_in')
+    if value is None:
+        return None, 'not_reported'
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None, 'invalid_duration'
+    return value, 'reported'
+
+
+def _record_gmail_grant_metadata(db, user_id, google_id, token_data):
+    """Called after verified initial connection or mailed renewal consent.
+
+    A metadata write problem must not turn a connected parent into a failed
+    login. The private renewal view will still show the lifetime as unknown.
+    """
+    lifetime, status = _gmail_grant_metadata(token_data)
+    try:
+        return db.record_gmail_grant_metadata(
+            user_id, google_id, lifetime, status, datetime.utcnow())
+    except Exception as exc:
+        print(f"[Auth] Gmail grant metadata not recorded: {type(exc).__name__}")
+        return False
+
+
 def handle_oauth_callback(callback_args: dict) -> dict:
     """
     Handle the OAuth callback.
@@ -561,7 +591,7 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     if connect_account_id:
         connect_token = session.pop('connect_token', None)
         return _handle_connect_callback(
-            connect_account_id, connect_token, user_info, credentials)
+            connect_account_id, connect_token, user_info, credentials, token_data=token_data)
 
     # Store or update user in database
     db = Database()
@@ -570,6 +600,18 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     google_id = user_info['id']
     email = user_info['email']
     display_name = user_info.get('name', email.split('@')[0])
+
+    # A mailed renewal link is bound to one existing account. A different
+    # Google account must never create a new customer or replace its tokens.
+    renewal_user_id = session.pop('gmail_renewal_user_id', None)
+    renewal_expiry_date = session.pop('gmail_renewal_expiry_date', None)
+    if renewal_user_id:
+        renewal_user = db.get_user(renewal_user_id)
+        if (not renewal_user or str(renewal_user.get('id')) != str(renewal_user_id)
+                or renewal_user.get('google_id') != google_id
+                or (renewal_user.get('email') or '').lower() != email.lower()):
+            raise ValueError("Please choose the Gmail account connected to DailyNest.")
+        session.pop('oauth_login_hint', None)
 
     # Check if user exists
     existing_user = db.get_user_by_google_id(google_id)
@@ -630,6 +672,9 @@ def handle_oauth_callback(callback_args: dict) -> dict:
             utm_content=utm_content,
             landing_path=landing_path,
             referer_url=referer_url,
+            utm_term=session.get('utm_term'),
+            fbclid=session.get('fbclid'),
+            gclid=session.get('gclid'),
         )
         print(
             f"[Auth] Created user {user_id} (cohort={cohort or 'none'}, "
@@ -681,6 +726,36 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     print("[Auth] Storing OAuth tokens...")
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
+    # Initial/adopted Gmail connections and explicit mailed renewals are
+    # real grant moments. An ordinary returning login must not reset this.
+    if renewal_user_id or not existing_user:
+        _record_gmail_grant_metadata(db, user_id, google_id, token_data)
+    if renewal_user_id:
+        if not renewal_expiry_date:
+            # Legacy signed links named only the account. Reconciliation can
+            # occur after the parent started OAuth, so bind again here only
+            # when exactly one recent open cycle exists for this identity.
+            from datetime import date as _date, timedelta as _delta
+            today = datetime.utcnow().date()
+            candidates = []
+            try:
+                open_cycles = db.list_open_gmail_renewal_outreach(user_id)
+            except Exception as exc:
+                print(f"[Auth] Legacy renewal cycle not read: {type(exc).__name__}")
+                open_cycles = []
+            for row in open_cycles:
+                try:
+                    day = _date.fromisoformat(row['expiry_date'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if today - _delta(days=30) <= day <= today + _delta(days=60):
+                    candidates.append(row['expiry_date'])
+            if len(candidates) == 1:
+                renewal_expiry_date = candidates[0]
+        if renewal_expiry_date:
+            db.mark_gmail_renewal_completed(user_id, renewal_expiry_date)
+            db.mark_gmail_renewal_outreach_completed(user_id, renewal_expiry_date)
+        session['gmail_renewal_complete'] = True
 
     # trial_card_required experiment: Google auth just succeeded, which is
     # the assignment moment. New + adopted accounts only — a returning
@@ -752,10 +827,15 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     # the first checkpoint she can actually reach: Google consent granted.
     # Queued, not sent here — base.html pops session['fb_events'] on the next
     # render and fires it, so this costs nothing and cannot fail the callback.
-    _queued = list(session.get('fb_events') or [])
-    if 'Lead' not in _queued:
-        _queued.append('Lead')
-    session['fb_events'] = _queued
+    #
+    # 2026-10-09: only a NEW account is a lead. A returning customer signing
+    # back in fired Lead too, which inflated every ad set's lead count with
+    # people who were already paying. funnel_events.queue de-dupes and gives
+    # the event a stable id per account.
+    # An ADOPTED account was created at /start, which already counted it.
+    if not existing_user and not adopted_id:
+        import funnel_events
+        funnel_events.queue(session, funnel_events.LEAD, user_id)
 
     # Get updated user info
     user = db.get_user(user_id)
@@ -983,7 +1063,7 @@ def _adopt_unclaimed_account(db, email: str, google_id: str):
 
 
 def _handle_connect_callback(account_id: str, connect_token: str,
-                             user_info: dict, credentials) -> dict:
+                             user_info: dict, credentials, token_data=None) -> dict:
     """OAuth-callback branch for the mailed connect link.
 
     Reached only when session['connect_account_id'] is set, which only
@@ -1049,6 +1129,8 @@ def _handle_connect_callback(account_id: str, connect_token: str,
     token_manager = TokenManager(db)
     token_manager.store_tokens(account_id, credentials)
     print(f"[Connect] tokens stored for account={account_id}")
+    if token_data is not None:
+        _record_gmail_grant_metadata(db, account_id, google_id, token_data)
 
     # PAST THIS LINE SHE IS CONNECTED. Nothing below may raise.
 

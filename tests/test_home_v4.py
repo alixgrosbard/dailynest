@@ -106,7 +106,11 @@ def test_disconnected_customer_sees_force_consent_reconnect(app, temp_db,
 
     assert 'family@example.com' in html
     assert 'approve Gmail access' in html
-    assert 'href="/auth/google?force_consent=1"' in html
+    # 2026-11-01: the button is the same signed, account-bound link the
+    # warning emails use, so Google opens for THIS account. The generic
+    # sign-in route is only the fallback when no link can be minted.
+    assert 'href="/renew-gmail/' in html
+    assert 'href="/auth/google?force_consent=1"' not in html
     assert 'password' not in html.lower()
 
 
@@ -119,6 +123,7 @@ def test_healthy_customer_does_not_see_reconnect_notice(app, temp_db,
 
     assert 'DailyNest needs Gmail access again' not in html
     assert 'href="/auth/google?force_consent=1"' not in html
+    assert 'href="/renew-gmail/' not in html
 
 
 # ---------------- texting row (2026-07-29 fix) ----------------

@@ -75,6 +75,13 @@ _STILL_OWED_RE = re.compile(
     r'register|registration|enroll|enrollment|re-enroll)\b',
     re.I)
 
+
+def still_owed_after_day(task):
+    """True when a to-do is still owed once its day has passed (a form, a
+    payment, a signature). An RSVP, a reply, a confirm, a bring or a wear
+    is moot the day after. Shared by name with todo_cap."""
+    return bool(_STILL_OWED_RE.search(str(task or '')))
+
 # Link affordances that mark a row as shown in the letter body. The
 # Hidden footer's unhide links are deliberately not in this set.
 _SHOWN_AFFORDANCES = frozenset({
@@ -187,7 +194,7 @@ def closed_reason(row, kind, today_iso):
     else:
         deadline = _day(row.get('deadline'))
         if deadline and deadline < today_iso:
-            if not _STILL_OWED_RE.search(str(row.get('task') or '')):
+            if not still_owed_after_day(row.get('task')):
                 return 'date_passed'
             try:
                 cutoff = (datetime.strptime(today_iso, '%Y-%m-%d')
@@ -434,8 +441,11 @@ def ai_filter(candidates, letter_rows, children=None, today_iso='',
     return kept, dropped
 
 
-def _letter_row(row, kind):
-    """The stored row in the writer's shape, its own words and source."""
+def _letter_row(row, kind, origin=None):
+    """The stored row in the writer's shape, its own words and source.
+
+    ``origin`` is the row_origin tag for the code that asked for the row
+    (default: carry_forward; a hand-checked row is `curated`)."""
     source = {
         'source_subject': str(row.get('source_subject') or '').strip(),
         'source_sender': str(row.get('source_sender') or '').strip(),
@@ -474,6 +484,15 @@ def _letter_row(row, kind):
     out.update(source)
     out['_from_store'] = True
     out['_carried'] = True
+    # Where the row came from (measurement only, row_origin.py).
+    try:
+        import row_origin
+        from curated_events import is_curated_row
+        out['_origin'] = origin or (
+            row_origin.CURATED if is_curated_row(out)
+            else row_origin.CARRY_FORWARD)
+    except Exception:
+        out['_origin'] = origin or 'carry_forward'
     return out
 
 
@@ -512,13 +531,27 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         if letter_html is None:
             _, letter_html = last_letter(db, user_id, today_iso)
         event_ids, action_ids = shipped_ids(letter_html)
+        # The clean letter (clean_letter.py) does not print far-off events;
+        # it lists the ones it held back invisibly, so they still come back
+        # as their day gets near instead of depending on the writer.
+        held_back = 0
+        try:
+            import clean_letter
+            for held_id in clean_letter.held_event_ids(letter_html):
+                if held_id not in event_ids:
+                    event_ids.append(held_id)
+                    held_back += 1
+        except Exception:
+            held_back = 0
         if not event_ids and not action_ids:
             parsed['_carry_forward'] = {'shipped': 0, 'carried': 0}
             return parsed
         events = list(parsed.get('events') or [])
         actions = list(parsed.get('action_items') or [])
-        counts = {'shipped': len(event_ids) + len(action_ids), 'carried': 0,
-                  'already_written': 0}
+        counts = {'shipped': len(event_ids) + len(action_ids) - held_back,
+                  'carried': 0, 'already_written': 0}
+        if held_back:
+            counts['held_back'] = held_back
         candidates = []
         existing = (
             [(t, c, 'event') for t, c in zip(

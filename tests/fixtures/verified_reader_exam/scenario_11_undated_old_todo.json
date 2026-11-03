@@ -1,0 +1,127 @@
+{
+  "id": "undated_old_todo",
+  "title": "A to-do with no deadline and a six-week-old email is still an open ask: it stays, with no invented date",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-09-15T05:00",
+      "emails": [
+        {
+          "id": "ec-1",
+          "thread": "ec-1",
+          "sent": "2026-09-14T08:00",
+          "from": "Main Office <office@maplegrove.example>",
+          "subject": "Emergency contact form",
+          "body": "Posted Monday, Sep 14. Please send in Ava's emergency contact form when you can."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:ec-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "ec",
+              "action": "new",
+              "kind": "todo",
+              "title": "Send in emergency contact form",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "evidence": {"kid": {"m": "email:ec-1", "q": "Ava's emergency contact form"}}
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "posted_date_given_as_deadline",
+            "why": "The model gives the 'Posted' day, Sep 14, as the date to do it by.",
+            "answer": {
+              "messages": [{"m": "email:ec-1", "decision": "items", "items": ["N1"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "ec",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Send in emergency contact form",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-09-14", "type": "on"},
+                  "evidence": {
+                    "deadline": {"m": "email:ec-1", "q": "Posted Monday, Sep 14"},
+                    "kid": {"m": "email:ec-1", "q": "Ava's emergency contact form"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "ec",
+                "title_has": "emergency contact",
+                "date_any_of": ["none", "to_confirm"],
+                "kid": "Ava",
+                "date_never": ["2026-09-14"],
+                "because": {"email": "ec-1", "sentence": "Please send in Ava's emergency contact form when you can"}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "ec",
+          "title_has": "emergency contact",
+          "date_any_of": ["none", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-09-14"],
+          "because": {"email": "ec-1", "sentence": "Please send in Ava's emergency contact form when you can"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "ec",
+          "title_has": "emergency contact",
+          "date_any_of": ["none", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-09-14"],
+          "because": {"email": "ec-1", "sentence": "Please send in Ava's emergency contact form when you can"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-30T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "ec",
+          "title_has": "emergency contact",
+          "date_any_of": ["none", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-09-14"],
+          "because": {"email": "ec-1", "sentence": "Please send in Ava's emergency contact form when you can"}
+        }
+      ]
+    }
+  ]
+}

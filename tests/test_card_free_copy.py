@@ -267,7 +267,7 @@ class TestFlagAgnosticSurfacesNeverMentionCardStatus(unittest.TestCase):
                     offenders.append(f'{name}: {claim}')
         self.assertEqual(
             [], offenders,
-            'These surfaces must say "30 days free" and never assert card '
+            'These surfaces must say "2 weeks free" and never assert card '
             'status either way:\n  ' + '\n  '.join(offenders))
 
     def test_no_card_free_on_conditional_remains(self):
@@ -280,12 +280,12 @@ class TestFlagAgnosticSurfacesNeverMentionCardStatus(unittest.TestCase):
             'These surfaces should not branch on card_free_on at all: ' + str(offenders))
 
     def test_each_surface_still_states_the_trial_length(self):
-        """Not just 'no card talk' — the actual claim ('30 days free' or
+        """Not just 'no card talk' — the actual claim ('2 weeks free' or
         equivalent) must still be there, so this rule doesn't silently regress
         into no trial-length messaging at all."""
         missing = [name for name in FLAG_AGNOSTIC_SURFACES
-                   if not re.search(r'30 days? free|30-day free trial', _read(name).lower())]
-        self.assertEqual([], missing, 'Missing a 30-day-free statement: ' + str(missing))
+                   if not re.search(r'2 weeks? free|14 days? free|14-day free trial', _read(name).lower())]
+        self.assertEqual([], missing, 'Missing a 2-weeks-free statement: ' + str(missing))
 
 
 class TestTrialEndPinning(unittest.TestCase):

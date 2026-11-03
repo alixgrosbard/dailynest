@@ -11,8 +11,9 @@ One rule, `preset_applies(user_ctx, preset)`, used by BOTH lookups: a
 generic preset applies only when (1) the family's inbox already carries
 mail from the school's own sender domain, or (2) their stored timezone
 matches the school's AND the typed name is the full name. Otherwise no
-preset applies and nothing renders. Distinctive names (ECFS, Avenues)
-keep today's behaviour.
+preset applies and nothing renders. Distinctive public names (ECFS) keep today's
+behaviour. Avenues dates came from one parent's screenshot and stay
+on that account.
 """
 import os
 import sys
@@ -115,7 +116,11 @@ def test_ecfs_and_avenues_are_unchanged():
     assert sc.preset_for_school('Ethical Culture Fieldston School') is ECFS
     assert sc.preset_for_school('ecfs.org') is ECFS
     assert sc.preset_for_school('ECFS', user_ctx=NY_NO_MAIL) is ECFS
-    assert sc.preset_for_school('Avenues The World School') is sc.PRESETS['avenues-ny-2026-27']
+    assert sc.preset_for_school('Avenues The World School') is None
+    assert sc.preset_for_school(
+        'Avenues The World School',
+        user_ctx={'email': 'grace.b.ormond@gmail.com',
+                  'sender_domains': set()}) is sc.PRESETS['avenues-ny-2026-27']
     assert sc.preset_for_school('PS 87') is None
 
 
@@ -125,30 +130,67 @@ def test_ecfs_and_avenues_are_unchanged():
 
 def test_find_calendar_hides_a_generic_row_from_a_family_it_does_not_fit(tmp_path):
     db = _db(str(tmp_path))
-    assert sc.seed_all_presets(db) >= 1
-    # The row exists (shared, seeded on boot) ...
-    assert db.get_school_calendar_by_key('eisenhower') is not None
-    # ... but a NY family with no Hopkins mail never resolves to it.
+    uid = _user(db, email='hopkins.family@example.com', school='Eisenhower Middle School')
+    db.mark_email_processed(
+        'm-hop', 'Welcome', 'office@hopkinsschools.org', user_id=uid)
+    sc.apply_dates(
+        db, 'Eisenhower Middle School', 'Eisenhower',
+        [{'date': '2026-11-20', 'title': 'Own closure - school closed',
+          'kind': 'no_school'}],
+        source='web', feed_url='https://www.hopkinsschools.org/calendar',
+        user_id=uid)
+    assert db.get_school_calendar_by_key('eisenhower', uid) is not None
+    # No account, no row — even for a context that would match the preset.
     assert sc.find_calendar(db, 'Eisenhower Middle School', user_ctx=NY_NO_MAIL) is None
     assert sc.find_calendar(db, 'Eisenhower') is None
-    # A family whose inbox carries hopkinsschools.org mail does.
-    row = sc.find_calendar(db, 'Eisenhower Middle School', user_ctx=HOPKINS_MAIL)
+    assert sc.find_calendar(db, 'Eisenhower Middle School', user_ctx=HOPKINS_MAIL) is None
+    # The family whose inbox carries hopkinsschools.org mail reads its own copy.
+    row = sc.find_calendar(
+        db, 'Eisenhower Middle School', user_ctx=sc.user_context(db, uid))
     assert row and row['school_key'] == 'eisenhower'
-    # ECFS resolves as before, context or not.
-    assert sc.find_calendar(db, 'ECFS') is not None
-    assert sc.find_calendar(db, 'ECFS', user_ctx=NY_NO_MAIL) is not None
-    # The full name in the school's own timezone keys onto the same row.
-    chicago = {'timezone': 'America/Chicago', 'sender_domains': set()}
-    row = sc.find_calendar(db, 'Eisenhower Elementary Hopkins', user_ctx=chicago)
-    assert row and row['school_key'] == 'eisenhower'
-    assert sc.find_calendar(db, 'Eisenhower Elementary Hopkins', user_ctx=NY_NO_MAIL) is None
+    assert row['user_id'] == uid
+    # A second family at a lookalike name does not see that copy.
+    other = _user(db, email='other.ny@example.com', school='Eisenhower Middle School',
+                  kid='Bea')
+    assert sc.find_calendar(
+        db, 'Eisenhower Middle School', user_ctx=sc.user_context(db, other)) is None
+    # ECFS is still per account. No account sees nothing.
+    assert sc.find_calendar(db, 'ECFS') is None
+    assert sc.find_calendar(db, 'ECFS', user_ctx=NY_NO_MAIL) is None
+    ecfs = _user(db, email='ecfs.family@example.com', school='ECFS', kid='Jack')
+    sc.apply_dates(
+        db, 'ECFS', 'Ethical Culture Fieldston School',
+        [{'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
+          'kind': 'no_school'}],
+        source='web', feed_url='https://www.ecfs.org/ecfs-short-calendar/',
+        user_id=ecfs)
+    assert sc.find_calendar(
+        db, 'ECFS', user_ctx=sc.user_context(db, ecfs)) is not None
+    # The full name in the school's timezone gets its own copy, not theirs.
+    chicago = _user(
+        db, email='chicago.family@example.com', tz='America/Chicago',
+        school='Eisenhower Elementary Hopkins', kid='June')
+    sc.apply_dates(
+        db, 'eisenhower', 'Eisenhower',
+        [{'date': '2026-11-21', 'title': 'Chicago own closure - school closed',
+          'kind': 'no_school'}],
+        source='web', feed_url='https://www.hopkinsschools.org/chicago',
+        user_id=chicago)
+    own = sc.find_calendar(
+        db, 'Eisenhower Elementary Hopkins', user_ctx=sc.user_context(db, chicago))
+    assert own and own['school_key'] == 'eisenhower'
+    assert own['id'] != row['id']
+    assert sc.find_calendar(
+        db, 'Eisenhower Elementary Hopkins', user_ctx=NY_NO_MAIL) is None
 
 
 def test_seeder_still_sees_its_own_generic_row(tmp_path):
     db = _db(str(tmp_path))
-    assert sc.seed_all_presets(db) >= 1
-    # Second boot is a no-op: the seeder must find the Eisenhower row it
-    # wrote, or it would rewrite every generic preset on every boot.
+    uid = _user(db, email='hopkins.boot@example.com', school='Eisenhower Middle School')
+    db.mark_email_processed(
+        'm-boot', 'Welcome', 'office@hopkinsschools.org', user_id=uid)
+    assert sc.seed_presets_for_user(db, uid, db.get_user_children(uid)) == 0
+    # A shared date list is not copied, so a second boot still writes nothing.
     assert sc.seed_all_presets(db) == 0
 
 
@@ -170,9 +212,9 @@ def test_user_context_reads_timezone_and_seen_sender_domains(tmp_path):
 
 def test_ny_family_gets_no_hopkins_holidays_until_the_school_writes(tmp_path):
     db = _db(str(tmp_path))
-    sc.seed_all_presets(db)
     uid = _user(db)
     children = db.get_user_children(uid)
+    assert sc.seed_all_presets(db) == 0
 
     # Nothing seeds, nothing resolves, nothing merges, no kid is pinned.
     assert sc.seed_presets_for_user(db, uid, children) == 0
@@ -195,10 +237,18 @@ def test_ny_family_gets_no_hopkins_holidays_until_the_school_writes(tmp_path):
     # a Hopkins family: the preset applies and the kid pin is theirs.
     db.mark_email_processed('m1', 'Welcome back', 'office@hopkinsschools.org', user_id=uid)
     ctx = sc.user_context(db, uid)
-    cals = sc.calendars_for_user(db, uid)
-    assert len(cals) == 1 and cals[0]['school_key'] == 'eisenhower'
+    assert sc.seed_presets_for_user(db, uid, children) == 0
     parsed = sc.merge_published_school_days(
         {'events': [], 'action_items': []}, children, TODAY, user_ctx=ctx)
+    assert parsed['events'] == []
+    sc.apply_dates(
+        db, 'Eisenhower Middle School', 'Eisenhower',
+        [{'date': '2026-09-07', 'title': 'Labor Day, no school',
+          'kind': 'no_school'}],
+        source='web', feed_url='https://www.hopkinsschools.org/calendar',
+        user_id=uid)
+    parsed = sc.merge_stored_school_days(
+        db, uid, {'events': [], 'action_items': []}, children, TODAY)
     assert parsed['events']
     assert all(ev['child'] == 'Sam' for ev in parsed['events'])
     assert all(ev['_school_calendar'] for ev in parsed['events'])
@@ -211,8 +261,8 @@ def test_recover_published_school_days_defaults_to_no_context():
     parsed = oneshot_digest.recover_published_school_days(
         {'events': [], 'action_items': []}, children, TODAY)
     assert parsed['events'] == []
-    # ECFS still merges with no context, as before.
+    # ECFS is not copied from the shared list either. The family fetches it.
     parsed = oneshot_digest.recover_published_school_days(
         {'events': [], 'action_items': []},
         [{'name': 'Jack', 'school': 'ECFS'}], TODAY)
-    assert parsed['events']
+    assert parsed['events'] == []

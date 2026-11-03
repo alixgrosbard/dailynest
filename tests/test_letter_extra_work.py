@@ -53,7 +53,82 @@ REAL = [
     ('Send Eddie in athletic shoes for Green Chimneys', ''),
     # A named day is one occurrence, not a standing rule.
     ('Tell Ms. Lee if Jack will be absent Friday', ''),
+    # Alix 2026-10-05: a "don't forget" is a task wearing a negative; a
+    # real ask phrased as a negative keeps its ask word.
+    ("Don't forget to return the library books", ''),
+    ('Do not miss the field trip form deadline', ''),
+    ("Don't forget to pay the WSSL fee", ''),
+    # PM review of PR 587, 2026-10-05: a prohibition in the DETAIL line
+    # explains a rule; the title is still a real task for this family.
+    ('Pack a nut-free snack for the class party',
+     'Kids should not bring anything with peanuts'),
+    ("Put together Jack's costume for the parade",
+     'Costumes should not include masks'),
+    ('Send Jack with a labeled water bottle', 'Glass bottles should not be sent'),
+    ('Return library books', "Books should not be kept past Friday's library day"),
+    ('Turn in the reading log', 'Logs should not be turned in late'),
+    ('Fill a shoebox for the drive', 'Please leave toys at home'),
+    ("Label Jack's jacket", 'Unlabeled jackets should not go to lost and found'),
+    ("Check Jack's head for lice", 'Students should not come to school with live lice'),
+    ('Practice spelling words', 'Students should not skip the weekly list'),
+    # A fidget that is asked for, returned or avoided is a real errand.
+    ('Bring a fidget toy for testing day', ''),
+    ('Return the fidget kit', ''),
+    ('Pack the fidget-free pencil case', ''),
+    # "Stop by" is an errand; "Don't miss" and "Don't wait" are nudges to do.
+    ("Stop by the office to pick up Jack's report card", ''),
+    ("Don't miss picture day", ''),
+    ("Don't wait to grab Halloween costume for the parade", ''),
+    # PM re-review 2026-10-05: a negative opener with the real ask after it.
+    ('Stop the summer slide: complete reading log', ''),
+    ('Never miss a game: download the TeamSnap app and accept the invite', ''),
+    ('No need to bring lunch; just pack a water bottle for the field trip', ''),
+    ("Don't throw away the costume \u2014 bring it back for the play", ''),
+    ('Never been to camp? Attend the new-family info night', ''),
+    ('Avoid late fees: add funds to the lunch account', ''),
+    ("Don't let the deadline pass \u2014 turn in the yearbook photo", ''),
+    ("Shouldn't miss: send in box tops by the end of the month", ''),
+    ("Leave Lucie's scooter at home and walk to the bus stop for the walkathon", ''),
+    # Third PM review 2026-10-05: any order after the hook keeps the to-do,
+    # not only verbs on a list.
+    ("Do not leave without picking up Jack's report card", ''),
+    ("Don't be late: drop Lucie off by 7:45 for the bus to the aquarium", ''),
+    ('No toys, but do send a stuffed animal for sleepover night', ''),
+    ('No phones on the trip \u2014 leave a contact number with the chaperone', ''),
+    ('Stop the spread: keep Jack home and tell the nurse', ''),
+    ("Don't lose spirit points \u2014 get your spirit wear", ''),
+    ('Avoid the crowd: use the side entrance for the concert', ''),
+    ('Never been to the library? Get a library card', ''),
+    ("Don't send cash \u2014 give the envelope to the teacher", ''),
+    ('Avoid delays: drop Jack off at the side door', ''),
+    ("Do not leave valuables at school; take home Jack's iPad", ''),
+    ('Avoid the line and pick the costume up early', ''),
 ]
+
+# Alix 2026-10-05: "The fidgety items never become to dos = that rule is
+# not just about fidget toys. It's the nature of that to do. A soft 'not
+# to bring something' is not a to do."
+PROHIBITIONS = [
+    ('Stop sending fidgets to school with Jack', ''),
+    # A second clause that only explains, or is another rule, is still a rule.
+    ('No toys at school \u2014 they get lost', ''),
+    ('No gum; it sticks to the carpets', ''),
+    ('No dogs on the field \u2014 please leave pets at home', ''),
+    ('Do not send toys to school', ''),
+    ("Please don't pack glass bottles in lunches", ''),
+    ('No phones in the classroom', ''),
+    ('No nuts in snacks', 'The class has a nut allergy.'),
+    ('Leave scooters at home on field trip day', ''),
+    ('Kids should not bring trading cards to camp', ''),
+    ('Remind Lucie not to bring slime to school', ''),
+    ('Avoid sending Oliver in open-toed shoes', ''),
+    ('Fidget spinners are not allowed in class', ''),
+]
+
+
+@pytest.mark.parametrize('task,desc', PROHIBITIONS)
+def test_a_dont_is_never_a_todo(task, desc):
+    assert sg.is_standing_guidance(task, desc)
 
 
 @pytest.mark.parametrize('task,desc', STANDING)

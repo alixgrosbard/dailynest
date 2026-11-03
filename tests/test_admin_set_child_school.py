@@ -53,7 +53,7 @@ class _FakeDB:
                 c.update(kw)
         return True
 
-    def get_school_calendar_by_key(self, school_key):
+    def get_school_calendar_by_key(self, school_key, user_id=None):
         cal = self._calendars.get(school_key)
         return dict(cal) if cal else None
 
@@ -322,7 +322,7 @@ def test_execute_reports_the_key_of_what_is_now_on_the_roster(client,
 
 def test_calendar_read_failure_does_not_block_the_write(client, monkeypatch):
     class _BadCalDB(_FakeDB):
-        def get_school_calendar_by_key(self, school_key):
+        def get_school_calendar_by_key(self, school_key, user_id=None):
             raise RuntimeError('calendar table is on fire')
 
     db = _BadCalDB(dict(USER), THREE_KIDS)

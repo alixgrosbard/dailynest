@@ -1,0 +1,44 @@
+{# Normal kids-first signup only. Recovery and returning flows stay in login.html. #}
+<p class="connect-step">Your family <span aria-hidden="true">✓</span> <span class="connect-divider">/</span> <strong>Connect Gmail</strong></p>
+<h1 class="connect-title">School emails.<br><em>One calmer morning.</em></h1>
+<p class="connect-intro">Connect the Gmail inbox that gets your school, camp, and activity updates.</p>
+
+<section class="connect-sample" aria-label="Illustrative sample briefing">
+    <p class="connect-sample-label">SAMPLE · NOT YOUR INBOX</p>
+    <p class="connect-sample-date">FRIDAY · UPDATED</p>
+    <h2>Pick up at 1:30 pm</h2>
+    <p>Changed from 3:00 pm. Main entrance.</p>
+    <a href="{{ url_for('static', filename='onboarding-demo/index.html') }}">Explore the sample emails <span aria-hidden="true">→</span></a>
+</section>
+
+{% if not hide_google_button|default(false) %}
+<a href="{{ google_href }}" class="connect-primary" aria-describedby="connect-access">Connect Gmail <span aria-hidden="true">→</span></a>
+<p id="connect-access" class="connect-permissions">Read-only Gmail access. We can’t send, change, or delete your messages.</p>
+<p class="connect-caption">2 weeks free · Revoke access anytime</p>
+{% endif %}
+
+<a class="connect-later" href="{{ url_for('signup_start', later=1) }}">Email me a link to finish later</a>
+<p class="connect-caption">Your briefing starts after Gmail is connected.</p>
+
+{% if pending_kids %}
+<details class="connect-details connect-family">
+    <summary>Your kids <span>{% for child in pending_kids %}{{ child.name }}{% if not loop.last %}, {% endif %}{% endfor %}</span></summary>
+    {% for child in pending_kids %}
+    <p><strong>{{ child.name }}</strong>{% if child.grade is not none and child.grade in grade_label_by_int %} · {{ grade_label_by_int[child.grade] }}{% endif %}{% if child.school %} · {{ child.school }}{% endif %}</p>
+    {% endfor %}
+    <a href="{{ url_for('onboard_kids') }}">Edit kids</a>
+</details>
+{% endif %}
+<details class="connect-details">
+    <summary>What access am I giving?</summary>
+    <p>Google grants access to read your mailbox, including mail beyond school senders. DailyNest looks for school and kid mail, including camp and activity updates.</p>
+    <p>Google also shares your email address and basic profile to identify your account. You can review the permissions on Google before deciding, and revoke access through your Google account anytime.</p>
+    <p>This is an illustrative sample with fictional emails. It’s not your inbox or a live scan.</p>
+</details>
+<details class="connect-details connect-provider">
+    <summary>Don’t use Gmail?</summary>
+    {% include "_provider_notify.html" %}
+</details>
+<div class="connect-footer"><a href="{{ url_for('privacy') }}">Privacy</a><a href="{{ url_for('faq') }}">FAQ</a><a href="mailto:hi@dailynest.io">Need help?</a></div>
+{# Preserve the existing experiment-dependent card wording and visibility. #}
+<div hidden>{% if trial_card_experiment_on or card_free_on %}2 weeks free.{% else %}2 weeks free. Card required. You won't be charged until the trial ends.{% endif %}</div>

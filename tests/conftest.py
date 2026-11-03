@@ -233,6 +233,22 @@ def _ensure_mock_module(name):
     return mock
 
 
+# The live-writer gate must call the installed SDK, never the unit-test mock.
+# Import it before the mock list (and before mocked SDK dependencies).
+if os.environ.get('LETTER_FACTS_LIVE_WRITER') == '1':
+    try:
+        import anthropic as _live_anthropic
+    except ImportError as exc:
+        raise RuntimeError(
+            'LETTER_FACTS_LIVE_WRITER=1 requires the installed anthropic SDK; '
+            'live writer checks cannot use a mock.') from exc
+    if (not isinstance(_live_anthropic, types.ModuleType)
+            or not isinstance(getattr(_live_anthropic, 'Anthropic', None), type)):
+        raise RuntimeError(
+            'LETTER_FACTS_LIVE_WRITER=1 requires the real anthropic SDK; '
+            'anthropic is already mocked.')
+
+
 _MISSING_MODULES = [
     # google namespace
     "google",
@@ -341,6 +357,74 @@ def _deterministic_check_vendor(monkeypatch):
     Tests that care set these themselves."""
     for name in ('CHECK_VENDOR', 'CHECK_OPENAI_MODEL', 'OPENAI_API_KEY'):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _clean_letter_off_unless_asked(monkeypatch):
+    """The clean letter (clean_letter.py) is on by default for four real
+    accounts, the founder's among them, and hundreds of renderer tests use
+    her address to pin the ordinary letter. Off here; tests/test_clean_letter.py
+    turns it back on for itself."""
+    monkeypatch.setenv('CLEAN_LETTER', '0')
+    # Same for the founder-only openers (since_yesterday.py,
+    # tomorrow_prep.py): on by default for her address, off for the
+    # suite; their own test files turn them back on.
+    monkeypatch.setenv('SINCE_YESTERDAY', '0')
+    monkeypatch.setenv('TOMORROW_PREP', '0')
+    # Reminder memory (founder-only) and the nightly school calendar web
+    # search are on by default since 2026-10-10; off for the suite, and
+    # their own test files turn them back on.
+    monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', '0')
+    # The AI repeat-spotter (same_fact_judge.py) is on for every family
+    # since 2026-10-10; off for the suite so no letter test reaches a real
+    # model. Its own tests set or clear it themselves.
+    monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
+    # The second read of dates and times before a send (date_second_read.py)
+    # is on for every family since 2026-10-15 and makes one model call per
+    # live letter; off for the suite. tests/test_date_second_read.py turns
+    # it back on for itself.
+    monkeypatch.setenv('DATE_SECOND_READ', '0')
+    # The verified reader's shadow tick (verified_reader_daily.py) is a kill
+    # switch, on by default since 2026-11-01; off for the suite so no test
+    # reaches a real inbox or model. Its own tests turn it back on.
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '0')
+    # The founder's morning note (morning_note.py) replaces the sectioned
+    # business report by default and asks a model to write it; off for the
+    # suite so the report tests keep pinning the old renderer and no test
+    # reaches a real model. tests/test_morning_note.py turns it back on.
+    monkeypatch.setenv('MORNING_NOTE', '0')
+
+
+@pytest.fixture(autouse=True)
+def _letter_fixtures_belong_to_the_test_account(monkeypatch):
+    """Hand-built letter rows in the suite belong to that test account.
+
+    The product records ownership when a row is built from an account's
+    own mail, and the send refuses a row that still names nobody. These
+    fixtures never went through that builder. Recording the account here
+    keeps the other letter tests about the thing they are testing.
+
+    A test that sets ``_ownership_unproven`` on the briefing is proving
+    the refusal, so this fixture leaves those rows alone.
+    """
+    import functools
+    import digest_sender
+    original = digest_sender.DigestSender.generate_and_send
+
+    @functools.wraps(original)
+    def wrapped(self, to_emails, parsed_data, email_count, dry_run=False):
+        if (not dry_run and getattr(self, 'user_id', None)
+                and isinstance(parsed_data, dict)
+                and not parsed_data.get('_ownership_unproven')):
+            from account_boundary import carry_source_owner
+            carry_source_owner(self.user_id, parsed_data)
+        return original(
+            self, to_emails, parsed_data, email_count, dry_run=dry_run)
+
+    monkeypatch.setattr(
+        digest_sender.DigestSender, 'generate_and_send', wrapped)
 
 
 @pytest.fixture(autouse=True)

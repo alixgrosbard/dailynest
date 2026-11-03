@@ -241,3 +241,33 @@ def test_dual_write_audit_is_clean():
     assert result['missing_from_database_pg_py'] == [], result
     assert result['id_gen_violations'] == [], result
     assert result['clean'] is True, result
+
+
+def test_unsubscribe_scope_writes_are_mirrored(monkeypatch):
+    """A partner's own-copy stop and an address opt-out must reach the second
+    database too, or a later switch would quietly start mailing people who
+    said stop (Astra's review of PR 616)."""
+    monkeypatch.setenv('DUAL_WRITE_ENABLED', '1')
+
+    class _Rec:
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            def _m(*a, **k):
+                self.calls.append((name, a, k))
+                return True
+            return _m
+
+    primary, secondary = _Rec(), _Rec()
+    db = DualWriteDatabase(primary, secondary_factory=lambda: secondary)
+    db.set_digest_copy_stopped('u1', True)
+    db.suppress_email('a@example.com', source='address_link')
+    db.unsuppress_email('a@example.com')
+    expected = [
+        ('set_digest_copy_stopped', ('u1', True), {}),
+        ('suppress_email', ('a@example.com',), {'source': 'address_link'}),
+        ('unsuppress_email', ('a@example.com',), {}),
+    ]
+    assert primary.calls == expected
+    assert secondary.calls == expected

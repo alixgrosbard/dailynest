@@ -1,7 +1,7 @@
 """Named partner invite links (Lindsay, 2026-08-26).
 
 The fleet /r/<code> program stays dark. These tests pin the one-person
-deal: a pretty slug, 60 trial days, 20% off unless the public promo is
+deal: a pretty slug, 44 trial days (14 + her 30), 20% off unless the public promo is
 cheaper, and one free month for her per new signup.
 """
 import os
@@ -14,6 +14,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import billing
 import partner_deals
+
+
+@pytest.fixture(autouse=True)
+def _old_list_price(monkeypatch):
+    """These tests model the sale coupon on the OLD $240 / $24 list price,
+    the only price billing will put it on since the 2026-10-07 reprice."""
+    import billing
+    monkeypatch.setattr(
+        billing, '_list_price_cents',
+        lambda pid: 2400 if 'monthly' in str(pid or '') else 24000)
+    # The switch-over safety net has its own tests below; here the sale
+    # coupon follows the promo dates alone.
+    monkeypatch.setattr(billing, '_old_price_still_live', lambda pid, c='annual': False)
 
 
 class _Sub:
@@ -60,10 +73,10 @@ def test_unknown_slug_is_none():
 
 
 def test_trial_days_are_sixty_only_for_her_cohort():
-    assert billing.trial_days_for_cohort('partner_lindsay') == 60
-    assert billing.trial_days_for_cohort(None) == 30
-    assert billing.trial_days_for_cohort('demo_funnel') == 30
-    assert billing.trial_days_for_cohort('organic') == 30
+    assert billing.trial_days_for_cohort('partner_lindsay') == 44
+    assert billing.trial_days_for_cohort(None) == 14
+    assert billing.trial_days_for_cohort('demo_funnel') == 14
+    assert billing.trial_days_for_cohort('organic') == 14
 
 
 def test_checkout_applies_20_off_when_public_promo_is_off(
@@ -75,7 +88,7 @@ def test_checkout_applies_20_off_when_public_promo_is_off(
         'u1', 'p@example.com', 'https://dailynest.io/',
         cohort='partner_lindsay')
     assert captured_checkout['discounts'] == [{'coupon': 'coupon-20'}]
-    assert captured_checkout['subscription_data']['trial_period_days'] == 60
+    assert captured_checkout['subscription_data']['trial_period_days'] == 44
     assert 'allow_promotion_codes' not in captured_checkout
 
 
@@ -89,7 +102,7 @@ def test_checkout_uses_public_promo_when_it_is_cheaper(
         cohort='partner_lindsay')
     assert captured_checkout['discounts'] == [{'coupon': 'bts-annual'}]
     # Extra month still applies even when the public price wins.
-    assert captured_checkout['subscription_data']['trial_period_days'] == 60
+    assert captured_checkout['subscription_data']['trial_period_days'] == 44
 
 
 def test_ordinary_checkout_unchanged_when_no_partner(
@@ -99,7 +112,7 @@ def test_ordinary_checkout_unchanged_when_no_partner(
         'u1', 'p@example.com', 'https://dailynest.io/')
     assert 'discounts' not in captured_checkout
     assert captured_checkout['allow_promotion_codes'] is True
-    assert captured_checkout['subscription_data']['trial_period_days'] == 30
+    assert captured_checkout['subscription_data']['trial_period_days'] == 14
 
 
 def test_public_url():
@@ -266,12 +279,12 @@ def test_full_walk_from_her_link_stamps_the_account_and_credits_her(
     assert user['signup_cohort'] == 'partner_lindsay'
     assert user['utm_campaign'] == 'lindsay'
     assert user['utm_source'] == 'referral'
-    # 30 usual + her extra 30.
+    # 14 usual + her extra 30.
     trial_ends = user['trial_ends_at']      # text on SQLite, datetime on Postgres
     if not isinstance(trial_ends, datetime):
         trial_ends = datetime.fromisoformat(trial_ends)
     days = (trial_ends - datetime.now()).days
-    assert 58 <= days <= 60, f'expected ~60 trial days, got {days}'
+    assert 42 <= days <= 44, f'expected ~44 trial days, got {days}'
     # And she was credited exactly once for this person.
     assert granted.get('slug') == 'lindsay'
     from database import Database
@@ -340,7 +353,7 @@ def test_admin_page_names_who_came_through_her_link(app, monkeypatch):
     emails = [s['email'] for s in body['signups']]
     assert emails == ['hers@example.com']
     assert body['signups'][0]['partner_credited'] is True
-    assert body['new_user_trial_days'] == 60
+    assert body['new_user_trial_days'] == 44
     assert body['link'] == 'https://dailynest.io/r/lindsay'
 
 

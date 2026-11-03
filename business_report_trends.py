@@ -43,6 +43,7 @@ CURSOR_TASKS_DB = "3bd4f2f9-9ec5-80d9-aa98-e9b886d68761"
 # whichever grader caught it).
 FACT_KINDS = {
     "wrong_date": ("wrong_date", "Wrong date"),
+    "missing_date": ("missing_date", "Date missing when the email gave one"),
     "wrong_time": ("wrong_time", "Wrong time"),
     "wrong_location": ("wrong_place", "Wrong place"),
     "wrong_child": ("wrong_kid", "Wrong kid name"),
@@ -68,7 +69,7 @@ STANDARD_KINDS = {
     "highlights_are_real": ("opening_box", "Opening box lists the wrong things"),
     "clean_titles": ("broken_titles", "Broken or cut-off title"),
     "not_empty": ("empty", "Empty letter"),
-    "todo_is_a_task": ("everyday_rule", "Everyday rule shown as a to-do"),
+    "todo_is_a_task": ("everyday_rule", "General ask or everyday rule shown as a to-do"),
     "short_todo_list": ("long_todo", "To-do list longer than five"),
 }
 # Always shown first, even at zero (founder 2026-09-29: "YOU CANNOT GET A

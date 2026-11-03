@@ -229,9 +229,12 @@ class Checkpoints:
              schema_version: int) -> Optional[Any]:
         with self._connect() as conn:
             row = conn.execute(
-                """SELECT payload, checksum FROM briefing_checkpoints
-                   WHERE build_id = ? AND stage_key = ? AND input_digest = ?
-                         AND schema_version = ?""",
+                """SELECT c.payload, c.checksum FROM briefing_checkpoints c
+                   JOIN briefing_builds b ON b.build_id = c.build_id
+                   WHERE c.build_id = ? AND c.stage_key = ?
+                         AND c.input_digest = ? AND c.schema_version = ?
+                         AND c.owner_id = b.owner_id
+                         AND b.owner_id IS NOT NULL AND TRIM(b.owner_id) != ''""",
                 (build_id, stage_key, digest, schema_version),
             ).fetchone()
         if row is None:
@@ -254,22 +257,27 @@ class Checkpoints:
             self._begin(conn)
             now = self._clock()
             row = conn.execute(
-                "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
+                "SELECT lease_token, lease_expires_at, status, owner_id "
+                "FROM briefing_builds WHERE build_id = ?",
                 (build_id,),
             ).fetchone()
-            if not self._owns_live_lease(row, lease_token, now):
+            if not self._owns_live_lease(row[:3] if row else row, lease_token, now):
                 raise LeaseLostError("briefing build lease expired or was superseded")
+            owner_id = str(row[3] or '').strip()
+            if not owner_id:
+                raise LeaseLostError("briefing build has no owner")
             conn.execute(
                 """INSERT INTO briefing_checkpoints
                    (build_id, stage_key, input_digest, schema_version, payload,
-                    checksum, completed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                    checksum, completed_at, owner_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(build_id, stage_key, input_digest, schema_version)
                    DO UPDATE SET payload = excluded.payload,
                                  checksum = excluded.checksum,
-                                 completed_at = excluded.completed_at""",
+                                 completed_at = excluded.completed_at,
+                                 owner_id = excluded.owner_id""",
                 (build_id, stage_key, digest, schema_version, payload_text,
-                 checksum, self._stamp(now)),
+                 checksum, self._stamp(now), owner_id),
             )
             conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
                          (self._stamp(now), build_id))
@@ -285,22 +293,27 @@ class Checkpoints:
             self._begin(conn)
             now = self._clock()
             row = conn.execute(
-                "SELECT lease_token, lease_expires_at, status FROM briefing_builds "
-                "WHERE build_id = ?", (build_id,)).fetchone()
-            if not self._owns_live_lease(row, lease_token, now):
+                "SELECT lease_token, lease_expires_at, status, owner_id "
+                "FROM briefing_builds WHERE build_id = ?", (build_id,)).fetchone()
+            if not self._owns_live_lease(row[:3] if row else row, lease_token, now):
                 raise LeaseLostError("briefing build lease expired or was superseded")
+            owner_id = str(row[3] or '').strip()
+            if not owner_id:
+                raise LeaseLostError("briefing build has no owner")
             stamp = self._stamp(now)
             for stage_key, digest, schema_version, payload_text, checksum in encoded:
                 conn.execute(
                     """INSERT INTO briefing_checkpoints
                        (build_id, stage_key, input_digest, schema_version, payload,
-                        checksum, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        checksum, completed_at, owner_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(build_id, stage_key, input_digest, schema_version)
                        DO UPDATE SET payload = excluded.payload,
                                      checksum = excluded.checksum,
-                                     completed_at = excluded.completed_at""",
+                                     completed_at = excluded.completed_at,
+                                     owner_id = excluded.owner_id""",
                     (build_id, stage_key, digest, schema_version, payload_text,
-                     checksum, stamp))
+                     checksum, stamp, owner_id))
             conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
                          (stamp, build_id))
 

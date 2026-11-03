@@ -4,7 +4,11 @@ DailyNest Billing Module (Stripe Integration)
 Handles checkout sessions, subscription management, trial tracking,
 and webhook processing for the DailyNest subscription.
 
-Plan: $240/year with a 30-day free trial (was 14 until 2026-07-30).
+Plan (founder, 2026-10-07): $119/year (shown as $9.99/month billed
+annually) or $12.99/month, with a 14-day free trial. Was $240/year or
+$24/month with a 30-day trial. The Stripe prices themselves are the
+STRIPE_PRICE_ID / STRIPE_PRICE_ID_MONTHLY env values; existing
+subscriptions keep the price they were created with.
 """
 
 import os
@@ -44,7 +48,10 @@ RETENTION_COUPON_MONTHLY_ID = 'dailynest-retention-free-year-monthly'
 EXTENDED_TRIAL_COHORTS = ('mothersday_2026', 'demo_funnel')
 
 # One constant so the number appears exactly once in the codebase.
-TRIAL_DAYS = 30
+# 14 days for everyone (founder, 2026-10-07: "change to 2 weeks free").
+# Was 30 from 2026-07-30. A customer already mid-trial keeps the
+# users.trial_ends_at she was given; only new signups get 14.
+TRIAL_DAYS = 14
 
 
 def card_free_trial_enabled() -> bool:
@@ -203,6 +210,40 @@ def promo_locked_at_signup(signed_up_at) -> bool:
         print(f"[back-to-school] signup-date check failed for "
               f"{signed_up_at!r}, defaulting OFF: {e}")
         return False
+
+
+# The list prices the sale coupon was built against.
+LEGACY_ANNUAL_CENTS = 24000
+LEGACY_MONTHLY_CENTS = 2400
+
+
+def _list_price_cents(price_id):
+    """unit_amount of a Stripe price (read-only), or None if unreadable."""
+    if not price_id:
+        return None
+    try:
+        price = stripe.Price.retrieve(price_id)
+        amount = price['unit_amount']
+        return int(amount) if amount is not None else None
+    except Exception as e:                            # noqa: BLE001
+        print(f"[Billing] could not read price {price_id}: {e}")
+        return None
+
+
+def _back_to_school_coupon_fits(price_id, cadence: str = 'annual') -> bool:
+    """True only when price_id is still the old $240 / $24 list price.
+
+    Unreadable means no coupon: a failed read can only ever bill the plain
+    list price, never $121 off a $119 price.
+    """
+    floor = LEGACY_MONTHLY_CENTS if cadence == 'monthly' else LEGACY_ANNUAL_CENTS
+    amount = _list_price_cents(price_id)
+    return amount is not None and amount >= floor
+
+
+def _old_price_still_live(price_id, cadence: str = 'annual') -> bool:
+    """Is checkout still pointed at the pre-2026-10-07 $240 / $24 price?"""
+    return _back_to_school_coupon_fits(price_id, cadence)
 
 
 def ensure_back_to_school_coupon(cadence: str = 'annual') -> str:
@@ -472,6 +513,25 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
         if _public_promo:
             print(f"[back-to-school] honoring signup-date promo for "
                   f"user={user_id} signed_up={signed_up_at}")
+    # Safety net for the switch-over: the site says $119 a year from the
+    # 2026-10-07 deploy, but checkout bills whatever STRIPE_PRICE_ID points
+    # at. While that is still the old $240 / $24 price, put the sale coupon on
+    # it so a new customer is charged $119 (or $14 monthly), never $240.
+    # BACK_TO_SCHOOL_PROMO_FORCE=0 still turns every sale coupon off.
+    _force = (os.environ.get('BACK_TO_SCHOOL_PROMO_FORCE') or '').strip().lower()
+    if (not _public_promo and _force not in ('0', 'false', 'no', 'off')
+            and _old_price_still_live(price_id, _promo_cadence)):
+        print(f"[Billing] WARNING: user={user_id} checkout price {price_id} "
+              f"is still the old list price; applying the $119 coupon. "
+              f"Point STRIPE_PRICE_ID / STRIPE_PRICE_ID_MONTHLY at the new prices.")
+        _public_promo = True
+    # The 2026-10-07 price ($119/yr, $12.99/mo) already equals or beats the
+    # sale, and the sale coupon on it would be $121 off $119 (free) or $10
+    # off $12.99. So the coupon only goes on the OLD $240 / $24 price.
+    if _public_promo and not _back_to_school_coupon_fits(price_id, _promo_cadence):
+        print(f"[back-to-school] user={user_id}: price {price_id} is not the "
+              f"old list price, so no sale coupon")
+        _public_promo = False
     # Named partner invite (Lindsay): 20% off, unless the public
     # back-to-school price is cheaper — that compare lives in
     # partner_deals.checkout_coupon_id and must weigh the SAME public promo
@@ -491,7 +551,8 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
             _promo_coupon_id = None
 
     # Pin to the existing clock when there is one, else grant the cohort trial.
-    _sub_data = {'metadata': {'signup_cohort': cohort or ''}}
+    _sub_data = {'metadata': {'signup_cohort': cohort or '',
+                              **_attribution_metadata(user_id)}}
     _pinned = _trial_end_timestamp(existing_trial_ends_at)
     if _pinned is not None:
         # Stripe requires trial_end at least 48h out; below that, and for an
@@ -551,6 +612,43 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
 
     session = stripe.checkout.Session.create(**_checkout_kwargs)
     return session.url
+
+
+def _no_card_trial_already_started(db, user) -> bool:
+    """True for a no_card experiment subject whose trial already started."""
+    try:
+        import trial_experiment
+        if trial_experiment.stored_arm(user) != trial_experiment.ARM_NO_CARD:
+            return False
+        log = db.get_trial_experiment_log(user['id']) or {}
+        return bool(log.get('trial_started_at'))
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
+_ATTRIBUTION_FIELDS = ('utm_source', 'utm_medium', 'utm_campaign',
+                       'utm_content', 'utm_term', 'gclid', 'fbclid')
+
+
+def _attribution_metadata(user_id) -> dict:
+    """The ad tags this account arrived with, for the Stripe subscription
+    (2026-10-09). Lets a paid subscription be traced to the ad click from
+    Stripe alone. Empty fields are left out; any failure returns {} so
+    checkout never depends on it. Stripe caps a metadata value at 500
+    characters."""
+    try:
+        from database import Database
+        user = Database().get_user(user_id) or {}
+    except Exception as e:                             # noqa: BLE001
+        print(f"[billing] attribution metadata skipped for {user_id}: {e!r}")
+        return {}
+    out = {}
+    for key in _ATTRIBUTION_FIELDS:
+        val = (user.get(key) or '')
+        val = str(val).strip()
+        if val:
+            out[key] = val[:500]
+    return out
 
 
 def create_portal_session(customer_id: str, base_url: str) -> str:
@@ -650,9 +748,62 @@ def get_subscription_status(user_id: str) -> dict:
                 out['trial_end'] = trial_end_dt.strftime('%B %d, %Y')
             except Exception:
                 pass
+            # Free months on a PAID subscription. Stripe has no "extend a
+            # paid plan" switch: pushing the next renewal later is done with
+            # trial_end, and Stripe then reports the subscription as
+            # 'trialing'. A customer who already paid us real money is not on
+            # a trial, and every screen that reads this dict (the admin
+            # badge, the acquisition feed) was calling her one. 2026-09-24: a
+            # paid annual customer got six free months after two missed
+            # letters and immediately read as "Trial (530d left)".
+            if _subscription_has_paid_invoice(stripe_subscription_id):
+                out['status'] = 'active'
+                out['paid_extension'] = True
+                out['renews_on'] = _local_date_label(
+                    sub.trial_end, user.get('timezone'))
+                out.pop('days_left', None)
+                out.pop('trial_end', None)
         return out
     except Exception:
         return {'status': 'error', 'plan': None, 'customer_id': stripe_customer_id}
+
+
+def _subscription_has_paid_invoice(subscription_id) -> bool:
+    """True when this subscription has at least one invoice that actually
+    took money (amount_paid > 0). A card-arm trial has only a $0 opening
+    invoice; a paid customer who was given free months has her real charge.
+
+    Fails to False: an unreadable answer keeps today's 'trialing' label
+    rather than calling a real trial paid.
+    """
+    if not subscription_id:
+        return False
+    try:
+        invoices = stripe.Invoice.list(
+            subscription=subscription_id, status='paid', limit=20)
+        for inv in _stripe_get(invoices, 'data', []) or []:
+            if (_stripe_get(inv, 'amount_paid', 0) or 0) > 0:
+                return True
+    except Exception as e:
+        print(f"[Billing] paid-invoice check failed for {subscription_id}: {e}")
+    return False
+
+
+def _local_date_label(ts, tz_name) -> str:
+    """A Unix timestamp as 'March 08, 2028' in the customer's own timezone
+    (UTC if unknown), matching the free-trial branch's formatting."""
+    try:
+        import pytz
+        utc_dt = datetime.fromtimestamp(int(ts), tz=pytz.utc)
+        tz_name = (tz_name or '').strip()
+        if tz_name:
+            try:
+                utc_dt = utc_dt.astimezone(pytz.timezone(tz_name))
+            except Exception:
+                pass
+        return utc_dt.strftime('%B %d, %Y')
+    except Exception:
+        return ''
 
 
 def handle_webhook(payload: str, sig_header: str) -> tuple:
@@ -863,6 +1014,12 @@ def _on_checkout_completed(session):
         # META_CAPI_ACCESS_TOKEN is set; never raises into the webhook.
         try:
             user = db.get_user(user_id)
+            if _no_card_trial_already_started(db, user):
+                # 2026-10-09: a no-card subject's trial started at the
+                # no-card finish, which already told Meta (browser
+                # StartTrial, funnel_events). Adding a card later is not a
+                # second trial start.
+                return
             meta_capi.send_event(
                 'StartTrial',
                 event_id=session.get('id'),
