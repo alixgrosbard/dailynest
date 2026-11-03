@@ -1,0 +1,389 @@
+{
+  "id": "two_rsvps_two_deadlines",
+  "title": "The museum trip's RSVP and the school picnic's RSVP are two deadlines; one's date never lands on the other",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "mus-1",
+          "thread": "mus-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum trip",
+          "body": "Ava's class is going to the Natural History Museum on Friday, Nov 13. Please RSVP for the museum trip by Nov 9."
+        },
+        {
+          "id": "pic-1",
+          "thread": "pic-1",
+          "sent": "2026-10-26T08:05",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Fall picnic",
+          "body": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park. Please RSVP for the picnic by Nov 4."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:mus-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            },
+            {
+              "m": "email:pic-1",
+              "decision": "items",
+              "items": [
+                "N3",
+                "N4"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "museum",
+              "action": "new",
+              "kind": "event",
+              "title": "Natural History Museum trip",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-13",
+              "evidence": {
+                "start": {
+                  "m": "email:mus-1",
+                  "q": "Ava's class is going to the Natural History Museum on Friday, Nov 13"
+                },
+                "kid": {
+                  "m": "email:mus-1",
+                  "q": "Ava's class"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "musrsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP for the museum trip",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-09",
+                "type": "by"
+              },
+              "event_of": "N1",
+              "evidence": {
+                "deadline": {
+                  "m": "email:mus-1",
+                  "q": "Please RSVP for the museum trip by Nov 9"
+                },
+                "kid": {
+                  "m": "email:mus-1",
+                  "q": "Ava's class"
+                }
+              }
+            },
+            {
+              "ref": "N3",
+              "key": "picnic",
+              "action": "new",
+              "kind": "event",
+              "title": "All-school picnic",
+              "kid": "Family",
+              "certainty": "confirmed",
+              "start": "2026-11-14",
+              "time": "12:00 PM",
+              "place": "Maple Park",
+              "evidence": {
+                "start": {
+                  "m": "email:pic-1",
+                  "q": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park"
+                },
+                "time": {
+                  "m": "email:pic-1",
+                  "q": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park"
+                },
+                "place": {
+                  "m": "email:pic-1",
+                  "q": "at Maple Park"
+                },
+                "kid": {
+                  "m": "email:pic-1",
+                  "q": "The all-school picnic"
+                }
+              }
+            },
+            {
+              "ref": "N4",
+              "key": "picrsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP for the picnic",
+              "kid": "Family",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-04",
+                "type": "by"
+              },
+              "event_of": "N3",
+              "evidence": {
+                "deadline": {
+                  "m": "email:pic-1",
+                  "q": "Please RSVP for the picnic by Nov 4"
+                },
+                "kid": {
+                  "m": "email:pic-1",
+                  "q": "The all-school picnic"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "museum_rsvp_takes_the_picnics_deadline",
+            "why": "The model puts the picnic's RSVP date on the museum trip's RSVP, because both are RSVPs from the same office.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:mus-1",
+                  "decision": "items",
+                  "items": [
+                    "N1",
+                    "N2"
+                  ]
+                },
+                {
+                  "m": "email:pic-1",
+                  "decision": "items",
+                  "items": [
+                    "N3",
+                    "N4"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "museum",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Natural History Museum trip",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "start": "2026-11-13",
+                  "evidence": {
+                    "start": {
+                      "m": "email:mus-1",
+                      "q": "Ava's class is going to the Natural History Museum on Friday, Nov 13"
+                    },
+                    "kid": {
+                      "m": "email:mus-1",
+                      "q": "Ava's class"
+                    }
+                  }
+                },
+                {
+                  "ref": "N2",
+                  "key": "musrsvp",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "RSVP for the museum trip",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {
+                    "date": "2026-11-04",
+                    "type": "by"
+                  },
+                  "event_of": "N1",
+                  "evidence": {
+                    "deadline": {
+                      "m": "email:pic-1",
+                      "q": "Please RSVP for the picnic by Nov 4"
+                    },
+                    "kid": {
+                      "m": "email:mus-1",
+                      "q": "Ava's class"
+                    }
+                  }
+                },
+                {
+                  "ref": "N3",
+                  "key": "picnic",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "All-school picnic",
+                  "kid": "Family",
+                  "certainty": "confirmed",
+                  "start": "2026-11-14",
+                  "time": "12:00 PM",
+                  "place": "Maple Park",
+                  "evidence": {
+                    "start": {
+                      "m": "email:pic-1",
+                      "q": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park"
+                    },
+                    "time": {
+                      "m": "email:pic-1",
+                      "q": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park"
+                    },
+                    "place": {
+                      "m": "email:pic-1",
+                      "q": "at Maple Park"
+                    },
+                    "kid": {
+                      "m": "email:pic-1",
+                      "q": "The all-school picnic"
+                    }
+                  }
+                },
+                {
+                  "ref": "N4",
+                  "key": "picrsvp",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "RSVP for the picnic",
+                  "kid": "Family",
+                  "certainty": "confirmed",
+                  "deadline": {
+                    "date": "2026-11-04",
+                    "type": "by"
+                  },
+                  "event_of": "N3",
+                  "evidence": {
+                    "deadline": {
+                      "m": "email:pic-1",
+                      "q": "Please RSVP for the picnic by Nov 4"
+                    },
+                    "kid": {
+                      "m": "email:pic-1",
+                      "q": "The all-school picnic"
+                    }
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "museum",
+                "title_has": "natural history",
+                "date": "2026-11-13",
+                "kid": "Ava",
+                "because": {
+                  "email": "mus-1",
+                  "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 13"
+                }
+              },
+              {
+                "item": "musrsvp",
+                "title_has": "rsvp for the museum",
+                "date": "2026-11-09",
+                "kid": "Ava",
+                "date_never": [
+                  "2026-11-04"
+                ],
+                "because": {
+                  "email": "mus-1",
+                  "sentence": "Please RSVP for the museum trip by Nov 9"
+                }
+              },
+              {
+                "item": "picnic",
+                "title_has": "all-school picnic",
+                "date": "2026-11-14",
+                "time_has": "12:00 PM",
+                "because": {
+                  "email": "pic-1",
+                  "sentence": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park"
+                }
+              },
+              {
+                "item": "picrsvp",
+                "title_has": "rsvp for the picnic",
+                "date": "2026-11-04",
+                "because": {
+                  "email": "pic-1",
+                  "sentence": "Please RSVP for the picnic by Nov 4"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "date": "2026-11-13",
+          "kid": "Ava",
+          "because": {
+            "email": "mus-1",
+            "sentence": "Ava's class is going to the Natural History Museum on Friday, Nov 13"
+          }
+        },
+        {
+          "item": "musrsvp",
+          "title_has": "rsvp for the museum",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "date_never": [
+            "2026-11-04"
+          ],
+          "because": {
+            "email": "mus-1",
+            "sentence": "Please RSVP for the museum trip by Nov 9"
+          }
+        },
+        {
+          "item": "picnic",
+          "title_has": "all-school picnic",
+          "date": "2026-11-14",
+          "time_has": "12:00 PM",
+          "because": {
+            "email": "pic-1",
+            "sentence": "The all-school picnic is Saturday, Nov 14 at 12:00 PM at Maple Park"
+          }
+        },
+        {
+          "item": "picrsvp",
+          "title_has": "rsvp for the picnic",
+          "date": "2026-11-04",
+          "because": {
+            "email": "pic-1",
+            "sentence": "Please RSVP for the picnic by Nov 4"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -12,11 +12,136 @@ import re
 SLUG_REDIRECTS = {
     "you-dont-need-another-app-you-need-the-three-things-you-already-have-t":
         "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
+    # The back-to-school roundup went live unfinished (2026-10-19). Both of
+    # its URLs send people to the school-email guide; the entry stays in
+    # BLOG_POSTS so it can be finished and the redirect removed.
     "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi":
-        "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours",
+        "too-many-school-emails-heres-what-actually-helps",
+    "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours":
+        "too-many-school-emails-heres-what-actually-helps",
+    "too-many-school-emails": "too-many-school-emails-heres-what-actually-helps",
 }
 
 BLOG_POSTS = [
+    {
+        "slug": "too-many-school-emails-heres-what-actually-helps",
+        "title": "Too Many School Emails? Here's What Actually Helps",
+        "date": "2026-10-18",
+        "meta_description": "Too many school emails is not a personal failing. It's a system with a dozen senders and no editor. Here's what cuts the noise, and what doesn't. It is...",
+        "content": """
+<p>Too many school emails is not a personal failing. It's a system with a dozen senders and no editor. Here's what cuts the noise, and what doesn't. It is 9:40 on a Tuesday night. You have finally sat down. Your phone shows a school email about Friday's half-day, the weekly newsletter that mentions the same half-day, a ParentSquare digest, a reminder from Lily's soccer coach, and a note from the class parent that begins "Just bumping this." Somewhere in there is a permission slip due tomorrow. You will find it at 7:52 a.m., in the car, at a red light. This is not because you are disorganized. It's because nobody is in charge of the total.</p>
+
+<h2>Why there are so many</h2>
+
+<p>Every sender is behaving reasonably. The principal sends the weekly newsletter. Each teacher sends a class update. The district sends its own announcements. The PTA has a list. The after-school program has a list. The coach uses TeamSnap, the dance studio uses its own system, the pediatrician sends appointment reminders, and the class parent forwards everything, sometimes twice. No one of them is sending too much. Together they're sending a part-time job. Then multiply by kids. Two kids at two schools means two newsletters, two sets of teachers, and two calendars of half-days that do not line up. Even the tools built to fix it add a layer. ParentSquare, which says it's used by more than 42,000 schools, lists "combat information overload" on its own homepage. Its notifications are now one more stream in your inbox. If you want to see what this looks like counted out, we did it twice: one parent, three kids, one week, and what 47 school emails a week actually looks like.</p>
+
+<h2>What helps, in order of effort</h2>
+
+<h3>Turn on every digest you're offered</h3>
+
+<p>If your school uses ParentSquare, switch posts from Instant to Digest. On the web it's your name, then Manage Account, then Notification Settings. In the app it's the menu icon, then Account, then Notifications. You get one summary each evening instead of a buzz per post, and you can set it separately for each school. Urgent alerts and attendance notices still come through, as they should. Ten minutes, once.</p>
+
+<h3>Unsubscribe from what you never read</h3>
+
+<p>Not the school. The things orbiting the school: the fundraising platform from last spring, the camp you didn't pick, the photo company from picture day. The unsubscribe link at the bottom works on most of these. It will not work on the school's urgent alerts, and it shouldn't.</p>
+
+<h3>Filter by sender, but don't expect miracles</h3>
+
+<p>A Gmail filter can label everything from the school's domain and keep it in one place. Worth doing. It also breaks the first time the soccer coach writes from his personal account, and a filter cannot tell the spring newsletter from "early dismissal today at 12:30." We went deeper on that in Gmail filters won't save you.</p>
+
+<h3>Give each sender an owner</h3>
+
+<p>Old-fashioned and effective. You take the school. Your partner takes soccer and dance. The system works beautifully until someone travels for work, at which point it becomes your system again.</p>
+
+<h3>Stop trying to read everything</h3>
+
+<p>This is the honest one. Most school email is FYI. A small share asks you to do something by a date. The skill is not reading faster. It's pulling out the dates, the forms, the money, and the things your kid needs to bring, and letting the rest go. For the habit side of this, see how to keep track of school emails without losing your mind.</p>
+
+<h2>What doesn't help</h2>
+
+<p>A new folder. A second inbox. Starring things to come back to, which is a way of building a museum of things you meant to do. A family calendar app that needs you to type every event in by hand, which turns an email problem into a data entry problem. Resolving to be more on top of it. You were already on top of it. The volume is the problem. If you've missed something recently, you're in good company.</p>
+
+<h2>Where DailyNest fits</h2>
+
+<p>Full disclosure: this is the problem we built DailyNest for. It connects to Gmail with read-only access, which means it cannot send, delete, or change anything in your inbox. Here's exactly what it asks Google for. It looks only at email from the senders you approve, pulls out the dates, deadlines, and to-dos, and sends one briefing a day, at the time you pick, sorted by kid. Picture day Thursday. Field trip form due Friday. Practice moved to 11:00. Your partner can get the same briefing, so the half-day is no longer one person's secret. It's Gmail only for now. Two weeks free. Then $9.99 a month billed annually ($119 a year), or $12.99 a month. You can look at a sample briefing before you connect anything. If you're weighing it against an app that wants to run your whole household, we compared the two approaches in DailyNest vs Sense. Short version: one wants to be the place your family lives, the other wants you to close the email and get on with your morning.</p>
+
+<h2>FAQ</h2>
+
+<h3>How do I stop getting so many school emails?</h3>
+
+<p>You can't stop all of them, and you wouldn't want to. You can cut the volume. Switch school apps like ParentSquare to their daily digest, unsubscribe from vendor and fundraising lists, and filter by sender. Then read for action items instead of reading every message, either with a habit or with a tool that does the sorting.</p>
+
+<h3>Can I unsubscribe from school emails?</h3>
+
+<p>From optional lists, yes. From urgent alerts, no. ParentSquare, for example, says that replying STOP or unsubscribing won't stop urgent alerts, and only the school can remove you.</p>
+
+<h3>How do I block school emails on Gmail?</h3>
+
+<p>You can block a sender in Gmail, but blocking the school is how you miss the early dismissal. A filter that labels school senders and keeps them together is the safer version of the same idea.</p>
+
+<h3>What's the difference between ParentSquare Digest and Instant?</h3>
+
+<p>Instant sends each post as it goes out. Digest sends one summary each evening. Urgent alerts and attendance notices come through either way, and you can choose separately for each school.</p>
+
+<h3>Is there an app that summarizes school emails?</h3>
+
+<p>Yes. DailyNest reads school and activity email from the senders you approve in Gmail and sends one daily briefing with the dates, deadlines, and to-dos. It's Gmail only, with a two-week free trial, then $119 a year.</p>
+""",
+    },
+    {
+        "slug": "is-hearth-display-worth-it-an-honest-alternative",
+        "title": "Is Hearth Display Worth It? An Honest Alternative",
+        "date": "2026-10-18",
+        "meta_description": "Hearth Display is a $699 wall screen plus a membership. DailyNest is one daily email for $119 a year. Which fits depends on where your chaos lives. Hearth...",
+        "content": """
+<p>Hearth Display is a $699 wall screen plus a membership. DailyNest is one daily email for $119 a year. Which fits depends on where your chaos lives. Hearth Display is a 27-inch touchscreen you mount on your kitchen wall. The list price is $699. Hearth requires its Family Membership to set the display up, and the membership is $86.40 a year on the annual plan or $9 a month, with the first month free. At list price, year one comes to about $785. DailyNest is $119 a year, which works out to $9.99 a month billed annually, after a two-week free trial. It lives in your inbox. There's nothing to mount. If you're trying to decide between them, the feature comparison isn't the useful exercise. The useful exercise is figuring out which problem your household actually has. They're different problems. They need different products.</p>
+
+<h2>The question worth asking first</h2>
+
+<p>Is the chaos in your house visible enough to need a screen on the wall? Or is it inside your head and your inbox? Picture the first version. Family of five. Kids in three different schools. Two working parents on different schedules. A sitter three afternoons a week. Grandparents doing pickup on Fridays. Everyone in the household needs to see the same picture of the day, in the same place, without someone having to text it around. That's a coordination problem with a physical footprint. It wants a physical answer. A wall calendar the whole family walks past on the way to the fridge. Software can't replace a wall. In that house, Hearth is doing what it says it does. Now picture the second version, which is most houses. The school emails a permission slip to mom. Mom is in a meeting. She flags it to read later. Later becomes two days. The deadline passes. Nobody else in the household ever knew the email existed. There was nothing to put on the wall because the information never made it out of the inbox. A 27-inch screen in the kitchen doesn't fix that. The failure happened three rooms away, on a phone, at 2:14 on a Tuesday, and never got escalated to anyone else. That's a different product's job.</p>
+
+<h2>What Hearth is genuinely good at</h2>
+
+<p>Two things worth naming, because they're real. The kid-facing routines. Hearth's routines are visual, so a child who can't read yet can still run a morning off a picture flow: brush teeth, get dressed, backpack, shoes. The membership adds stars and rewards on top. That's a specific thing done well for a specific kind of household. DailyNest doesn't have a kid-facing screen. We're not building one. If icon-driven morning routines for a kid who can't read yet are the thing you're solving for, Hearth is the product. The second thing is that Hearth is built to look good on a wall. If you want a piece of design-forward family kit in the kitchen, Hearth is what you're looking for. A DailyNest email in your inbox is not going to scratch that itch. It's not trying to.</p>
+
+<h2>Where the price gap gets real</h2>
+
+<p>Year one on Hearth is about $785 at list price. Year two, the membership alone is $86.40. Hearth also says the shared calendar keeps working if you cancel the membership after setup. Routines, rewards, and meal planning go with it. DailyNest is $119 a year. Same in year one, same in year two. Over three years, Hearth comes to about $958 on the annual membership, or about $906 if you prepay the three-year plan. DailyNest is $357. Neither of those is nothing, and I'm not going to pretend $119 a year is trivial. But the gap is real and worth seeing plainly. If you've been circling the Hearth site for a month and you keep bouncing off the price, that's information. The price is doing the filtering it's supposed to do. It's telling you this product is for a household that wants the physical object badly enough to pay for it. If you don't want the object that badly, you don't want the object.</p>
+
+<h2>The hardware question</h2>
+
+<p>Hearth comes with a 120-day home trial and a one-year warranty. That's a fair deal for a piece of hardware. It's still hardware. Screens fail, mounts need a wall, returns need a box. Software-only doesn't have this failure mode. If DailyNest has a bad morning, we fix it and your briefing shows up the next day. Nothing on your wall stops working. There's no return shipping. That's not an argument that software is better. It's an argument that hardware and software have different risk profiles, and if hardware risk is a thing you're sensitive to, it belongs on the list.</p>
+
+<h2>What DailyNest actually does</h2>
+
+<p>For the household in the second version above, the one where the problem is inside the inbox: DailyNest connects to your Gmail with read-only access. You approve which senders it pays attention to: the schools, the coaches, the pediatrician, the activity leaders. Everything else stays invisible. It reads the emails from those senders, sorts them by kid, and sends you one briefing a day, at the time you pick. Ethan has picture day Thursday, order form due Wednesday. Lily's field trip permission slip is in your inbox and needs a signature by Friday. Speech therapy moved to Tuesday at 3:15. You read it with coffee. Your partner reads it with coffee. The sitter reads it if you added her. Everyone sees the same briefing at the same time. One of you will still forget the snack, but at least you'll know who to blame. There is no screen to mount. There is no membership on top of the hardware. There's a two-week free trial, then $119 a year. Cancel from your dashboard before the trial ends and you pay nothing.</p>
+
+<h2>How to actually choose</h2>
+
+<p>If the honest answer to "is our household chaos visible enough to need a screen on the wall" is yes, buy Hearth. A family of five running three school calendars and a shared sitter schedule is doing genuine coordination work, and a physical hub can carry some of that load. Use the 120-day home trial to find out whether it earns the wall space. If the honest answer is no, and the actual problem is that school emails hit one parent's phone and die there, DailyNest is the cheaper and more direct answer. Not because it's a better product than Hearth. Because it's a different product solving the problem you actually have. The mistake is buying Hearth when what you needed was for someone to read the emails. The other mistake is subscribing to DailyNest when what you needed was a wall. Figure out which mistake you're closer to making. Then pick.</p>
+""",
+    },
+    {
+        "slug": "how-to-stop-parentsquare-notifications-mostly",
+        "title": "How to Stop ParentSquare Notifications (Mostly)",
+        "date": "2026-10-18",
+        "meta_description": "ParentSquare's Digest setting turns a day of school posts into one evening summary. Here's how to switch it on, and what it won't quiet. The email...",
+        "content": """
+<p>ParentSquare's Digest setting turns a day of school posts into one evening summary. Here's how to switch it on, and what it won't quiet. The email announcing the app that would reduce email was the first of many. ParentSquare is fine software. Its own homepage promises to "combat information overload," with permission slips, payments, volunteering, and weekly newsletters in one place. Schools like that. The pitch to you was fewer scattered messages. The reality in your inbox is the app's notifications, plus the school's regular email, plus the teacher who still uses her own account, plus the PTA, which answers to no one. Here is how to make it quieter, and what to do about the part that will not quiet down.</p>
+
+<h2>Tame the app itself</h2>
+
+<p>ParentSquare lets you choose how posts reach you, separately for each school. Instant sends each post as it goes out. Digest sends one summary each evening. On the web, click your name, then Manage Account, then Notification Settings. In the app, tap the menu icon, then Account, then Notifications. Switch anything marked Instant to Digest. Direct messages are set on their own, by email, text, app, or any combination, so if the same message is buzzing your phone and landing in your inbox, pick one channel and turn the other off. If you have kids at two schools, check both, because the settings are per school.</p>
+
+<h2>What the digest does not fix</h2>
+
+<p>Some things get through no matter what you pick. ParentSquare says urgent alerts and attendance notices always come through. That's the point of them. Then there's everything that was never on ParentSquare. Turning it down to one summary a day fixes ParentSquare. It does not fix the inbox, because the school was never your only correspondent. The coach is on TeamSnap. The pediatrician is on MyChart. Aftercare invoices come from a billing system with a no-reply address. The class parent forwards everything twice. Each of these is reasonable alone. Together they are why you found out about picture day at 11:40 p.m.</p>
+
+<h2>The part where we admit why we wrote this</h2>
+
+<p>DailyNest reads the school and activity email you approve, then sends one briefing a day, at the time you pick, sorted by kid. The ParentSquare digest, the TeamSnap reminder, and the no-reply invoice land in it as three lines you can read while the coffee is still hot. Nothing new to check, nothing to type into a wall calendar. Read-only Gmail access, senders you approve, two weeks free, then $119 a year. If all you needed was the notification settings, you have them, no hard feelings. The next permission slip will let you know.</p>
+""",
+    },
     {
         "slug": "dailynest-vs-sense-which-one-fits-your-family",
         "title": "DailyNest vs Sense: Which One Fits Your Family?",
@@ -63,6 +188,7 @@ BLOG_POSTS = [
     {
         "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
         "title": "You don't need another app. You need the three things you already have to actually work.",
+        "seo_title": "You don't need another app",
         "date": "2026-09-21",
         "meta_description": "You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They...",
         "content": """
@@ -416,8 +542,9 @@ BLOG_POSTS = [
     {
         "slug": "skylight-calendar-alternative-read-your-email",
         "title": "The Skylight Calendar Is Beautiful. It Still Can't Read Your Email.",
+        "seo_title": "The Skylight calendar still can't read your email",
         "date": "2026-07-14",
-        "meta_description": "Looking for a Skylight Calendar alternative, or wondering if Sidekick will finally tame your inbox? An honest look at what Skylight does well, where it stops, and what fills the gap.",
+        "meta_description": "Looking for a Skylight alternative? It is a beautiful calendar. It still cannot read your school email.",
         "content": """
 <p>My friend Kate mounted a Skylight Calendar in her kitchen last spring, and honestly, I was jealous. It looks great. Big glowing touchscreen by the fridge, everyone's activities color-coded, her twins can see their own chore stars from the breakfast table. When her mother-in-law visits, she glances at the wall and knows soccer's at 9 on Saturday. It's the shared family brain a lot of us have wanted for years.</p>
 
@@ -469,6 +596,7 @@ BLOG_POSTS = [
     {
         "slug": "missed-permission-slip",
         "title": "I Missed Another Permission Slip and I'm Done Pretending I Have It Together",
+        "seo_title": "I missed another permission slip",
         "date": "2026-03-25",
         "meta_description": "The permission slip was buried under 11 other emails. Here's why school email overload isn't a you problem, and what actually fixes it.",
         "content": """
@@ -638,6 +766,7 @@ BLOG_POSTS = [
     {
         "slug": "gmail-filters-school-emails",
         "title": "Gmail Filters Won't Save You: Why School Emails Need Something Different",
+        "seo_title": "Gmail filters won't fix school email",
         "date": "2026-03-04",
         "meta_description": "Gmail filters seem like the answer to school email overload. Here's why they break within weeks and what works better.",
         "content": """
@@ -697,6 +826,48 @@ BLOG_POSTS = [
 ]
 
 
+_OLD_SCHOOL_EMAILS_SLUG = "too-many-school-emails"
+_NEW_SCHOOL_EMAILS_SLUG = SLUG_REDIRECTS[_OLD_SCHOOL_EMAILS_SLUG]
+
+# The old slug is a prefix of the new one, so the slug must end right there
+# (optional slash, then a quote, query or hash) to count as the old URL.
+_OLD_URL_PATTERN = (
+    r"(?P<origin>https?://(?:www\.)?dailynest\.io)?"
+    r"/blog/" + re.escape(_OLD_SCHOOL_EMAILS_SLUG) + r"/?"
+    r"(?P<tail>[?#][^\"'\s>]*)?"
+)
+_OLD_URL_ANCHOR_RE = re.compile(
+    r"<a\b(?P<before>[^>]*?)\bhref\s*=\s*(?P<q>[\"'])" + _OLD_URL_PATTERN +
+    r"(?P=q)(?P<after>[^>]*)>(?P<inner>.*?)</a\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_OLD_URL_HREF_RE = re.compile(
+    r"(?P<prefix>\bhref\s*=\s*(?P<q>[\"']))" + _OLD_URL_PATTERN + r"(?P=q)",
+    re.IGNORECASE,
+)
+
+
+def rewrite_old_school_emails_links(html, post_slug):
+    """Point links at the retired /blog/too-many-school-emails URL at the guide.
+
+    Inside the guide itself such a link is unwrapped (inner HTML kept) rather
+    than turned into a link to the page the reader is already on.
+    """
+    if not html or _OLD_SCHOOL_EMAILS_SLUG not in html:
+        return html
+    if post_slug == _NEW_SCHOOL_EMAILS_SLUG:
+        return _OLD_URL_ANCHOR_RE.sub(lambda m: m.group("inner"), html)
+
+    def _swap(m):
+        origin = m.group("origin") or ""
+        tail = m.group("tail") or ""
+        q = m.group("q")
+        return (f"{m.group('prefix')}{origin}/blog/{_NEW_SCHOOL_EMAILS_SLUG}"
+                f"{tail}{q}")
+
+    return _OLD_URL_HREF_RE.sub(_swap, html)
+
+
 def get_all_posts():
     """Return all blog posts, sorted by date descending.
 
@@ -710,7 +881,21 @@ def get_all_posts():
         posts = merge_overlay(posts)
     except Exception as e:
         print(f"[blog_posts] overlay merge skipped: {e}")
+    for post in posts:
+        content = post.get("content")
+        if content:
+            post["content"] = rewrite_old_school_emails_links(
+                content, post.get("slug"))
     return sorted(posts, key=lambda p: p["date"], reverse=True)
+
+
+def posts_for_public_listing():
+    """Posts that belong in the /blog index and sitemap.
+
+    get_all_posts() still includes retired slugs so the content engine knows
+    those articles existed; public listings must not link a URL that 301s.
+    """
+    return [p for p in get_all_posts() if p.get("slug") not in SLUG_REDIRECTS]
 
 
 def get_post_by_slug(slug):

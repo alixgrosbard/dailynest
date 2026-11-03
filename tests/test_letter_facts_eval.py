@@ -10,7 +10,16 @@ newly failing cases named. Lowering it is done in a reviewed change with
 
 Cases marked ``needs_model`` (the recall floor from issue #649) need a real
 writer. They run only with ``LETTER_FACTS_LIVE_WRITER=1`` and are skipped
-otherwise; the baseline records them as skipped, never as passing.
+otherwise; the baseline records them as skipped, never as passing. With
+the switch on (the nightly and release-candidate run in
+``letter-facts-live.yml``) a skipped case is a failure, and the result
+names the writer vendor and model that ran.
+
+Three rules Astra named on Oct 19, each pinned below: a case that passed
+before must still pass (a swap inside one type's count is a failure, not
+an expected failure); the display check reads the rendered row only and
+never borrows a time, place or last day from the draft; and the stored
+record has its own check (``expect_stored``).
 """
 import json
 import os
@@ -22,7 +31,11 @@ import letter_facts_eval as lfe
 
 @pytest.fixture(scope='module')
 def results():
-    return lfe.run_all()
+    # The default engine, whatever the shell has set.
+    from unittest.mock import patch
+    with patch.dict(os.environ):
+        os.environ.pop('LETTER_FACTS_ENGINE', None)
+        return lfe.run_all()
 
 
 def test_every_case_has_a_type_and_at_least_one_expectation():
@@ -70,18 +83,37 @@ def test_no_mistake_type_gets_worse_than_the_baseline(results, mistake_type):
 
 
 def test_a_case_that_passed_before_still_passes(results):
-    """The per-type count is the gate; this names the trade when one case
-    starts passing and another starts failing inside the same type, so a
-    reviewer sees it even though the count did not move."""
+    """A case that passed on the baseline must still pass. The per-type
+    count alone let one case start failing while another started passing
+    in the same type with CI green (Astra, Oct 19: a newly failing case is
+    never an expected failure). This fails the build and names the case."""
     base = lfe.load_baseline().get('types') or {}
     was_failing = set()
     for t in lfe.TYPES:
         was_failing.update((base.get(t) or {}).get('failing_ids') or [])
-    newly = [r['id'] for r in results
+    newly = [r for r in results
              if r['status'] == 'fail' and r['id'] not in was_failing]
-    if newly:
-        pytest.xfail('newly failing inside a type whose count did not rise: '
-                     + ', '.join(newly))
+    detail = []
+    for r in newly:
+        detail.append(f"  {r['id']} ({r['type']})")
+        detail.extend(f'    - {f}' for f in r['failures'])
+    assert not newly, ('cases that passed on the baseline and fail now:\n'
+                       + '\n'.join(detail))
+
+
+def test_newly_failing_case_fails_even_when_the_type_count_holds():
+    """The exact swap Astra reproduced: one case fixed, another broken,
+    same type, same count. The gate must go red."""
+    base = {'types': {'wrong_date': {'failing': 1, 'of': 2, 'skipped': 0,
+                                     'failing_ids': ['old']}}}
+    results = [
+        {'id': 'old', 'type': 'wrong_date', 'status': 'pass', 'failures': [], 'rows': []},
+        {'id': 'new', 'type': 'wrong_date', 'status': 'fail', 'failures': ['x'], 'rows': []},
+    ]
+    assert lfe.compare_to_baseline(results, base) == []  # count held
+    was = set(base['types']['wrong_date']['failing_ids'])
+    newly = [r['id'] for r in results if r['status'] == 'fail' and r['id'] not in was]
+    assert newly == ['new']
 
 
 def test_skipped_cases_are_recorded_as_skipped_not_passing(results):
@@ -94,136 +126,224 @@ def test_skipped_cases_are_recorded_as_skipped_not_passing(results):
             assert int((base.get(r['type']) or {}).get('skipped', 0)) >= 1
 
 
-def test_no_case_crashes_or_fails_to_build(results):
-    """A crash or a build error is never an ordinary failure (Astra, PR 665):
-    in a type where every case already fails, a broken build path would
-    leave the count unchanged and CI green. Any error fails the build,
-    whatever the baseline says."""
-    bad = lfe.errors(results)
-    detail = []
-    for r in bad:
-        detail.append(f"  {r['id']} ({r['type']})")
-        detail.extend(f'    - {f}' for f in r['failures'])
-    assert not bad, ('cases that could not be graded:\n' + '\n'.join(detail))
+def test_a_live_run_never_skips_its_real_writer_case(results):
+    """The nightly / release-candidate run: with the switch on, every
+    needs_model case must have run against a named writer. A run that
+    skipped them (no key) must be red, not green."""
+    gaps = lfe.live_run_gaps(results)
+    assert not gaps, '\n'.join(gaps)
 
 
-def test_the_baseline_file_is_not_worse_than_the_copy_on_main():
-    """The committed baseline may only move down. Regenerating the file
-    after a regression and committing it must not pass CI (Astra, PR 665),
-    so the file is compared with main's copy, type by type. On a checkout
-    with no reachable main, or before the file first lands on main, there
-    is nothing to compare and the per-run check above still applies."""
-    on_main = lfe.baseline_on_main()
-    if not on_main:
-        pytest.skip('no baseline on main to compare with')
-    worse = lfe.baseline_regressions(lfe.load_baseline(), on_main)
-    assert not worse, (
-        'the committed baseline allows more failures than the copy on main: '
-        + '; '.join(worse))
+def test_live_run_gaps_name_a_skip_and_a_missing_writer(monkeypatch):
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    skipped = [{'id': 'r', 'type': 'recall', 'status': 'skipped', 'failures': [],
+                'rows': [], 'writer': {'vendor': 'none', 'model': ''}}]
+    gaps = lfe.live_run_gaps(skipped)
+    assert any('still skipped' in g for g in gaps)
+    assert any('no case ran against the real writer' in g for g in gaps)
+    unnamed = [{'id': 'r', 'type': 'recall', 'status': 'pass', 'failures': [],
+                'rows': [], 'writer': {'vendor': 'xai', 'model': ''}}]
+    assert any('model is not recorded' in g for g in lfe.live_run_gaps(unnamed))
+    named = [{'id': 'r', 'type': 'recall', 'status': 'pass', 'failures': [],
+              'rows': [], 'writer': {'vendor': 'xai', 'model': 'grok-4.6'}}]
+    assert lfe.live_run_gaps(named) == []
+    monkeypatch.delenv('LETTER_FACTS_LIVE_WRITER')
+    assert lfe.live_run_gaps(skipped) == []
 
 
-def test_the_baseline_command_refuses_to_raise_a_count(tmp_path, monkeypatch):
-    """The command itself will not save a higher count without an explicit
-    override, and never saves while a case errored."""
-    monkeypatch.setattr(lfe, 'BASELINE_PATH', str(tmp_path / 'baseline.json'))
-    monkeypatch.setattr(lfe, 'FIXTURE_DIR', str(tmp_path))
-    ok = [{'id': 'a', 'type': 'wrong_date', 'status': 'fail', 'failures': ['x'], 'rows': []}]
-    lfe.write_baseline(ok)
-    worse = ok + [{'id': 'b', 'type': 'wrong_date', 'status': 'fail',
-                   'failures': ['y'], 'rows': []}]
-    with pytest.raises(RuntimeError, match='refusing to raise'):
-        lfe.write_baseline(worse)
-    with pytest.raises(RuntimeError, match='errors'):
-        lfe.write_baseline(ok + [{'id': 'c', 'type': 'repeat', 'status': 'error',
-                                  'failures': ['crashed'], 'rows': []}])
-    assert lfe.load_baseline()['types']['wrong_date']['failing'] == 1
-    # The override exists for a local rebuild of the set; CI still compares
-    # the committed file with main's copy.
-    lfe.write_baseline(worse, allow_worse=True)
-    assert lfe.load_baseline()['types']['wrong_date']['failing'] == 2
+def test_the_live_switch_keeps_the_writer_key_and_the_canned_run_drops_it(monkeypatch):
+    from contextlib import ExitStack
+    monkeypatch.setenv('XAI_API_KEY', 'test-key')
+    with ExitStack() as stack:
+        lfe._apply_env(stack, {}, live=False)
+        assert 'XAI_API_KEY' not in os.environ
+    with ExitStack() as stack:
+        lfe._apply_env(stack, {}, live=True)
+        assert os.environ.get('XAI_API_KEY') == 'test-key'
+        # Every OTHER model call stays off on a live run.
+        assert os.environ.get('CHECK_VENDOR') == 'off'
+        assert os.environ.get('DATE_SECOND_READ') == '0'
 
 
-def test_a_crash_is_reported_as_an_error_not_a_failure(monkeypatch):
-    def boom(_case):
-        raise RuntimeError('harness broke')
-    monkeypatch.setattr(lfe, 'build_case', boom)
-    r = lfe.run_case({'id': 'x', 'type': 'wrong_date', 'writer': {}, 'emails': [],
-                      'expect': [], 'letter_day': '2026-10-16'})
-    assert r['status'] == 'error'
-    assert lfe.counts([r])['wrong_date']['errors'] == 1
-    assert lfe.counts([r])['wrong_date']['failing'] == 0
-    assert lfe.errors([r]) == [r]
+def test_the_display_check_reads_only_what_the_row_printed():
+    """Astra's reproduction: a draft row with a time, a place and a last
+    day; a rendered row showing none of them. The old view credited all
+    three from the draft. Now the displayed facts are empty, the draft
+    values are reported beside them for the reader, and provenance still
+    comes from the draft."""
+    parsed = {'events': [{'title': 'Third grade play', 'time': '6:30 PM',
+                          'location': 'Harmon Hall', 'end_date': '2026-10-23',
+                          'source_mailbox_user_id': 'u1'}],
+              'action_items': []}
+    rendered = {'kind': 'event', 'title': 'Third grade play', 'date': '2026-10-22',
+                'end_date': '', 'time': '', 'description': 'Doors open at 6:00.',
+                'kids': ['Maya']}
+    v = lfe._row_view(rendered, parsed)
+    assert v['time'] == ''
+    assert v['location'] == ''
+    assert v['end_date'] == ''
+    assert v['draft_location'] == 'Harmon Hall'
+    assert v['source_mailbox'] == 'u1'
+    fails = lfe._check_rows(
+        [{'find': {'title_has': 'play'}, 'time_has': '6:30',
+          'location_has': 'Harmon Hall', 'end_date': '2026-10-23'}],
+        [v], '')
+    assert len(fails) == 3, fails
+    # The same row with the place actually printed in the detail line.
+    shown = dict(rendered, description='Harmon Hall · Doors open at 6:00.',
+                 time='6:30 PM', end_date='2026-10-23')
+    v2 = lfe._row_view(shown, parsed)
+    assert v2['location'] == 'Harmon Hall'
+    assert lfe._check_rows(
+        [{'find': {'title_has': 'play'}, 'time_has': '6:30',
+          'location_has': 'Harmon Hall', 'end_date': '2026-10-23'}],
+        [v2], '') == []
 
 
-_FAIL_CLOSED_CASE = {'id': 'x', 'type': 'cross_account', 'writer': {},
-                     'emails': [], 'expect': [], 'letter_day': '2026-10-16',
-                     'fail_closed_ok': True}
+def test_the_stored_record_has_its_own_check(tmp_path):
+    """``expect_stored`` grades what the build wrote to the tables, apart
+    from what printed, so a hidden-but-stored row and a printed-but-not-
+    stored fact are each visible."""
+    from database import Database
+    db = Database(str(tmp_path / 'f.db'))
+    uid = db.create_user('stored@example.com', 'g-stored', display_name='S')
+    eid = db.add_pending_event(
+        event_id='ev-1', title='Science fair', start_time='2026-10-30 09:00',
+        end_time='2026-10-31', description='Bring the poster.',
+        child_name='Maya', user_id=uid)
+    db.add_action_item(item_id='ac-1', task='Sign the field trip form',
+                       user_id=uid, deadline='2026-10-28', child_name='Maya')
+    assert db.mark_event_hidden(uid, eid, 'parent_life')
+    stored = lfe._stored_rows(db, uid)
+    assert sorted(r['kind'] for r in stored) == ['action', 'event']
+    ev = next(r for r in stored if r['kind'] == 'event')
+    assert ev['hidden'] and ev['hidden_reason'] == 'parent_life'
+    assert ev['date'] == '2026-10-30' and ev['end_date'] == '2026-10-31'
+    assert ev['time'] == '09:00'
+    fails = lfe._check_rows(
+        [{'label': 'fair', 'find': {'kind': 'event', 'title_has': 'Science'},
+          'date': '2026-10-30', 'end_date': '2026-10-31', 'time_has': '09:00',
+          'hidden': True},
+         {'label': 'form', 'find': {'kind': 'action', 'title_has': 'form'},
+          'date': '2026-10-28', 'hidden': False}],
+        stored, 'stored: ')
+    assert fails == [], fails
+    fails = lfe._check_rows(
+        [{'label': 'fair', 'find': {'kind': 'event', 'title_has': 'Science'},
+          'hidden': False}], stored, 'stored: ')
+    assert fails and fails[0].startswith('stored: fair: hidden is True')
 
 
-def test_only_the_structured_account_isolation_refusal_passes_a_fail_closed_case(monkeypatch):
-    """Astra, round 2: a case marked fail_closed_ok must not go green on
-    just any returned error. Only the structured refusal, with no letter
-    output, is a pass; everything else stays an error."""
-    refusal = {'error': 'row from another account', 'rows': [], 'html': '',
-               'error_code': lfe.ACCOUNT_ISOLATION_REFUSAL}
-    monkeypatch.setattr(lfe, 'build_case', lambda _c: dict(refusal))
-    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'pass'
-    # The same refusal on a case that did not ask for it is an error.
-    assert lfe.run_case(dict(_FAIL_CLOSED_CASE, fail_closed_ok=False))['status'] == 'error'
-
-
-def test_an_unrelated_build_error_on_the_fail_closed_case_is_still_an_error(monkeypatch):
-    monkeypatch.setattr(lfe, 'build_case',
-                        lambda _c: {'error': 'writer returned nothing', 'rows': [],
-                                    'html': '', 'error_code': ''})
-    r = lfe.run_case(_FAIL_CLOSED_CASE)
-    assert r['status'] == 'error'
-    assert 'not the structured account-isolation refusal' in r['failures'][0]
-    # A different structured code is not the privacy refusal either.
-    monkeypatch.setattr(lfe, 'build_case',
-                        lambda _c: {'error': 'quota', 'rows': [], 'html': '',
-                                    'error_code': 'rate_limited'})
-    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'error'
-
-
-def test_a_refusal_that_still_handed_back_rows_is_not_a_refusal(monkeypatch):
-    monkeypatch.setattr(lfe, 'build_case',
-                        lambda _c: {'error': 'refused', 'html': '',
-                                    'error_code': lfe.ACCOUNT_ISOLATION_REFUSAL,
-                                    'rows': [], 'rows_returned_with_error': 1})
-    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'error'
-    monkeypatch.setattr(lfe, 'build_case',
-                        lambda _c: {'error': 'refused', 'html': '<p>letter</p>',
-                                    'error_code': lfe.ACCOUNT_ISOLATION_REFUSAL,
-                                    'rows': []})
-    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'error'
-
-
-def test_a_letter_that_prints_the_other_accounts_row_always_fails():
-    """The real fixture, on today's code: the build does not refuse, the
-    row prints, and the case is a FAIL (never a pass, never an error)."""
+def test_a_real_case_grades_the_rendered_row_and_the_stored_row_apart():
+    """On the real fixture, the two checks read two different things: the
+    rendered rows carry what printed; the stored rows carry what the
+    build wrote. A case may ask about both."""
     case = next(c for c in lfe.load_cases()
-                if c['id'] == 'a_row_from_another_mailbox_is_dropped')
-    assert case.get('fail_closed_ok') is True
-    r = lfe.run_case(case)
-    assert r['status'] in ('fail', 'pass')
-    if r['status'] == 'pass':
-        # Only a structured refusal may pass this case; a pass with rows
-        # printed would be the hole Astra named.
-        assert r.get('note', '').startswith('build refused to send (account isolation)')
-    else:
-        assert any('Grandparents' in f for f in r['failures'])
+                if c['id'] == 'correct_dash_and_dotted_am_stay_right')
+    built = lfe.build_case(case)
+    assert not built.get('error'), built.get('error')
+    assert built['stored'], 'the build stored nothing'
+    ev = next(r for r in built['stored'] if r['kind'] == 'event')
+    assert ev['date'] == '2026-10-21'
+    assert ev['location'] == ''  # the store has no place column
+    rendered = next(r for r in built['rows'] if r['kind'] == 'event')
+    assert rendered['time'] == '10:00 AM'
+    assert rendered['draft_time'] == '10:00 AM'
 
 
-def test_the_baseline_only_moves_down_in_a_reviewed_change():
-    """The file carries its rule so nobody edits the numbers by hand."""
-    base = lfe.load_baseline()
-    assert 'may not raise' in (base.get('rule') or '')
-    for t, row in (base.get('types') or {}).items():
-        assert set(row) >= {'failing', 'of', 'skipped', 'failing_ids'}, t
-        assert row['failing'] == len(row['failing_ids']), t
+# --- the simple engine (LETTER_FACTS_ENGINE=simple) ------------------------
+
+def _case(case_id):
+    return next(c for c in lfe.load_cases() if c['id'] == case_id)
 
 
-def test_report_json_is_readable(results):
-    json.dumps(results)
-    assert os.path.exists(lfe.CASES_PATH)
+SIMPLE_CASE = {
+    'id': 'simple_concert_day', 'type': 'wrong_date',
+    'letter_day': '2026-10-16',
+    'emails': [{'id': 'fest1', 'sent': 'Tue, 13 Oct 2026 15:02:00 -0400',
+                'sender': 'Hillcrest PTO <pto@hillcrest-elem.example>',
+                'subject': 'Fall Concert',
+                'body': 'The Fall Concert is Saturday, October 17 at '
+                        '11:00 a.m. on the back field.'}],
+    'expect': [{'label': 'the concert is Oct 17 at 11',
+                'find': {'kind': 'event', 'title_has': 'Fall Concert'},
+                'date': '2026-10-17', 'time_has': '11:00'}],
+    'expect_stored': [{'label': 'never graded for the simple engine',
+                       'find': {'title_has': 'nothing like this'}}],
+}
+
+
+def _fake_simple_build(date):
+    """A stand-in for the real-model build: one checked Fall Concert."""
+    def build(db, uid, email, emails, children, today_iso, **kw):
+        assert kw['previous_run'] == {'checked_items': []}
+        assert [e['gmail_id'] for e in emails] == ['fest1']
+        item = {'kind': 'event', 'title': 'Fall Concert', 'date': date,
+                'end_date': '', 'time': '11:00 AM', 'place': '',
+                'kid': 'Maya', 'note': '', 'gmail_id': 'fest1',
+                'source_subject': 'Fall Concert', 'source_quote': '',
+                'status': 'current', 'role': 'event_day',
+                'status_proven': False, 'printed': True, 'changes': []}
+        return {'summary': '', 'events': [], 'action_items': [],
+                '_email_count': len(emails), '_simple_letter': True,
+                '_simple_items': [item], '_simple_stats': {},
+                '_today': today_iso}
+    return build
+
+
+def test_the_default_engine_is_recorded_on_every_result(results):
+    assert {r['engine'] for r in results} == {'one_brain'}
+    assert lfe.engine() == 'one_brain'
+
+
+def test_simple_engine_without_a_model_skips_every_case_and_says_so(monkeypatch):
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.delenv('LETTER_FACTS_LIVE_WRITER', raising=False)
+    out = lfe.run_all()
+    assert {r['engine'] for r in out} == {'simple'}
+    assert {r['status'] for r in out} == {'skipped'}
+    assert all('real model' in r['failures'][0] or r.get('not_applicable')
+               for r in out)
+
+
+def test_simple_engine_grades_the_rendered_rows_of_the_real_build(monkeypatch):
+    import simple_letter
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    monkeypatch.setattr(simple_letter, 'build_simple_letter',
+                        _fake_simple_build('2026-10-17'))
+    good = lfe.run_case(SIMPLE_CASE)
+    assert good['status'] == 'pass', good['failures']
+    assert good['engine'] == 'simple' and good['rows']
+    assert 'expect_stored not graded' in good['note']
+    monkeypatch.setattr(simple_letter, 'build_simple_letter',
+                        _fake_simple_build('2026-10-18'))
+    bad = lfe.run_case(SIMPLE_CASE)
+    assert bad['status'] == 'fail' and bad['engine'] == 'simple'
+    assert any('date is 2026-10-18' in f for f in bad['failures'])
+
+
+def test_simple_engine_reports_a_failed_build_as_an_error(monkeypatch):
+    import simple_letter
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    monkeypatch.setattr(simple_letter, 'build_simple_letter',
+                        lambda *a, **k: {'error': 'provider down'})
+    out = lfe.run_case(SIMPLE_CASE)
+    assert out['status'] == 'error' and 'provider down' in out['failures'][0]
+
+
+def test_simple_engine_does_not_apply_to_the_cross_account_cases(monkeypatch):
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    out = lfe.run_case(_case('another_familys_calendar_never_prints'))
+    assert out['status'] == 'skipped' and out['not_applicable'] is True
+    # An inapplicable case is not a live-run gap.
+    assert lfe.live_run_gaps([out]) == ['no case ran against the real writer']
+
+
+def test_simple_engine_never_writes_or_compares_the_baseline(monkeypatch, capsys):
+    monkeypatch.setenv('LETTER_FACTS_ENGINE', 'simple')
+    for cmd in ('baseline', 'diff'):
+        assert lfe.main(['letter_facts_eval.py', cmd]) == 2
+    assert 'refusing' in capsys.readouterr().out

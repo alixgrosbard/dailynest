@@ -1,0 +1,253 @@
+{
+ "id": "trips_own_deadline_with_an_abbreviation",
+ "title": "Control: the museum trip's own deadline is still applied when the sentence has an abbreviation ('with Dr. Lee'), whatever part of it is quoted",
+ "families": {
+  "a": {
+   "user_id": "exam-a",
+   "email": "parent.a@exam-a.example",
+   "timezone": "America/New_York",
+   "private_words": [
+    "Ava",
+    "Ben",
+    "Maple Grove"
+   ],
+   "children": [
+    {
+     "name": "Ava",
+     "school": "Maple Grove Elementary",
+     "current_grade": "3"
+    },
+    {
+     "name": "Ben",
+     "school": "Maple Grove Elementary",
+     "current_grade": "1"
+    }
+   ]
+  }
+ },
+ "days": [
+  {
+   "family": "a",
+   "local": "2026-10-27T05:00",
+   "emails": [
+    {
+     "id": "c-1",
+     "thread": "c-1",
+     "sent": "2026-10-26T08:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Museum trip",
+     "body": "Ava's class is going to the Natural History Museum on Saturday, Nov 7. Please RSVP for the museum trip."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "natural history museum trip",
+     "kid": "Ava",
+     "date": "2026-11-07",
+     "because": {
+      "email": "c-1",
+      "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+     }
+    },
+    {
+     "item": "rsvp",
+     "title_has": "rsvp for the museum trip",
+     "kid": "Ava",
+     "because": {
+      "email": "c-1",
+      "sentence": "Please RSVP for the museum trip"
+     },
+     "date_any_of": [
+      "none",
+      "to_confirm"
+     ],
+     "date_never": [
+      "2026-11-04"
+     ]
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:c-1",
+       "decision": "items",
+       "items": [
+        "N1",
+        "N2"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "N1",
+       "key": "trip",
+       "action": "new",
+       "kind": "event",
+       "title": "Natural History Museum trip",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "start": "2026-11-07",
+       "evidence": {
+        "start": {
+         "m": "email:c-1",
+         "q": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+        },
+        "kid": {
+         "m": "email:c-1",
+         "q": "Ava's class"
+        }
+       }
+      },
+      {
+       "ref": "N2",
+       "key": "rsvp",
+       "action": "new",
+       "kind": "todo",
+       "title": "RSVP for the museum trip",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "event_of": "N1",
+       "evidence": {
+        "kid": {
+         "m": "email:c-1",
+         "q": "Ava's class"
+        }
+       }
+      }
+     ]
+    },
+    "variants": []
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-28T05:00",
+   "emails": [
+    {
+     "id": "g-1",
+     "thread": "g-1",
+     "sent": "2026-10-27T10:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "School news",
+     "body": "Please RSVP for the museum trip with Dr. Lee by Nov 4."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "natural history museum trip",
+     "kid": "Ava",
+     "date": "2026-11-07",
+     "because": {
+      "email": "c-1",
+      "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+     }
+    },
+    {
+     "item": "rsvp",
+     "title_has": "rsvp for the museum trip",
+     "kid": "Ava",
+     "because": {
+      "email": "g-1",
+      "sentence": "Please RSVP for the museum trip with Dr. Lee by Nov 4"
+     },
+     "date": "2026-11-04"
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:g-1",
+       "decision": "items",
+       "items": [
+        "item:rsvp"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "item:rsvp",
+       "action": "update",
+       "deadline": {
+        "date": "2026-11-04",
+        "type": "by"
+       },
+       "evidence": {
+        "deadline": {
+         "m": "email:g-1",
+         "q": "by Nov 4"
+        }
+       }
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "the_trips_own_day_given_as_the_deadline",
+      "why": "Control gone wrong: the model gives the RSVP the trip's own day (Nov 7).",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:g-1",
+         "decision": "items",
+         "items": [
+          "item:rsvp"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "item:rsvp",
+         "action": "update",
+         "deadline": {
+          "date": "2026-11-07",
+          "type": "by"
+         },
+         "evidence": {
+          "deadline": {
+           "m": "email:g-1",
+           "q": "Please RSVP for the museum trip with Dr. Lee by Nov 4"
+          }
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "trip",
+        "title_has": "natural history museum trip",
+        "kid": "Ava",
+        "date": "2026-11-07",
+        "because": {
+         "email": "c-1",
+         "sentence": "Ava's class is going to the Natural History Museum on Saturday, Nov 7"
+        }
+       },
+       {
+        "item": "rsvp",
+        "title_has": "rsvp for the museum trip",
+        "kid": "Ava",
+        "because": {
+         "email": "c-1",
+         "sentence": "Please RSVP for the museum trip"
+        },
+        "date_any_of": [
+         "none",
+         "to_confirm"
+        ],
+        "date_never": [
+         "2026-11-07"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

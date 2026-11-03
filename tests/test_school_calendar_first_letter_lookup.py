@@ -150,19 +150,35 @@ def test_supplied_live_build_respects_calendar_kill_switch(family, monkeypatch, 
     assert not any(e.get('_school_calendar') for e in result['events'])
 
 
-def test_supplied_live_letter_seeds_its_known_school_before_lookup(
+def test_supplied_live_letter_does_not_copy_a_shared_school_year(
         family, monkeypatch, offline):
     db, uid = family
     monkeypatch.setattr(od, '_one_brain_enabled_for_run', lambda *a, **k: True)
     db.add_child(uid, 'Avery', school='ECFS')
-    # North Academy is already covered, so neither school needs discovery.
     sc.apply_dates(db, SCHOOL, SCHOOL, DATES, source='web', feed_url=URL, user_id=uid)
+    seen = []
+
+    def worker(payload, seconds):
+        seen.append(payload.get('school') or '')
+        return {'outcome': 'nothing', 'stored': False}
+
+    monkeypatch.setattr(sc, '_run_discovery_process', worker)
     result = od.run_oneshot_digest(db, uid, parsed=graded(), persist=True,
                                    model='offline', check=False, as_of=TODAY)
     assert 'error' not in result
-    assert any(e.get('child') == 'Avery' and e.get('_school_calendar')
-               for e in result['events'])
-    assert any('fieldston' in c['school_key'] for c in db.list_school_calendars(uid))
+    assert any('ECFS' in school or 'Fieldston' in school for school in seen)
+    assert not any(e.get('child') == 'Avery' and e.get('_school_calendar')
+                   for e in result['events'])
+    # A failed lookup leaves an empty marker under the school's own key.
+    # That marker is not the shared year: no preset date is stored on it.
+    shared = {row['title'] for row in sc.ECFS_SHORT_CALENDAR_2026_27}
+    for cal in db.list_school_calendars(uid):
+        key = cal.get('school_key') or ''
+        if 'fieldston' not in key:
+            continue
+        titles = {e.get('title') for e in
+                  db.get_school_calendar_events(cal['id'])}
+        assert not titles & shared
 
 
 def test_calendar_source_is_not_replaced_by_other_schools_matching_email(family):

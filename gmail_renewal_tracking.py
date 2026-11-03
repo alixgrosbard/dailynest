@@ -8,7 +8,8 @@ import calendar
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
-from email.utils import getaddresses
+from email.utils import getaddresses, parsedate_to_datetime
+from html.parser import HTMLParser
 
 from gmail_client import GmailClient, _execute_read
 from token_manager import TokenManager
@@ -16,7 +17,8 @@ from token_manager import TokenManager
 
 SUBJECT = "DailyNest's access to your Google Account data will expire soon"
 QUERY = 'from:no-reply@accounts.google.com subject:"DailyNest" newer_than:45d'
-EXPIRY = re.compile(r'\bwill expire on\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\b')
+NOTICE_SUBJECT = re.compile(r"DailyNest's access to your Google Account data (?:will expire|expires) soon", re.I)
+EXPIRY = re.compile(r'\b(?:will expire|expires) on\s+\*?([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\b\*?', re.I)
 
 
 def tracking_enabled():
@@ -34,6 +36,31 @@ def six_month_date(created_at):
     year, month_index = divmod(month_index, 12)
     month = month_index + 1
     return date(year, month, min(started.day, calendar.monthrange(year, month)[1]))
+
+
+def grant_tracking_rows(db):
+    """Show Google's reported next deadline after a verified grant response."""
+    results = []
+    reader = getattr(db, "list_gmail_grant_metadata", None)
+    for row in reader() if callable(reader) else []:
+        completed = row['gmail_consent_completed_at']
+        seconds = row['gmail_grant_expires_in_seconds']
+        estimated = None
+        if row['gmail_grant_status'] == 'reported' and completed and seconds:
+            try:
+                started = datetime.fromisoformat(str(completed).replace('Z', '+00:00'))
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                estimated = (started + timedelta(seconds=int(seconds))).isoformat()
+            except (ValueError, TypeError, OverflowError):
+                estimated = None
+        results.append({
+            'user_id': row['user_id'], 'email': row['email'],
+            'consent_completed_at': str(completed) if completed else None,
+            'google_lifetime_status': row['gmail_grant_status'],
+            'estimated_next_deadline': estimated,
+        })
+    return results
 
 
 def build_renewal_roster(db, *, today=None):
@@ -81,15 +108,44 @@ def build_renewal_roster(db, *, today=None):
     return sorted(roster, key=lambda row: (row['deadline'], row['user_id']))
 
 
+class _NoticeHTMLText(HTMLParser):
+    """Read visible notice text without loading links, images, or scripts."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.text = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script', 'style'):
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        if tag in ('script', 'style'):
+            self.hidden = max(0, self.hidden - 1)
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.text.append(data)
+
+
 def _body_text(payload):
     parts = [payload]
+    plain, html = [], []
     while parts:
         part = parts.pop()
-        if part.get('mimeType') == 'text/plain' and part.get('body', {}).get('data'):
+        mime = part.get('mimeType')
+        if mime in ('text/plain', 'text/html') and part.get('body', {}).get('data'):
             raw = part['body']['data']
-            return base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4)).decode('utf-8', 'replace')
+            text = base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4)).decode('utf-8', 'replace')
+            if mime == 'text/html':
+                parser = _NoticeHTMLText()
+                parser.feed(text)
+                html.append(' '.join(parser.text))
+            elif text.strip():
+                plain.append(text)
         parts.extend(reversed(part.get('parts') or []))
-    return ''
+    text = re.sub(r'\s+', ' ', '\n'.join(plain + html))
+    return re.sub(r'\s+,', ',', text)
 
 
 def parse_verified_notice(message, account_email, today=None):
@@ -98,27 +154,66 @@ def parse_verified_notice(message, account_email, today=None):
     sender = getaddresses([headers.get('from', '')])
     recipients = {addr.lower() for _, addr in getaddresses([headers.get('to', '')])}
     auth = headers.get('authentication-results', '').lower()
-    if (headers.get('subject') != SUBJECT or len(sender) != 1
+    subject = ' '.join(headers.get('subject', '').replace('’', "'").split())
+    if (not NOTICE_SUBJECT.fullmatch(subject) or len(sender) != 1
             or sender[0][1].lower() != 'no-reply@accounts.google.com'
             or account_email.lower() not in recipients
             or not re.search(r'\bdkim=pass\b[^;]*\bheader\.i=@accounts\.google\.com\b', auth)
             or not re.search(r'\bdmarc=pass\b[^;]*\bheader\.from=accounts\.google\.com\b', auth)):
         return None
-    match = EXPIRY.search(_body_text(message.get('payload') or {}))
-    if not match:
+    matches = EXPIRY.findall(_body_text(message.get('payload') or {}))
+    if not matches:
         return None
     try:
-        expiry = datetime.strptime(match.group(1), '%B %d, %Y').date()
+        expiries = {datetime.strptime(value, '%B %d, %Y').date() for value in matches}
     except ValueError:
         return None
+    if len(expiries) != 1:
+        return None
+    expiry = expiries.pop()
     today = today or date.today()
     if not today <= expiry <= today + timedelta(days=60):
         return None
     return expiry.isoformat()
 
 
-def scan_account(db, user):
+
+def _notice_received_at(message, now):
+    """Return a recent timestamp, None for stale, or '' for unusable metadata.
+
+    Only the exact recent Gmail query and an authenticated account-matched
+    notice may use the unknown-date result. Never invent a received date.
+    """
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    earliest, latest = now - timedelta(days=45), now + timedelta(days=1)
+    plausible_outside_window = False
+    try:
+        received = datetime.fromtimestamp(int(message.get('internalDate')) / 1000, timezone.utc)
+        if earliest <= received <= latest:
+            return received
+        plausible_outside_window = 2004 <= received.year <= now.year + 1
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    headers = {h['name'].lower(): h['value'] for h in message.get('payload', {}).get('headers', [])}
+    try:
+        received = parsedate_to_datetime(headers.get('date', ''))
+        if received.tzinfo is None:
+            received = received.replace(tzinfo=timezone.utc)
+        received = received.astimezone(timezone.utc)
+        if earliest <= received <= latest:
+            return received
+        plausible_outside_window |= 2004 <= received.year <= now.year + 1
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None if plausible_outside_window else ''
+
+
+def scan_account(db, user, *, now=None):
     """Inspect only likely Google notices for one connected parent."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     credentials = TokenManager(db).get_credentials(user['id'])
     if not credentials:
         return 0
@@ -126,22 +221,22 @@ def scan_account(db, user):
     found = 0
     page = None
     while True:
-        kwargs = {'userId': 'me', 'q': QUERY, 'maxResults': 50}
+        kwargs = {'userId': 'me', 'q': QUERY, 'maxResults': 50, 'includeSpamTrash': True}
         if page:
             kwargs['pageToken'] = page
         response = _execute_read(service.users().messages().list(**kwargs))
         for ref in response.get('messages', []):
             message = _execute_read(service.users().messages().get(
                 userId='me', id=ref['id'], format='full'))
-            expiry = parse_verified_notice(message, user['email'])
+            expiry = parse_verified_notice(message, user['email'], now.date())
             if expiry:
-                received_ms = int(message.get('internalDate', '0') or '0')
-                received = datetime.fromtimestamp(received_ms / 1000, timezone.utc)
-                now = datetime.now(timezone.utc)
-                if not now - timedelta(days=45) <= received <= now + timedelta(days=1):
+                received = _notice_received_at(message, now)
+                if received is None:
                     continue
                 if db.upsert_gmail_renewal_notice(
-                        user['id'], expiry, message['id'], received.isoformat()):
+                        user['id'], expiry, message['id'],
+                        received.isoformat() if received else '',
+                        detected_at=now.isoformat()):
                     found += 1
         page = response.get('nextPageToken')
         if not page:
@@ -171,5 +266,10 @@ def scheduled_scan():
         return
     from database import Database
     result = scan_due_accounts(Database(), limit=25, after_user_id=_cursor)
-    _cursor = result['next_user_id'] if result['scanned'] == 25 else ''
+    # A full page (scanned plus errored) moves the cursor on; only a short
+    # page wraps to the start. Counting scanned alone restarted the walk
+    # whenever one inbox errored, so accounts late in id order could go
+    # unscanned for days (found 2026-11-01).
+    full_page = (result['scanned'] + result['errors']) >= 25
+    _cursor = result['next_user_id'] if full_page else ''
     print(f"[GmailRenewal] scanned={result['scanned']} notices={result['notices']} errors={result['errors']}")

@@ -928,6 +928,8 @@ SEND_SITE_FILES = {
     'business_report_repairs.py': 'FOUNDER',
     'coverage_sweep.py': 'FOUNDER',
     'digest_policy_gate.py': 'FOUNDER',
+    'simple_letter_daily.py': 'FOUNDER (simple test letter to NOTIFY_EMAIL)',
+    'verified_reader_daily.py': 'FOUNDER (verified-reader test letter copy to NOTIFY_EMAIL, never the family)',
 }
 
 _SEND_CALL = re.compile(

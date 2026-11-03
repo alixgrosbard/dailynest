@@ -204,16 +204,58 @@ def _tz(user):
         return pytz.timezone('America/New_York')
 
 
-def scheduled_send_local(user, now):
-    """Today's expected FIRST send, as an aware datetime in their tz."""
-    tz = _tz(user)
+def first_slot_hm(user):
+    """The customer's configured FIRST slot as (hour, minute); 07:00 when
+    unset or unreadable. One parse for every slot calculation, so a day
+    whose slot was shifted by a clock change (02:30 -> 03:30 on spring
+    forward) never leaks that shifted hour into the following day."""
     raw = ((user or {}).get('digest_time') or '07:00').split(',')[0].strip()
     try:
         hour, minute = (int(p) for p in raw.split(':')[:2])
     except (TypeError, ValueError):
         hour, minute = 7, 0
+    return hour, minute
+
+
+def scheduled_send_local(user, now):
+    """Today's expected FIRST send, as an aware datetime in their tz."""
+    tz = _tz(user)
+    hour, minute = first_slot_hm(user)
     local = now.astimezone(tz)
-    return local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return localize_wall(tz, local.date(), hour, minute)
+
+
+def localize_wall(tz, day, hour, minute=0):
+    """The wall-clock time `hour:minute` on `day` in `tz`, with the offset
+    that applies ON THAT DAY.
+
+    pytz's ``datetime.replace`` / ``+ timedelta(days=1)`` keep the offset of
+    the datetime they start from, so on a clock-change day a slot built off
+    an earlier moment is an hour out (07:00-04:00 is 06:00 EST). Localizing
+    the naive wall time picks the right offset. A time that does not exist
+    (spring forward) lands an hour later, a time that happens twice (fall
+    back) takes the second, standard-time pass."""
+    naive = datetime(day.year, day.month, day.day, hour, minute)
+    try:
+        return tz.localize(naive, is_dst=None)
+    except Exception:
+        # pytz.AmbiguousTimeError / NonExistentTimeError: is_dst=False is
+        # the standard-time reading; normalize() moves a nonexistent time
+        # forward onto the real clock.
+        return tz.normalize(tz.localize(naive, is_dst=False))
+
+
+def next_day_slot_local(user, slot):
+    """The customer's first slot on the next local day, re-localized so a
+    clock change between the two days moves the offset, not the hour.
+    `slot` is an aware datetime (normally from scheduled_send_local); only
+    its DATE is used. The hour and minute come from the configured slot,
+    not from `slot`, because on a spring-forward day a nonexistent 02:30
+    is normalized to 03:30 and the next day must still be 02:30."""
+    tz = _tz(user)
+    local = slot.astimezone(tz)
+    hour, minute = first_slot_hm(user)
+    return localize_wall(tz, local.date() + timedelta(days=1), hour, minute)
 
 
 def send_time_passed(user, now):

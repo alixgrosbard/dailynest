@@ -1,0 +1,324 @@
+{
+  "id": "parent_question_not_rsvp",
+  "title": "A parent's question about the party does not answer its RSVP; her yes does",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "par-1",
+          "thread": "par-t",
+          "sent": "2026-10-26T08:00",
+          "from": "Maya's mom <maya.mom@party.example>",
+          "subject": "Maya's birthday party",
+          "body": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym. Please RSVP by Nov 9."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:par-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "party",
+              "action": "new",
+              "kind": "event",
+              "title": "Maya's birthday party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-14",
+              "time": "2:00 PM",
+              "place": "Little Gym",
+              "evidence": {
+                "start": {
+                  "m": "email:par-1",
+                  "q": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "time": {
+                  "m": "email:par-1",
+                  "q": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "place": {
+                  "m": "email:par-1",
+                  "q": "at the Little Gym"
+                },
+                "kid": {
+                  "m": "email:par-1",
+                  "q": "Ava is invited"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "prsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP to Maya's birthday party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-09",
+                "type": "by"
+              },
+              "event_of": "N1",
+              "evidence": {
+                "deadline": {
+                  "m": "email:par-1",
+                  "q": "Please RSVP by Nov 9"
+                },
+                "kid": {
+                  "m": "email:par-1",
+                  "q": "Ava is invited"
+                }
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {
+            "email": "par-1",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          }
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "par-1",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "emails": [
+        {
+          "id": "par-2",
+          "thread": "par-t",
+          "sent": "2026-10-27T19:00",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "What time does the party start?"
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:par-2",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "question_closes_the_rsvp",
+            "why": "The model reads the parent's own question about the party as her answer to the RSVP.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:par-2",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:par-2",
+                      "q": "What time does the party start?"
+                    }
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "party",
+                "title_has": "birthday party",
+                "date": "2026-11-14",
+                "kid": "Ava",
+                "time_has": "2:00 PM",
+                "because": {
+                  "email": "par-1",
+                  "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                }
+              },
+              {
+                "item": "prsvp",
+                "title_has": "rsvp to maya",
+                "date": "2026-11-09",
+                "kid": "Ava",
+                "because": {
+                  "email": "par-1",
+                  "sentence": "Please RSVP by Nov 9"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {
+            "email": "par-1",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          }
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "par-1",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "emails": [
+        {
+          "id": "par-3",
+          "thread": "par-t",
+          "sent": "2026-10-28T20:00",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes, we'll be there! Thanks for the invitation."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:par-3",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "model_closes_the_todo_from_an_email",
+            "why": "The model closes a to-do because mail seems to settle it (a receipt, a thank-you, her own sent reply). Mail never closes a to-do: code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:par-3",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:par-3",
+                      "q": "Yes, we'll be there!"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-14",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {
+            "email": "par-1",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          }
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "date": "2026-11-09",
+          "kid": "Ava",
+          "because": {
+            "email": "par-1",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ]
+    }
+  ]
+}

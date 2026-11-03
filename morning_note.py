@@ -636,6 +636,12 @@ def render(note: Mapping[str, Any]) -> Tuple[str, str, str]:
             h.append(f'<p style="margin:18px 0 6px;font-weight:800;">{_esc(title)}</p>')
             h.append(para % _esc(note[key]))
             t.append(f"\n{title}\n{_text(note[key])}")
+    if note.get("renewal_lines"):
+        h.append('<p style="margin:18px 0 6px;font-weight:800;">Gmail renewal emails</p>')
+        t.append("\nGmail renewal emails")
+        for line in note["renewal_lines"]:
+            h.append(para % _esc(line))
+            t.append(_text(line))
     h.append('<p style="margin:22px 0 0;font-size:12px;color:#777;">Show me opens the family\'s '
              'letter and the email behind it.</p></div></body></html>')
     return note["subject"], "".join(h), "\n\n".join(t)
@@ -673,6 +679,13 @@ def build_morning_note(db, notion_client=None, now=None, writer=None, **evidence
             # Links in an unsaved note would lead nowhere: say so in the log;
             # the note still goes out.
             print(f"[morning-note] could not save the note: {type(exc).__name__}")
+    # The saved editorial prose may predate a renewal or send-status change.
+    # Keep this operational roster deterministic and fresh even for cached notes;
+    # the model never decides whether to show a family or rewrites send status.
+    note = dict(note)
+    note["renewal_lines"] = (br._renewal_yesterday_lines(ev.get("renewal_yesterday"))
+                             + br._renewal_lines(ev.get("renewal_plan"))
+                             + br._renewal_risk_lines(ev.get("renewal_risk")))
     print(f"[morning-note] built {report_date} written_by={note.get('written_by')} "
           f"problems={len(note.get('problems') or [])}")
     return render(note)

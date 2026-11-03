@@ -3,7 +3,7 @@
 OFF is byte-for-byte the flow that shipped before: school and grade
 required on the kid form, the static Gmail page, schedule then plan, the
 dashboard after payment, the static homepage phone. ON: name-only kid
-form, the animated Gmail page with three trust tiles, the schedule folded
+form, the simple Gmail page with a visible illustrative sample, the schedule folded
 into the plan screen with the 6:30 / 7:00 / 7:30 spread, /welcome after
 payment, the animated homepage phone.
 """
@@ -149,25 +149,29 @@ class TestConnectGmail:
         assert 'sv2a-card' not in html
         assert 'We never store your email content' in html
 
-    def test_on_has_animation_tiles_and_new_button(self, client, on):
+    def test_on_has_visible_sample_and_real_connect_button(self, client, on):
         html = self._to_connect(client)
-        assert 'sv2a-card' in html
-        assert 'Read-only' in html and 'Google verified' in html and 'Revoke anytime' in html
-        assert 'Continue with Google' in html
+        assert 'sv2a-card' not in html
+        assert 'class="trust-tiles"' not in html
+        assert 'Read-only Gmail access.' in html
+        assert 'Revoke access anytime' in html
+        assert 'class="connect-primary"' in html
         assert 'href="/auth/google"' in html
         assert 'signin=1' not in html
-        assert "Let's find the" in html
-        assert 'school emails' in html
-        assert 'Permission slips, practice changes, pack lists' in html
-        assert 'Google will ask for read-only access' in html
-        assert "we can read messages, but we can't send, delete, or move anything" in html
-        assert "We only use school, camp, and activity mail. Everything else is ignored." in html
+        assert 'School emails.<br><em>One calmer morning.</em>' in html
+        assert 'Google grants access to read your mailbox, including mail beyond school senders.' in html
+        assert 'DailyNest looks for school and kid mail, including camp and activity updates.' in html
+        assert 'We can’t send, change, or delete your messages.' in html
         assert "Your personal email stays unopened" not in html
-        assert html.count("Everything else is ignored.") == 1
-        assert 'When you continue' not in html
-        # the example is labeled as invented, never her own inbox
-        assert 'Lincoln Elementary' in html
-        assert '/start' in html  # start without Gmail door
+        assert "Everything else is ignored." not in html
+        # The visible example is labeled as fictional, never her own inbox.
+        assert 'SAMPLE · NOT YOUR INBOX' in html
+        assert 'Pick up at 1:30 pm' in html
+        assert 'Changed from 3:00 pm' in html
+        assert 'href="/static/onboarding-demo/index.html"' in html
+        assert 'href="/start?later=1"' in html
+        assert '<details class="connect-details connect-provider">' in html
+        assert 'dn-provider-notify-form' in html
 
 
 # ---------------------------------------------------------------- instagram

@@ -41,12 +41,41 @@ writer's mistake already made, so it answers "does the pipeline catch and
 blank a wrong fact before the letter goes out". It cannot judge the writer
 itself without a model. Cases marked ``needs_model`` (the recall floor from
 #649) run only with ``LETTER_FACTS_LIVE_WRITER=1`` and an API key, and are
-reported as skipped otherwise.
+reported as skipped otherwise. **With the switch on, a skipped case is an
+error**: a live run that quietly skipped its only real-writer case would
+read as green, and the live run is the release gate (Astra, Oct 19), so
+``.github/workflows/letter-facts-live.yml`` runs it nightly and on demand
+for a release candidate, and records which writer vendor and model
+actually wrote the letters (``writer`` on every result).
+
+Two checks, kept apart (Astra, Oct 19): ``expect`` is graded on the
+RENDERED row only, what a parent saw in the HTML. A time, a last day or a
+place the renderer did not print is absent for that check, even when the
+stored draft carries it, so the display check can never credit a fact the
+parent never saw. ``expect_stored`` is graded on the row the build wrote to
+``pending_events`` / ``action_items``, the stored record tomorrow's memory
+reads; the same keys apply (``date``, ``end_date``, ``time_has``,
+``location_has`` ...). ``source_mailbox`` and ``calendar`` are provenance,
+not displayed facts, and are read from the stored record on both.
 
     python letter_facts_eval.py run        # every case, pass or fail, why
     python letter_facts_eval.py diff       # today's run against the baseline
     python letter_facts_eval.py baseline   # save today's counts (reviewed change;
                                            # refuses to raise any type's count)
+
+Engines (Astra, PR 700): ``LETTER_FACTS_ENGINE=simple`` grades the SIMPLE
+letter (``simple_letter.py``) on the same fixed inputs, independently of the
+code that checks its dates. It only makes sense with a real model
+(``LETTER_FACTS_LIVE_WRITER=1``): each case's invented emails, family and
+letter day go to ``simple_letter.build_simple_letter`` (the case's canned
+writer rows are the one-brain pipeline's input and are not used), the letter
+is printed by the simple letter's own renderer, and ``check_expectations``
+grades the rows read back off the RENDERED HTML. Without a live model every
+case is reported as skipped. The simple engine keeps no store, so ``expect_stored``
+does not apply, and the cross-account cases are not applicable to it. Every
+result records its ``engine``. The default engine, the baseline and the
+build gate are unchanged, and ``diff`` / ``baseline`` refuse to run for the
+simple engine (the baseline describes the default one).
 
 Nothing here sends, reads a real inbox, or touches the production database:
 each case builds in its own temporary SQLite file.
@@ -58,6 +87,8 @@ import os
 import re
 import sys
 import tempfile
+
+from account_boundary import ACCOUNT_ISOLATION_REFUSAL
 from contextlib import ExitStack
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -74,12 +105,22 @@ TYPES = ('wrong_date', 'wrong_time', 'wrong_place', 'wrong_todo',
 
 FAMILY_EMAIL = 'facts-family@example.com'
 
+# The harness itself changes shape sometimes (Oct 19: the display check
+# stopped borrowing a time, a place or a last day from the draft). An
+# honest harness can reveal a failure the old one hid, and that case then
+# FAILS, in the baseline, with its cause named: it is never an expected
+# failure. The committed baseline carries this version, and main's copy is
+# compared type by type only against a baseline of the same version; a
+# newer version may raise a type's count only by the cases it names under
+# ``harness_reveals``, each with a reason a reviewer can read. Bumping the
+# version is a code change, so it always goes through review.
+HARNESS_VERSION = 2
+
 # The one build error that is a PASS, and only on a case marked
 # ``fail_closed_ok``: the guard the design calls for (PR 658, "if the
 # account id does not match, the send fails closed") must return
 # ``{'error': ..., 'error_code': ACCOUNT_ISOLATION_REFUSAL}`` with no rows.
 # A plain error string, or any other code, is a harness or pipeline error.
-ACCOUNT_ISOLATION_REFUSAL = 'account_isolation'
 OTHER_EMAIL = 'facts-other-family@example.com'
 
 # The build runs the shipped code with the shipped defaults, except that
@@ -130,6 +171,13 @@ def load_baseline() -> dict:
 
 def live_writer_enabled() -> bool:
     return (os.environ.get('LETTER_FACTS_LIVE_WRITER') or '').strip() == '1'
+
+
+def engine() -> str:
+    """Which letter engine is graded: ``one_brain`` (default, the shipped
+    pipeline) or ``simple`` (``LETTER_FACTS_ENGINE=simple``)."""
+    value = (os.environ.get('LETTER_FACTS_ENGINE') or '').strip().lower()
+    return 'simple' if value == 'simple' else 'one_brain'
 
 
 # ----------------------------------------------------------------- build
@@ -196,15 +244,33 @@ def _seed_other_account(db, other: dict, today_iso: str):
     return uid
 
 
-def _apply_env(stack: ExitStack, case: dict):
+def _apply_env(stack: ExitStack, case: dict, live: bool = False):
     env = dict(_ENV)
     env.update(case.get('env') or {})
     for k, v in env.items():
         stack.enter_context(patch.dict(os.environ, {k: v}))
+    if live:
+        # The real writer needs its key; the rest of the harness still
+        # keeps every other model call (checker, second read, judge) off.
+        return
     for k in _UNSET:
         if k in os.environ and k not in (case.get('env') or {}):
             stack.enter_context(patch.dict(os.environ))
             os.environ.pop(k, None)
+
+
+def writer_identity() -> dict:
+    """Which writer a live run would use: the vendor and the resolved
+    model name, read the way the build reads them. Recorded on every live
+    result so a release candidate's pass names the exact writer that
+    passed (Astra, Oct 19: a pass on another version is not a pass)."""
+    try:
+        import llm_client
+        import oneshot_digest as od
+        return {'vendor': llm_client.writer_vendor(),
+                'model': str(od._oneshot_model(None) or '')}
+    except Exception as exc:  # noqa: BLE001
+        return {'vendor': 'unknown', 'model': '', 'error': repr(exc)}
 
 
 def build_case(case: dict) -> dict:
@@ -222,7 +288,8 @@ def build_case(case: dict) -> dict:
 
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='letter-facts-'))
-        _apply_env(stack, case)
+        live = bool(case.get('needs_model') and live_writer_enabled())
+        _apply_env(stack, case, live=live)
         stack.enter_context(patch.dict(os.environ, {
             'DATABASE_PATH': os.path.join(tmp, 'facts.db')}))
         db = Database(os.path.join(tmp, 'facts.db'))
@@ -231,7 +298,6 @@ def build_case(case: dict) -> dict:
         uid = _make_family(db, FAMILY_EMAIL, 'Sam', kids, timezone)
 
         writer_payload = case.get('writer')
-        live = case.get('needs_model') and live_writer_enabled()
         client = None if live else object()
         if not live:
             if writer_payload is None:
@@ -277,8 +343,78 @@ def build_case(case: dict) -> dict:
                                        + timedelta(minutes=1))
         rows = [_row_view(r, parsed) for r in letter['rows']]
         hidden = [_row_view(r, parsed) for r in letter['hidden_rows']]
+        stored = _stored_rows(db, uid)
         return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': hidden,
-                'error': ''}
+                'stored': stored, 'error': '',
+                'writer': writer_identity() if live else {'vendor': 'canned',
+                                                          'model': ''}}
+
+
+def build_case_simple(case: dict) -> dict:
+    """The same invented family and mail, through the SIMPLE letter with a
+    real model: build, render, and read the rendered rows back."""
+    import oneshot_digest as od
+    import simple_letter
+    from database import Database
+
+    letter_day = case['letter_day']
+    emails = [_email_dict(i + 1, em) for i, em in enumerate(case.get('emails') or [])]
+    timezone = case.get('timezone') or 'America/New_York'
+    kids = case.get('kids') or [{'name': 'Maya', 'school': 'Hillcrest Elementary',
+                                'grade': 3}]
+    with ExitStack() as stack:
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='letter-facts-'))
+        _apply_env(stack, case, live=True)
+        stack.enter_context(patch.dict(os.environ, {
+            'DATABASE_PATH': os.path.join(tmp, 'facts.db')}))
+        db = Database(os.path.join(tmp, 'facts.db'))
+        uid = _make_family(db, FAMILY_EMAIL, 'Sam', kids, timezone)
+        children = [c for c in (db.get_user_children(uid) or []) if c.get('name')]
+        stack.enter_context(patch.object(od, '_log_oneshot_call',
+                                         lambda *a, **k: None))
+        parsed = simple_letter.build_simple_letter(
+            db, uid, FAMILY_EMAIL, emails, children, letter_day,
+            fetch_original=lambda _u, _g: None,
+            previous_run={'checked_items': []}, parent_actions_list=[])
+        if not isinstance(parsed, dict) or parsed.get('error'):
+            err = (parsed.get('error') if isinstance(parsed, dict)
+                   else 'build returned nothing') or 'build returned an error'
+            return {'error': err, 'error_code': '', 'parsed': parsed,
+                    'html': '', 'rows': [], 'hidden': []}
+        day = date.fromisoformat(letter_day)
+        now = datetime(day.year, day.month, day.day, 7, 0)
+        html, _text, _subject = simple_letter.render_simple_letter(
+            parsed, now=now)
+        # The simple letter prints its own markup: every fact a row shows
+        # is read back off the rendered HTML (`data-item` rows), exactly as
+        # a parent sees it.
+        rows = [_simple_row_view(r) for r in
+                simple_letter.parse_simple_rows(html)]
+        return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': [],
+                'stored': [], 'error': '', 'writer': writer_identity(),
+                'simple_stats': parsed.get('_simple_stats') or {}}
+
+
+def _simple_row_view(r: dict) -> dict:
+    """One printed row of the simple letter, in the shape the expectations
+    read. Date, clock, place and status come from the visible text and
+    attributes of the rendered row, nothing else."""
+    f = r.get('fields') or {}
+    a = r.get('attrs') or {}
+    kind = 'action' if a.get('data-kind') == 'todo' else 'event'
+    description = ' '.join(x for x in (f.get('status'), f.get('note')) if x)
+    view = {
+        'kind': kind, 'title': f.get('title') or '',
+        'date': a.get('data-date') or '', 'end_date': a.get('data-end') or '',
+        'time': f.get('time') or '',
+        'kids': [k for k in (f.get('kid') or '').split(',') if k],
+        'description': description, 'location': f.get('place') or '',
+        'section': r.get('section') or '', 'nested': False,
+        'source_mailbox': '', 'calendar': False,
+        'draft_location': '', 'draft_time': '', 'draft_end_date': '',
+    }
+    view['text'] = ' '.join([view['title'], description, view['time']])
+    return view
 
 
 def _norm(s) -> str:
@@ -301,25 +437,97 @@ def _parsed_match(rendered_title: str, parsed: dict, kind: str):
 
 
 def _row_view(r: dict, parsed: dict) -> dict:
+    """What the parent saw. Every displayed fact comes from the rendered
+    row alone (``letter_standard.parse``): the clock printed in the title,
+    the day label and its "to" end, and a place only when the renderer
+    actually printed it in the detail line. The stored draft is consulted
+    for provenance only (which mailbox, whether it came from a calendar),
+    never to fill a fact the row did not show (Astra, Oct 19)."""
     kind = 'action' if r.get('kind') == 'action' else 'event'
     src = _parsed_match(r.get('title') or '', parsed, kind)
-    location = str(src.get('location') or '')
-    time_txt = r.get('time') or src.get('time') or ''
+    description = r.get('description') or ''
+    draft_location = str(src.get('location') or '')
+    # The one-brain renderer prints the place as the first part of the
+    # detail line ("place · description") with no markup of its own, so
+    # the only honest reading is: the place was displayed if the detail
+    # line contains it word for word.
+    location = (draft_location if draft_location
+                and _norm(draft_location) in _norm(description) else '')
+    time_txt = r.get('time') or ''
     view = {
         'kind': kind,
         'title': r.get('title') or '',
         'date': r.get('date') or '',
-        'end_date': r.get('end_date') or src.get('end_date') or '',
+        'end_date': r.get('end_date') or '',
         'time': time_txt,
         'kids': list(r.get('kids') or []),
-        'description': r.get('description') or '',
+        'description': description,
         'location': location,
         'section': r.get('section') or '',
         'nested': bool(r.get('nested')),
         'source_mailbox': str(src.get('source_mailbox_user_id') or ''),
         'calendar': bool(src.get('_school_calendar') or src.get('source') == 'school_calendar'),
+        'draft_location': draft_location,
+        'draft_time': str(src.get('time') or ''),
+        'draft_end_date': str(src.get('end_date') or ''),
     }
-    view['text'] = ' '.join([view['title'], view['description'], location, time_txt])
+    view['text'] = ' '.join([view['title'], description, time_txt])
+    return view
+
+
+def _stored_rows(db, uid: str) -> List[dict]:
+    """The rows the build wrote for this family, read straight off the
+    tables tomorrow's memory reads. Hidden rows are kept and marked so an
+    expectation can say "stored, but hidden". What the store holds: an
+    event's day and clock live in ``start_time`` (``YYYY-MM-DD`` or
+    ``YYYY-MM-DD HH:MM``), its last day in ``end_time``; the store has NO
+    place column, so a stored event never has a location and a carried row
+    cannot bring one back (a finding, not a harness choice)."""
+    out: List[dict] = []
+    # The backend's own connection, so the read is the same SQL on SQLite
+    # and on the dark Postgres twin (tests/test_postgres_portable_sql.py).
+    event_cols = ('title', 'start_time', 'end_time', 'description', 'child_name',
+                  'source_mailbox_user_id', 'school_calendar_key', 'hidden_at',
+                  'hidden_reason')
+    action_cols = ('task', 'deadline', 'child_name', 'source_mailbox_user_id',
+                   'hidden_at', 'hidden_reason')
+    with db._connection() as con:
+        for r in con.execute(
+                f'SELECT {", ".join(event_cols)} FROM pending_events '
+                'WHERE user_id = ? ORDER BY created_at, event_id',
+                (uid,)).fetchall():
+            out.append(_stored_view('event', dict(zip(event_cols, tuple(r)))))
+        for r in con.execute(
+                f'SELECT {", ".join(action_cols)} FROM action_items '
+                'WHERE user_id = ? ORDER BY created_at, item_id',
+                (uid,)).fetchall():
+            out.append(_stored_view('action', dict(zip(action_cols, tuple(r)))))
+    return out
+
+
+def _stored_view(kind: str, r: dict) -> dict:
+    if kind == 'event':
+        title = str(r.get('title') or '')
+        raw = str(r.get('start_time') or '').strip()
+        date, _, clock = raw.partition(' ')
+        end_date = str(r.get('end_time') or '').strip()[:10]
+    else:
+        title = str(r.get('task') or '')
+        date = str(r.get('deadline') or '').strip()
+        clock, end_date = '', ''
+    description = str(r.get('description') or '')
+    view = {
+        'kind': kind, 'title': title, 'date': date[:10], 'end_date': end_date,
+        'time': clock.strip(),
+        'kids': [k for k in str(r.get('child_name') or '').split(',') if k],
+        'description': description, 'location': '', 'section': '',
+        'nested': False,
+        'source_mailbox': str(r.get('source_mailbox_user_id') or ''),
+        'calendar': bool(r.get('school_calendar_key')),
+        'hidden': bool(r.get('hidden_at')),
+        'hidden_reason': str(r.get('hidden_reason') or ''),
+    }
+    view['text'] = ' '.join([title, description, clock])
     return view
 
 
@@ -349,13 +557,23 @@ def _select(rows: List[dict], find: dict) -> List[dict]:
 
 
 def check_expectations(case: dict, built: dict) -> List[str]:
-    """Every expectation that failed, in plain words. Empty = the case passed."""
+    """Every expectation that failed, in plain words. Empty = the case
+    passed. ``expect`` reads the rendered rows; ``expect_stored`` reads
+    the stored records; a stored expectation may add ``hidden`` (true or
+    false) to say whether the row must be hidden in the store."""
     fails: List[str] = []
     if built.get('error'):
         return [f'build failed: {built["error"]}']
-    rows = built['rows']
-    for i, exp in enumerate(case.get('expect') or []):
-        label = exp.get('label') or f'expectation {i + 1}'
+    fails += _check_rows(case.get('expect') or [], built['rows'], '')
+    fails += _check_rows(case.get('expect_stored') or [], built.get('stored') or [],
+                         'stored: ')
+    return fails
+
+
+def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List[str]:
+    fails: List[str] = []
+    for i, exp in enumerate(expectations):
+        label = prefix + (exp.get('label') or f'expectation {i + 1}')
         find = exp.get('find') or {}
         hits = _select(rows, find)
         if exp.get('absent'):
@@ -409,6 +627,9 @@ def check_expectations(case: dict, built: dict) -> List[str]:
                 fails.append(f'{label}: must carry no place, has "{h["location"]}" ({d})')
             if exp.get('not_calendar') and h['calendar']:
                 fails.append(f'{label}: printed from a stored calendar ({d})')
+            if 'hidden' in exp and bool(h.get('hidden')) != bool(exp['hidden']):
+                fails.append(f'{label}: hidden is {bool(h.get("hidden"))}, '
+                             f'expected {bool(exp["hidden"])} ({d})')
     return fails
 
 
@@ -420,6 +641,10 @@ def _describe(r: dict) -> str:
         bits.append(r['time'])
     if r['location']:
         bits.append('@ ' + r['location'])
+    elif r.get('draft_location'):
+        bits.append('(draft place not printed: ' + r['draft_location'] + ')')
+    if r.get('hidden'):
+        bits.append('[hidden: ' + (r.get('hidden_reason') or '?') + ']')
     if r['description']:
         bits.append('"' + r['description'][:80] + '"')
     return ' '.join(bits)
@@ -440,6 +665,54 @@ def is_account_isolation_refusal(built: dict) -> bool:
 
 
 def run_case(case: dict) -> dict:
+    """One case through the selected engine; ``engine`` is recorded on the
+    result. See ``_run_case_one_brain`` for the statuses."""
+    eng = engine()
+    result = _run_case_simple(case) if eng == 'simple' else (
+        _run_case_one_brain(case))
+    result['engine'] = eng
+    return result
+
+
+def _run_case_simple(case: dict) -> dict:
+    """One case through the simple letter. Needs a real model; without one
+    (or for a case that is about another account's store, which the simple
+    engine does not have) the case is skipped, never passed."""
+    base = {'id': case['id'], 'type': case['type'], 'rows': [],
+            'writer': {'vendor': 'none', 'model': ''}}
+    if case['type'] == 'cross_account' or case.get('fail_closed_ok'):
+        return dict(base, status='skipped', not_applicable=True,
+                    failures=['not applicable: the simple engine keeps no '
+                              'store another account could reach'])
+    if not live_writer_enabled():
+        return dict(base, status='skipped',
+                    failures=['the simple engine needs a real model; set '
+                              'LETTER_FACTS_LIVE_WRITER=1'])
+    try:
+        built = build_case_simple(case)
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        return dict(base, status='error',
+                    failures=[f'crashed: {exc!r}', traceback.format_exc()[-800:]])
+    if built.get('error'):
+        return dict(base, status='error',
+                    failures=[f'build failed: {built["error"]}'])
+    try:
+        # The simple engine stores nothing: only the rendered rows are graded.
+        fails = check_expectations(dict(case, expect_stored=[]), built)
+    except Exception as exc:  # noqa: BLE001
+        return dict(base, status='error',
+                    failures=[f'grading crashed: {exc!r}'])
+    out = dict(base, status='pass' if not fails else 'fail', failures=fails,
+               rows=built.get('rows') or [], writer=built.get('writer') or {},
+               simple=built.get('simple_stats') or {})
+    if case.get('expect_stored'):
+        out['note'] = ('expect_stored not graded: the simple engine keeps '
+                       'no store')
+    return out
+
+
+def _run_case_one_brain(case: dict) -> dict:
     """One case. ``status`` is one of pass / fail / error / skipped.
 
     ``fail`` means the letter said something it must not, or left out
@@ -451,7 +724,7 @@ def run_case(case: dict) -> dict:
     if case.get('needs_model') and not live_writer_enabled():
         return {'id': case['id'], 'type': case['type'], 'status': 'skipped',
                 'failures': ['needs a real writer; set LETTER_FACTS_LIVE_WRITER=1'],
-                'rows': []}
+                'rows': [], 'writer': {'vendor': 'none', 'model': ''}}
     try:
         built = build_case(case)
     except Exception as exc:  # noqa: BLE001
@@ -478,7 +751,29 @@ def run_case(case: dict) -> dict:
                 'failures': [f'grading crashed: {exc!r}'], 'rows': []}
     return {'id': case['id'], 'type': case['type'],
             'status': 'pass' if not fails else 'fail', 'failures': fails,
-            'rows': built.get('rows') or []}
+            'rows': built.get('rows') or [], 'stored': built.get('stored') or [],
+            'writer': built.get('writer') or {}}
+
+
+def live_run_gaps(results: List[dict]) -> List[str]:
+    """With the live switch on, every real-writer case must have RUN. A
+    case still skipped (no key, no case) is a gap that fails the run, and
+    so is a live result with no writer recorded, because the release
+    gate must name the writer that passed."""
+    if not live_writer_enabled():
+        return []
+    gaps = []
+    for r in results:
+        if r['status'] == 'skipped' and not r.get('not_applicable'):
+            gaps.append(f"{r['id']}: still skipped under LETTER_FACTS_LIVE_WRITER=1")
+    live = [r for r in results if (r.get('writer') or {}).get('vendor')
+            not in ('', 'canned', 'none', None)]
+    if not live:
+        gaps.append('no case ran against the real writer')
+    for r in live:
+        if not (r.get('writer') or {}).get('model'):
+            gaps.append(f"{r['id']}: ran live but the writer model is not recorded")
+    return gaps
 
 
 def run_all(cases=None) -> List[dict]:
@@ -530,15 +825,35 @@ def compare_to_baseline(results: List[dict], baseline: dict) -> List[str]:
 def baseline_regressions(new: dict, old: dict) -> List[str]:
     """Where ``new`` allows more failures than ``old``, per type. Used
     both by the baseline command (refuses) and by CI against the copy on
-    main (fails), so a regenerated file can never carry a regression."""
+    main (fails), so a regenerated file can never carry a regression.
+
+    A newer ``harness`` version may raise a type's count only by the
+    newly failing cases it names in ``harness_reveals`` with a reason;
+    any other rise, or an older or equal version raising a count, is a
+    regression."""
     worse = []
     new_t = (new or {}).get('types') or {}
     old_t = (old or {}).get('types') or {}
+    new_v = int((new or {}).get('harness') or 1)
+    old_v = int((old or {}).get('harness') or 1)
+    reveals = (new or {}).get('harness_reveals') or {}
     for t in TYPES:
         n = int((new_t.get(t) or {}).get('failing', 0))
         o = int((old_t.get(t) or {}).get('failing', 0))
-        if n > o:
-            worse.append(f'{t}: {n} failing, was {o}')
+        if n <= o:
+            continue
+        if new_v > old_v:
+            newly = sorted(set((new_t.get(t) or {}).get('failing_ids') or [])
+                           - set((old_t.get(t) or {}).get('failing_ids') or []))
+            named = [i for i in newly if str(reveals.get(i) or '').strip()]
+            if newly and len(named) == len(newly) and n - o == len(newly):
+                continue
+            unnamed = [i for i in newly if i not in named]
+            worse.append(f'{t}: {n} failing, was {o}; harness {old_v} -> {new_v} '
+                         f'may only reveal cases named with a reason'
+                         + (f' (unnamed: {", ".join(unnamed)})' if unnamed else ''))
+            continue
+        worse.append(f'{t}: {n} failing, was {o}')
     return worse
 
 
@@ -564,20 +879,27 @@ def baseline_on_main() -> dict:
     return {}
 
 
-def write_baseline(results: List[dict], allow_worse: bool = False) -> dict:
+def write_baseline(results: List[dict], allow_worse: bool = False,
+                   reveals: Dict[str, str] = None) -> dict:
     """Save today's counts. Refuses when any type would allow more
     failures than the committed file does, unless ``allow_worse`` (which CI
-    still rejects against main). Refuses outright when any case errored:
-    a baseline must describe graded cases, not a broken harness."""
+    still rejects against main) or the rise is exactly the cases a newer
+    harness ``reveals`` (id -> reason, written into the file). Refuses
+    outright when any case errored: a baseline must describe graded
+    cases, not a broken harness."""
     bad = errors(results)
     if bad:
         raise RuntimeError('refusing to write a baseline with errors: '
                            + ', '.join(r['id'] for r in bad))
     now = counts(results)
+    failing_now = {r['id'] for r in results if r['status'] == 'fail'}
+    reveals = {k: v for k, v in (reveals or {}).items() if k in failing_now}
     payload = {
         'recorded_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
         'rule': 'a later change may not raise the failing count of any type; '
                 'lower it, then save the new baseline in a reviewed change',
+        'harness': HARNESS_VERSION,
+        'harness_reveals': reveals,
         'types': {t: {'failing': now[t]['failing'],
                       'of': now[t]['failing'] + now[t]['passing'],
                       'skipped': now[t]['skipped'],
@@ -598,12 +920,16 @@ def write_baseline(results: List[dict], allow_worse: bool = False) -> dict:
 
 
 def _print_results(results: List[dict]) -> None:
+    print(f'engine: {engine()}')
     for r in results:
         mark = {'pass': 'PASS', 'fail': 'FAIL', 'skipped': 'SKIP',
                 'error': 'ERROR'}[r['status']]
         print(f'{mark:<5} {r["type"]:<14} {r["id"]}')
         if r.get('note'):
             print(f'      . {r["note"]}')
+        w = r.get('writer') or {}
+        if w.get('vendor') not in (None, '', 'canned', 'none'):
+            print(f'      . writer: {w.get("vendor")} {w.get("model")}')
         for f in r['failures']:
             print(f'      - {f}')
     now = counts(results)
@@ -617,13 +943,26 @@ def _print_results(results: List[dict]) -> None:
     if bad:
         print(f'\n{len(bad)} case(s) could not be graded; that fails the build '
               'whatever the baseline says.')
+    for g in live_run_gaps(results):
+        print(f'LIVE RUN GAP: {g}')
 
 
 def main(argv: List[str]) -> int:
     allow_worse = '--allow-worse' in argv
     argv = [a for a in argv if a != '--allow-worse']
+    # --reveal=CASE_ID:why this case fails now that the harness is honest
+    reveals: Dict[str, str] = {}
+    for a in list(argv):
+        if a.startswith('--reveal='):
+            cid, _, why = a[len('--reveal='):].partition(':')
+            reveals[cid.strip()] = why.strip()
+            argv.remove(a)
     cmd = argv[1] if len(argv) > 1 else 'run'
     only = argv[2:] if len(argv) > 2 else []
+    if engine() != 'one_brain' and cmd in ('baseline', 'diff'):
+        print(f'refusing to {cmd} for the {engine()} engine: the baseline '
+              'describes the default engine. Use `run`.')
+        return 2
     cases = load_cases()
     if only:
         cases = [c for c in cases if c['id'] in only]
@@ -636,7 +975,8 @@ def main(argv: List[str]) -> int:
             print('refusing to write a baseline from a subset of cases')
             return 2
         try:
-            payload = write_baseline(results, allow_worse=allow_worse)
+            payload = write_baseline(results, allow_worse=allow_worse,
+                                     reveals=reveals)
         except RuntimeError as exc:
             _print_results(results)
             print(f'\n{exc}')
@@ -653,7 +993,7 @@ def main(argv: List[str]) -> int:
             worse += [f'baseline file vs main: {w}'
                       for w in baseline_regressions(load_baseline(), on_main)]
         print()
-        if errors(results):
+        if errors(results) or live_run_gaps(results):
             return 1
         if worse:
             print('WORSE THAN BASELINE:')

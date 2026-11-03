@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="google-site-verification" content="4u66a8Bm91gT_mkjd5QbS8qdGm25NoxHDMI4wonqMCA" />
     <title>{% block title %}DailyNest{% endblock %}</title>
-    <meta name="description" content="{% block meta_description %}DailyNest is an AI-powered daily email digest for parents. It scans your Gmail for school and kid-related emails and sends one organized briefing with events, to-dos, and calendar sync.{% endblock %}">
+    <meta name="description" content="{% block meta_description %}DailyNest reads school and kid emails in Gmail and sends one daily briefing with events and to-dos.{% endblock %}">
     {# UTM passthrough: when the URL has utm_source, include the full query string in
        canonical + og:url so Twitter/iMessage/etc. cache the preview against a fresh key.
        Bare URLs (no utm_source) keep the clean canonical so SEO isn't affected. #}
-    <link rel="canonical" href="{% block canonical_url %}https://dailynest.io{% endblock %}{% if request and request.args.get('utm_source') %}?{{ request.query_string.decode('utf-8') }}{% endif %}">
+    <link rel="canonical" href="{% block canonical_url %}https://dailynest.io{% if request and request.path and request.path != '/' %}{{ request.path }}{% endif %}{% endblock %}{% if request and request.args.get('utm_source') %}?{{ request.query_string.decode('utf-8') }}{% endif %}">
     {# Favicon stack — modern browsers prefer the SVG (scales cleanly),
        Google Search + older clients fall back to the .ico, and PNG sizes
        cover home-screen + tab icons. The OLD static/favicon.png used to
@@ -32,7 +32,7 @@
     <meta property="og:title" content="{% block og_title %}DailyNest - AI Daily Digest for Parents{% endblock %}">
     <meta property="og:description" content="{% block og_description %}DailyNest scans your Gmail for school and kid-related emails and sends one organized daily briefing with events, to-dos, and calendar sync.{% endblock %}">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="{% block og_url %}https://dailynest.io{% endblock %}{% if request and request.args.get('utm_source') %}?{{ request.query_string.decode('utf-8') }}{% endif %}">
+    <meta property="og:url" content="{% block og_url %}https://dailynest.io{% if request and request.path and request.path != '/' %}{{ request.path }}{% endif %}{% endblock %}{% if request and request.args.get('utm_source') %}?{{ request.query_string.decode('utf-8') }}{% endif %}">
     <meta property="og:image" content="{% block og_image %}https://dailynest.io/static/og-image-v2.png{% endblock %}">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">

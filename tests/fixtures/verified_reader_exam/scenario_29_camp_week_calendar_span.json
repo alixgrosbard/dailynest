@@ -1,0 +1,216 @@
+{
+  "id": "camp_week_calendar_span",
+  "title": "A timed five-day camp links the whole all-day span, and a one-day item its one day",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "h-1",
+          "thread": "h-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Camp Office <office@maplegrove.example>",
+          "subject": "Fall Break Camp",
+          "body": "Ava's Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6. Camp starts at 9:00 AM each day. Picture day is Tuesday, Nov 3."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "camp",
+          "title_has": "fall break camp",
+          "date": "2026-11-02",
+          "end": "2026-11-06",
+          "time_has": "9:00 AM",
+          "kid": "Ava",
+          "because": {
+            "email": "h-1",
+            "sentence": "Ava's Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6. Camp starts at 9:00 AM each day"
+          }
+        },
+        {
+          "item": "picture",
+          "title_has": "picture day",
+          "date": "2026-11-03",
+          "kid": "Ava",
+          "because": {
+            "email": "h-1",
+            "sentence": "Picture day is Tuesday, Nov 3"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:h-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "camp",
+              "action": "new",
+              "kind": "event",
+              "title": "Fall Break Camp",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-02",
+              "end": "2026-11-06",
+              "time": "9:00 AM",
+              "evidence": {
+                "start": {
+                  "m": "email:h-1",
+                  "q": "Ava's Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6"
+                },
+                "end": {
+                  "m": "email:h-1",
+                  "q": "Ava's Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6"
+                },
+                "time": {
+                  "m": "email:h-1",
+                  "q": "Camp starts at 9:00 AM each day"
+                },
+                "kid": {
+                  "m": "email:h-1",
+                  "q": "Ava's Fall Break Camp"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "picture",
+              "action": "new",
+              "kind": "event",
+              "title": "Picture day",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-03",
+              "evidence": {
+                "start": {
+                  "m": "email:h-1",
+                  "q": "Picture day is Tuesday, Nov 3"
+                },
+                "kid": {
+                  "m": "email:h-1",
+                  "q": "Ava's Fall Break Camp"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "emails": [
+        {
+          "id": "h-2",
+          "thread": "h-2",
+          "sent": "2026-10-27T09:00",
+          "from": "Camp Office <office@maplegrove.example>",
+          "subject": "Camp reminder",
+          "body": "Reminder: Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "camp",
+          "title_has": "fall break camp",
+          "date": "2026-11-02",
+          "end": "2026-11-06",
+          "time_has": "9:00 AM",
+          "kid": "Ava",
+          "because": {
+            "email": "h-1",
+            "sentence": "Ava's Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6. Camp starts at 9:00 AM each day"
+          }
+        },
+        {
+          "item": "picture",
+          "title_has": "picture day",
+          "date": "2026-11-03",
+          "kid": "Ava",
+          "because": {
+            "email": "h-1",
+            "sentence": "Picture day is Tuesday, Nov 3"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:h-2",
+              "decision": "no_kid_content",
+              "reason": "a reminder of the camp already on file, nothing new"
+            }
+          ],
+          "items": []
+        },
+        "variants": [
+          {
+            "name": "a_shorter_last_day_than_the_quote_gives",
+            "why": "The model shortens the camp to end Nov 3 while the quote gives Nov 6.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:h-2",
+                  "decision": "items",
+                  "items": [
+                    "item:camp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:camp",
+                  "action": "update",
+                  "end": "2026-11-03",
+                  "evidence": {
+                    "end": {
+                      "m": "email:h-2",
+                      "q": "Fall Break Camp runs Monday, Nov 2 through Friday, Nov 6"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

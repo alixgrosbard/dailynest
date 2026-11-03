@@ -2,6 +2,11 @@
 
 {% block title %}{% if kids_waiting|default(false) %}Connect Gmail - DailyNest{% else %}Get Started - DailyNest{% endif %}{% endblock %}
 
+{% set simple_connect = signup_v2_on and kids_waiting|default(false) and not inapp|default(false) and not gmail_retry|default(false) and not reconnect_retry|default(false) and not is_returning|default(false) %}
+{% block extra_head %}
+{% if simple_connect %}<link rel="stylesheet" href="{{ url_for('static', filename='onboarding-demo/connect.css') }}">{% endif %}
+{% endblock %}
+
 {% block content %}
 <style>
     .login-container {
@@ -97,14 +102,16 @@
     .v2-founder a { color: var(--blue); font-weight: 700; text-decoration: none; }
 </style>
 
+{% if not simple_connect %}
 <div style="padding: 16px 24px; text-align: left;">
     <a href="/" style="font-size: 14px; font-weight: 500; color: #4A7AE5; text-decoration: none;">&larr; Back to home</a>
 </div>
+{% endif %}
 
-<div class="login-container">
+<div class="login-container{% if simple_connect %} simple-connect{% endif %}">
     <div class="login-card">
         <div class="login-logo">
-            <img src="/static/logo.svg" alt="DailyNest">
+            {% if simple_connect %}<a href="/" aria-label="DailyNest home">{% endif %}<img src="/static/logo.svg" alt="DailyNest">{% if simple_connect %}</a>{% endif %}
         </div>
 {# 2026-07-31: the escape banner used to sit below the headline and the
    permissions paragraph. On a real phone that put it under the fold, so
@@ -204,6 +211,8 @@
             <span style="margin: 0 6px; color: var(--border);">|</span>
             <a href="{{ url_for('faq') }}">FAQ</a>
         </div>
+        {% elif simple_connect %}
+        {% include "_connect_simple.html" %}
         {% else %}
         {% set v2 = signup_v2_on and kids_waiting|default(false) and not inapp|default(false) and not gmail_retry|default(false) %}
         {% if gmail_retry|default(false) %}
@@ -225,7 +234,7 @@
                overstate a permission. If a Calendar scope is ever added, this
                sentence changes in the same commit. #}
             {% if gmail_retry|default(false) %}
-            <p>Google didn't give us Gmail access. Your kids are still here. On Google's next screen, tick the box that says <strong>View your email messages</strong> before you tap Continue. That's the only way we can find their school emails. It's read-only: we never send, delete, or move anything.</p>
+            <p>Google didn't give us Gmail access. Your kids are still here. On Google's next screen, click the box that says <strong>View your email messages</strong> before you tap Continue. That's the only way we can find their school emails. It's read-only: we never send, delete, or move anything.</p>
             {% elif kids_waiting|default(false) and inapp|default(false) %}
             <p>Google inside Instagram and Facebook is clumsy. Open this page in your regular browser first, then connect Gmail (read-only) so we can find their school emails.</p>
             {% elif v2 %}
@@ -328,8 +337,9 @@
         </p>
         {% endif %}
         {% endif %}
-        {% include "_provider_notify.html" %}
+        {% if not simple_connect %}{% include "_provider_notify.html" %}{% endif %}
 {% endif %}{# v2_inapp #}
     </div>
 </div>
 {% endblock %}
+

@@ -44,6 +44,7 @@ from token_manager import TokenManager
 from calendar_client import CalendarClient
 from blog_posts import (
     SLUG_REDIRECTS, get_all_posts, get_post_by_slug, get_reading_time, get_preview,
+    posts_for_public_listing,
 )
 
 
@@ -930,11 +931,20 @@ def _release_expired_review_holds():
                 _is_freeze = _flf.is_freeze_hold(reason)
             except Exception:
                 _is_freeze = False
+            # Holds parked before the daylight-saving fix may carry a
+            # release an hour off; judge a plainly 'held' row against the
+            # corrected time. Never for a partly sent release.
+            _dst_user = None
+            if _is_freeze and row.get('status') == 'held':
+                try:
+                    _dst_user = db.get_user(row.get('user_id')) or None
+                except Exception:  # noqa: BLE001 - fail open to stored time
+                    _dst_user = None
             if _is_freeze and _flf.is_founder_test_hold(reason):
                 # A founder TEST park (2026-09-02) is for looking and
                 # editing only. At its release time it is retired, never
                 # mailed, and never sent as a partial.
-                if _flf.freeze_due(reason, now=now):
+                if _flf.freeze_due(reason, now=now, user=_dst_user):
                     if db.transition_held_digest_status(
                             row['id'], row.get('status') or 'held',
                             'superseded'):
@@ -1005,7 +1015,7 @@ def _release_expired_review_holds():
                     print(f"[freeze] hold_id={row['id']} is one of the "
                           "family's first two letters; releasing now "
                           "instead of at the morning")
-                elif not _flf.freeze_due(reason, now=now):
+                elif not _flf.freeze_due(reason, now=now, user=_dst_user):
                     continue
                 try:
                     import digest_recovery as _fz_drec
@@ -1265,6 +1275,7 @@ def _start_scheduler():
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
         from gmail_renewal_tracking import scheduled_scan as scan_gmail_renewals
+        from gmail_renewal_outreach import scheduled_send as send_gmail_renewals
         from founder_notify import process_account_alert_retries
         import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
@@ -1291,6 +1302,14 @@ def _start_scheduler():
             trigger=IntervalTrigger(hours=1),
             id='gmail_renewal_scan',
             name='Gmail renewal notice tracking',
+            replace_existing=True,
+        )
+
+        scheduler.scheduler.add_job(
+            func=_threaded(send_gmail_renewals, 'gmail_renewal_outreach'),
+            trigger=IntervalTrigger(minutes=1),
+            id='gmail_renewal_outreach',
+            name='Gmail renewal local-time outreach',
             replace_existing=True,
         )
 
@@ -1771,6 +1790,57 @@ def _start_scheduler():
         )
         print("[Scheduler] board sweep started (every 20 min; "
               "acts only when the deployed commit changes)")
+
+        # SIMPLE LETTER DAILY (2026-10-26): founder, "Let's run it for me
+        # for a couple days, then i'll ask 3 volunteers." Once a day, in
+        # the quiet hours before her morning letter, build the simple
+        # letter (simple_letter.py) from her inbox and EMAIL it to her
+        # alone, labelled as a test. Her real letter is untouched and
+        # nothing is saved to her account. The tick is cheap: it does
+        # nothing outside 04:00-05:59 on her own clock, and a day claim in
+        # app_state keeps it to one run a day. Kill switch
+        # SIMPLE_LETTER_DAILY (unset = ON).
+        def _simple_letter_daily_tick():
+            try:
+                import simple_letter_daily as _sld
+                _sld.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] simple letter daily failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_simple_letter_daily_tick, 'simple_letter_daily'),
+            trigger=IntervalTrigger(minutes=15),
+            id='simple_letter_daily',
+            name='Email the founder the simple test letter each morning',
+            replace_existing=True,
+        )
+        print("[Scheduler] simple letter daily started (every 15 min; "
+              "acts only 04:00-05:59 on the founder's clock)")
+
+        # VERIFIED READER (2026-10-28, phase 1, SHADOW ONLY): the new way of
+        # reading a family's inbox into a code-checked item list
+        # (verified_reader.py). In the quiet hours before the real letter,
+        # for allowlisted families only, one step per tick: the 120-day
+        # cold read-back in batches, then one read per day, printed with
+        # today's renderer and kept as a shadow artifact. Emails nobody and
+        # writes nothing to any customer table. Never beside a real letter
+        # or a bake-off. Flag VERIFIED_READER_SHADOW (kill switch, unset = ON).
+        def _verified_reader_tick():
+            try:
+                import verified_reader_daily as _vrd
+                _vrd.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] verified reader failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_verified_reader_tick, 'verified_reader'),
+            trigger=IntervalTrigger(minutes=15),
+            id='verified_reader',
+            name='Build the verified-reader shadow letter (nobody is emailed)',
+            replace_existing=True,
+        )
+        print("[Scheduler] verified reader shadow started (every 15 min; "
+              "does nothing when VERIFIED_READER_SHADOW is 0)")
 
         # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
         # card against GitHub and how long since anyone touched it, and
@@ -4337,6 +4407,53 @@ def auth_google():
     return resp
 
 
+def _renew_gmail_dead_end_page() -> str:
+    """A too-old or unreadable renewal link still lands on a working
+    button. Before 2026-11-01 it was one line of plain text telling the
+    parent to email us, which is a dead end at the one moment she is
+    trying to do the right thing. The sign-in route asks Google for
+    consent for whichever account she picks; the callback keeps the
+    existing connection if she abandons it."""
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Keep DailyNest coming</title></head>'
+        '<body style="margin:0;background:#FDF8F3;font-family:Nunito,Arial,'
+        'sans-serif;color:#1A1A1F;">'
+        '<div style="max-width:480px;margin:48px auto;padding:0 24px;">'
+        '<h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;'
+        'font-size:28px;color:#E8726A;margin:0 0 14px 0;">That link is a '
+        'little too old.</h1>'
+        '<p style="font-size:16px;line-height:1.5;margin:0 0 18px 0;">'
+        'No problem. Tap below, pick the Gmail account you use with '
+        'DailyNest, and confirm with Google. Your kids, settings and '
+        'schedule are all saved.</p>'
+        '<a href="/auth/google?force_consent=1" style="display:inline-block;'
+        'background:#4A7AE5;color:#fff;padding:12px 22px;border-radius:999px;'
+        'text-decoration:none;font-weight:700;font-size:15px;">'
+        'Keep DailyNest coming &rarr;</a>'
+        '<p style="font-size:13px;color:#8A8A94;margin:22px 0 0 0;">'
+        'Questions? Email hi@dailynest.io.</p></div></body></html>')
+
+
+@app.context_processor
+def _inject_gmail_renewal_button():
+    """`gmail_renewal_button_url(user_id)` for the dashboard's reconnect
+    card: the same signed, account-bound link the warning emails and the
+    in-letter banner use, so every surface opens Google's screen for the
+    right account. Falls back to the generic sign-in route if a link
+    cannot be minted (no secret key), which is the pre-2026-11-01 button."""
+    def gmail_renewal_button_url(user_id):
+        try:
+            from email_service import gmail_renewal_link
+            if user_id:
+                return gmail_renewal_link(str(user_id), base_url='')
+        except Exception:
+            pass
+        return '/auth/google?force_consent=1'
+    return {'gmail_renewal_button_url': gmail_renewal_button_url}
+
+
 @app.route('/renew-gmail/<token>')
 def renew_gmail(token):
     """Take the account named in a signed email straight to Google consent."""
@@ -4344,21 +4461,44 @@ def renew_gmail(token):
 
     serializer = URLSafeTimedSerializer(app.secret_key, salt='gmail-renewal-v1')
     try:
-        payload = serializer.loads(token, max_age=30 * 24 * 60 * 60)
+        # 120 days, not 30 (Alix 2026-11-01): the first warning goes out
+        # 27 days before the deadline, so a 30-day link died three days
+        # after it, which is exactly when a parent finally taps the old
+        # email. The link only ever opens Google's screen for its own
+        # account, and the callback refuses any other account.
+        payload = serializer.loads(token, max_age=120 * 24 * 60 * 60)
     except (BadSignature, SignatureExpired):
-        return "This link has expired. Please contact hi@dailynest.io for a new one.", 400
+        return _renew_gmail_dead_end_page(), 400
     user_id = payload.get('user_id') if isinstance(payload, dict) else payload
     expiry_date = payload.get('expiry_date') if isinstance(payload, dict) else None
     db = Database()
     user = db.get_user(user_id)
     if not user or not user.get('email'):
-        return "This link is unavailable. Please contact hi@dailynest.io.", 404
+        return _renew_gmail_dead_end_page(), 404
+
+    # The first manual cohort used a signed, account-bound link without a
+    # deadline. Once its provider receipt has been reconciled, bind that
+    # still-valid link to the sole open outreach cycle. An ambiguous or old
+    # cycle is never guessed, so a callback cannot close the wrong renewal.
+    if not expiry_date:
+        from datetime import date as _date, timedelta as _timedelta
+        today = _date.today()
+        open_cycles = [row for row in db.list_open_gmail_renewal_outreach(str(user_id))
+                       if today - _timedelta(days=30) <=
+                       _date.fromisoformat(row['expiry_date']) <=
+                       today + _timedelta(days=60)]
+        if len(open_cycles) == 1:
+            expiry_date = open_cycles[0]['expiry_date']
 
     session['gmail_renewal_user_id'] = str(user_id)
     session.pop('gmail_renewal_expiry_date', None)
-    if expiry_date and db.get_gmail_renewal_cycle(str(user_id), expiry_date):
-        db.mark_gmail_renewal_link_opened(str(user_id), expiry_date)
-        session['gmail_renewal_expiry_date'] = expiry_date
+    if expiry_date:
+        if db.get_gmail_renewal_cycle(str(user_id), expiry_date):
+            db.mark_gmail_renewal_link_opened(str(user_id), expiry_date)
+            session['gmail_renewal_expiry_date'] = expiry_date
+        elif db.get_gmail_renewal_outreach(str(user_id), expiry_date):
+            db.mark_gmail_renewal_outreach_link_opened(str(user_id), expiry_date)
+            session['gmail_renewal_expiry_date'] = expiry_date
     session['oauth_login_hint'] = user['email']
     authorization_url, _ = get_authorization_url(force_consent=True)
     resp = make_response('', 302)
@@ -4367,13 +4507,53 @@ def renew_gmail(token):
     return resp
 
 
+def _gmail_renewal_private_response(body, status=200):
+    response = make_response(body, status)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    return response
+
+
+def _gmail_renewal_admin_authorized():
+    import hmac
+    expected = os.environ.get('ADMIN_KEY', '')
+    supplied = request.args.get('key', '')
+    return bool(expected and hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8')))
+
+
+@app.route('/admin/gmail-renewal-customers')
+def admin_gmail_renewal_customers():
+    """Private full-account customer coverage; no customer action or send."""
+    if not _gmail_renewal_admin_authorized():
+        return _gmail_renewal_private_response({'error': 'not found'}, 404)
+    output_format = request.args.get('format', 'html').lower()
+    if output_format not in ('html', 'table', 'json'):
+        return _gmail_renewal_private_response({'error': 'format must be html, table, or json'}, 400)
+    target_day = request.args.get('date') or None
+    if target_day:
+        from datetime import date
+        try:
+            target_day = date.fromisoformat(target_day)
+        except ValueError:
+            return _gmail_renewal_private_response({'error': 'date must use YYYY-MM-DD'}, 400)
+    try:
+        from gmail_renewal_customer_tracker import build_customer_tracker
+        tracker = build_customer_tracker(Database(), target_day=target_day)
+        body = tracker if output_format == 'json' else render_template('admin_gmail_renewals.html', tracker=tracker)
+    except Exception:
+        # Never present a partial account census as a successful full read.
+        return _gmail_renewal_private_response({'error': 'Customer renewal coverage is unavailable. No complete account census was produced.'}, 503)
+    return _gmail_renewal_private_response(body)
+
+
 @app.route('/admin/gmail-renewals')
 def admin_gmail_renewals():
     """Private read-only view of notice, click, and consent status."""
-    import hmac
-    expected = os.environ.get('ADMIN_KEY', '')
-    if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
-        return {'error': 'not found'}, 404
+    if request.args.get('format', '').lower() in ('html', 'table'):
+        return admin_gmail_renewal_customers()
+    if not _gmail_renewal_admin_authorized():
+        return _gmail_renewal_private_response({'error': 'not found'}, 404)
     from datetime import date
     from gmail_renewal_tracking import build_renewal_roster
     db = Database()
@@ -4396,8 +4576,9 @@ def admin_gmail_renewals():
         row['deadline_source'] == 'signup_estimate' for row in roster)
     summary['google_notice_candidates'] = sum(
         row['deadline_source'] == 'google_notice' for row in roster)
-    return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
-            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
+    return _gmail_renewal_private_response(
+        {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
+         'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'})
 
 
 @app.route('/fix-account')
@@ -11133,7 +11314,8 @@ def resend_webhook():
     For email.opened: stamps opened_at + bumps opens_count on the matching
     digest_history row, so per-customer last-opened is one column read
     away on /admin. For all events: writes a row to email_events with
-    raw payload preserved (best-effort, capped at 4KB).
+    raw payload preserved (capped at 4KB). A save failure returns 503 so
+    Resend retries; a confirmed duplicate is safe to acknowledge.
     """
     secret_str = (os.environ.get('RESEND_WEBHOOK_SECRET') or '').strip()
     raw_body = request.get_data() or b''
@@ -11207,9 +11389,9 @@ def resend_webhook():
     primary_recipient = recipients[0].lower() if recipients else None
 
     # Use svix-id as the idempotency key (Resend's webhook event id).
-    db = Database()
     try:
-        db.record_email_event(
+        db = Database()
+        result = db.record_email_event(
             resend_event_id=svix_id or f"{event_type}:{resend_message_id}:{occurred_at}",
             event_type=event_type,
             recipient_email=primary_recipient,
@@ -11218,9 +11400,12 @@ def resend_webhook():
             user_agent=request.headers.get('User-Agent', '')[:200],
             raw_payload=raw_body.decode('utf-8', errors='replace')[:4000],
         )
-    except Exception as e:
-        print(f"[resend_webhook] record_email_event failed: {e}")
-        # Don't 500 — we don't want Resend to retry on our internal errors.
+        if not result.get('saved'):
+            return {'error': 'event not saved'}, 503
+    except Exception:
+        # Exceptions can contain private payloads or bound recipient values.
+        print("[resend_webhook] event save failed")
+        return {'error': 'event not saved'}, 503
     return {'ok': True}
 
 
@@ -15768,7 +15953,7 @@ def sitemap():
         lines.append(f'  <url><loc>{base}{loc}</loc><priority>{priority}</priority>'
                      f'<changefreq>{changefreq}</changefreq></url>')
     try:
-        for post in get_all_posts():
+        for post in posts_for_public_listing():
             slug = post.get('slug')
             if slug:
                 lines.append(f'  <url><loc>{base}/blog/{slug}</loc>'
@@ -25138,6 +25323,72 @@ def admin_grader_captures():
             'captures': grader_capture.list_captures(user['id'])}
 
 
+@app.route('/admin/verified-reader')
+def admin_verified_reader():
+    """The verified reader, phase 1 (shadow only; see verified_reader.py).
+
+    Usage: /admin/verified-reader?key=$ADMIN_KEY
+               the allowlisted families and whether the flag is on
+           /admin/verified-reader?key=...&user=EMAIL
+               status: store summary, cold read-back progress, latest run
+               report and shadow letters
+           /admin/verified-reader?key=...&user=EMAIL&execute=1
+               run ONE step now on a background thread (a cold batch, or
+               the day's read): dry by default. &force=1 re-reads a day
+               already read. Emails nobody. Needs the admin key, an
+               allowlisted family, the flag on and the overnight quiet
+               clock open; &force_hours=1 overrides the flag and the clock.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import verified_reader_daily as vrd
+    email = (request.args.get('user') or '').strip().lower()
+    db = Database()
+    if not email:
+        return jsonify({
+            'flag_on': vrd.enabled(),
+            'allowlist': sorted(vrd.ALLOWLIST),
+            'active': sorted(vrd.allowed_emails(db)),
+            'families': [vrd.status(db, e) for e in sorted(vrd.allowed_emails(db))]})
+    if email not in vrd.allowed_emails(db):
+        return {'error': 'not on the verified-reader allowlist', 'user': email}, 400
+    execute = request.args.get('execute', '') == '1'
+    info = vrd.status(db, email)
+    if not execute:
+        info['execute'] = False
+        info['next'] = ('run ONE step now by adding &execute=1 (a cold read-back batch, or the '
+                        "day's read); nothing is emailed")
+        key_q = html.escape(admin_key)
+        info['letter_links'] = [
+            f'/admin/oneshot-shadows/view?key={key_q}&file={html.escape(n)}'
+            for n in info.get('letters', [])]
+        return jsonify(info)
+    force = request.args.get('force', '') == '1'
+    force_hours = request.args.get('force_hours', '') == '1'
+    refusal = vrd.manual_run_refusal(force_hours=force_hours)
+    if refusal:
+        info['execute'] = False
+        info['refused'] = refusal
+        return jsonify(info), 409
+
+    def _run():
+        try:
+            out = vrd.run_now(Database(), email, force=force, force_hours=force_hours)
+            print(f'[verified-reader] admin run for {email}: ok={out.get("ok")} '
+                  f'stage={out.get("stage")} error={out.get("error")}')
+        except Exception as e:  # noqa: BLE001
+            print(f'[verified-reader] admin run failed for {email}: {e}')
+
+    threading.Thread(target=_run, name=f'verified-reader-{email}', daemon=True).start()
+    info['execute'] = True
+    info['started'] = True
+    info['note'] = ('One step is running on a background thread. Refresh this page in a few minutes; '
+                    'the run report and the shadow letter appear here when it finishes.')
+    return jsonify(info), 202
+
+
 @app.route('/admin/oneshot-shadows')
 def admin_oneshot_shadows():
     """Digest 2.0 shadow copies: list saved copies + fire a founder-only
@@ -25314,7 +25565,7 @@ def admin_writer_bakeoff():
       /admin/writer-bakeoff?key=...&user=EMAIL            (dry)
       /admin/writer-bakeoff?key=...&user=EMAIL&execute=1
       &models=grok-4.6,grok-4.7,sol  (default: today's Grok, newest
-      Grok, ChatGPT Sol)
+      Grok, ChatGPT Sol; add `simple` for the one-call simple letter)
       user=all runs every shadow-allowlist family, one after another;
       user=a@x.com,b@y.com runs just those.
       &judge=auto|anthropic|openai|off picks who grades the letters
@@ -25362,6 +25613,12 @@ def admin_writer_bakeoff():
     try:
         for raw in (raw_models.split(',') if raw_models
                     else oneshot_digest.WRITER_BAKEOFF_MODELS):
+            if (raw or '').strip().lower() == (
+                    oneshot_digest.SIMPLE_LETTER_WRITER):
+                # The simple letter (simple_letter.py): not a model id.
+                if oneshot_digest.SIMPLE_LETTER_WRITER not in models:
+                    models.append(oneshot_digest.SIMPLE_LETTER_WRITER)
+                continue
             m = oneshot_digest.resolve_oneshot_model(raw)
             if m and m not in models:
                 models.append(m)
@@ -25375,6 +25632,9 @@ def admin_writer_bakeoff():
         if is_openai_model(m) and not (
                 os.environ.get('OPENAI_API_KEY') or '').strip():
             problems.append(f'{m} needs the ChatGPT key')
+        if oneshot_digest.is_direct_claude_trial(m) and not (
+                os.environ.get('ANTHROPIC_API_KEY') or '').strip():
+            problems.append(f'{m} needs the Claude key')
     db = Database()
     families = []
     missing = []
@@ -25731,8 +25991,11 @@ def admin_school_calendar_set_dates():
         payload['stored'] = False
         payload['error'] = 'name the account with &user='
         return jsonify(payload), 400
+    # A preset is the shared list. Dates this account types in are its own.
+    entered = body is not None
     cal = _sc.apply_dates(
-        db, school, school_name, dates, source='web', user_id=account['id'])
+        db, school, school_name, dates,
+        source='manual' if entered else 'web', user_id=account['id'])
     payload['stored'] = True
     payload['calendar'] = cal
     return jsonify(payload)
@@ -45621,6 +45884,17 @@ _KNOWN_FLAGS = (
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it
     # fail-closes to paused on error). Reads "on" here = nothing CRM sends.
     ('CRM_EMAILS_PAUSED', 'killsw', None),
+    # Gmail renewal outreach is dark until founder approval. Stage 2/3 also
+    # require separate copy approval. SUNSET: remove approval gates after
+    # Alix approves both drafts and the first follow-up cohort is verified;
+    # retain the master kill switch through rollout, then review its need.
+    ('GMAIL_RENEWAL_AUTO_SEND_ENABLED', 'bool', None),
+    ('GMAIL_RENEWAL_EMAIL_2_APPROVED', 'bool', 'GMAIL_RENEWAL_AUTO_SEND_ENABLED'),
+    ('GMAIL_RENEWAL_EMAIL_3_APPROVED', 'bool', 'GMAIL_RENEWAL_AUTO_SEND_ENABLED'),
+    # Verified Google notice scanning is separately gated pending its pilot.
+    ('GMAIL_RENEWAL_TRACKING_ENABLED', 'bool', None),
+    # Regional no-send dates. A bad ISO date makes the planner hold all sends.
+    ('GMAIL_RENEWAL_NO_SEND_DATES', 'csv', None),
     #   -- other passes that HIDE stored items (judge-sweep siblings)
     ('CRITIC_SWEEP_ENABLED', 'killsw', None),  # allowlist-scoped
     ('CRITIC_SUBJECT_REVIEW_ENABLED', 'killsw', None),
@@ -46780,6 +47054,27 @@ _KNOWN_FLAGS = (
     #   SUNSET: delete the switch after two clean fleet weeks graded off
     #   delivered Resend HTML, or delete the judge if the fleet says no.
     ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
+    #   SIMPLE_LETTER_DAILY -- kill switch, unset = ON (2026-10-26). Once
+    #   a day, 04:00-05:59 on the founder's own clock and only in the bake-off
+    #   quiet hours, the simple letter (simple_letter.py) is built from her
+    #   inbox and emailed to her alone, labelled as a test. Never beside a
+    #   real letter or a bake-off; nothing is saved to her account.
+    #   SIMPLE_LETTER_DAILY_ACCOUNTS may only narrow the founder-only list.
+    #   Set 0 to stop. SUNSET: delete after the founder picks a winner
+    #   between the simple letter and today's letter.
+    ('SIMPLE_LETTER_DAILY', 'killsw', None),
+    #   VERIFIED_READER_SHADOW -- kill switch, unset = ON (2026-11-01; was
+    #   default OFF). Phase 1 of the verified reader (verified_reader.py): the
+    #   founder, two friendlies and the five busiest other families (picked
+    #   once, stored), in the quiet hours, one Claude read of the inbox into
+    #   a code-checked item list, printed with today's renderer and kept as a
+    #   shadow artifact. Emails no family; each day's rendered letter is
+    #   copied to the founder alone, for grading. Writes nothing to any
+    #   customer table. Set 0 to stop. VERIFIED_READER_ACCOUNTS may only
+    #   narrow that set. SUNSET: retire when the reader replaces the writer or
+    #   the experiment is dropped.
+    ('VERIFIED_READER_SHADOW', 'killsw', None),
+    ('VERIFIED_READER_ACCOUNTS', 'csv', 'VERIFIED_READER_SHADOW'),
     #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
     #   pilot accounts only (founder first). 1 = every family. 0 = nobody.
     #   When a letter PROVES two stored rows are one item (exact twin, one
@@ -47096,6 +47391,29 @@ _KNOWN_FLAGS = (
     #     wrong-day line, then widen to every family with a ZIP; delete
     #     the flag when it is the default. Keep the ZIP field forever.
     ('WEATHER_LINE_ENABLED', 'bool', None),
+    #   RENEWAL_BANNER (2026-11-01, kill switch, unset = ON) — Google's
+    #     six-month Gmail check-in said inside the one-brain letter from
+    #     21 days before the family's deadline, with the family's own
+    #     one-tap button; red in the last 5 days. Exact date only from
+    #     Google's notice or a reported grant, "around" for an estimate.
+    #     Also records a passed deadline with a still-working inbox as a
+    #     renewal done through Google's own email, so reminders stop.
+    #     Set 0 for the byte-identical letter. SUNSET: delete after two
+    #     clean fleet weeks graded off delivered HTML; keep the rule.
+    ('RENEWAL_BANNER', 'killsw', None),
+    #   RECONNECT_LETTER (2026-11-01, kill switch, unset = ON) — a family
+    #     whose Gmail access died still gets a briefing at their slot,
+    #     built from the store (saved events, real to-dos, school days,
+    #     texted items) with "we can't see your inbox" and the one-tap
+    #     button on top. 0 = the old skip (no letter at all).
+    #     SUNSET: permanent product rule; retire the switch after two
+    #     clean weeks, keep the rule.
+    ('RECONNECT_LETTER', 'killsw', None),
+    #   RENEWAL_TEXT (2026-11-03, kill switch, unset = ON) — one text, two
+    #     days before a REAL Google deadline, for a family who opted into
+    #     texting; never a second one. Still needs SMS_ENABLED and Twilio.
+    #     SUNSET: retire the switch after two clean cycles of texts.
+    ('RENEWAL_TEXT', 'killsw', None),
     #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
     #     which town the morning weather line is guessing, where the
     #     guess came from (her own typed ZIP, our best guess, or a
@@ -47946,7 +48264,7 @@ def sample_digest():
 @app.route('/blog')
 def blog_index():
     """Blog index page."""
-    posts = get_all_posts()
+    posts = posts_for_public_listing()
     for post in posts:
         post['preview'] = get_preview(post['content'])
         dt = datetime.strptime(post['date'], '%Y-%m-%d')
@@ -47957,6 +48275,8 @@ def blog_index():
 @app.route('/blog/<slug>')
 def blog_post(slug):
     """Individual blog post page."""
+    # Checked before get_post_by_slug so the 301 beats both the git entry and
+    # any blog_live overlay row that carries a retired slug.
     new_slug = SLUG_REDIRECTS.get(slug)
     if new_slug:
         return redirect(url_for('blog_post', slug=new_slug), code=301)
@@ -48974,26 +49294,26 @@ def calendar_feed(user_id):
         lines.append('BEGIN:VEVENT')
         lines.append(f'UID:{event["event_id"]}@dailynest.com')
 
-        if all_day:
-            dtstart = _format_ics_datetime(start_str, all_day=True)
-            lines.append(f'DTSTART;VALUE=DATE:{dtstart}')
-            if end_str:
-                dtend = _format_ics_datetime(end_str, all_day=True)
-                lines.append(f'DTEND;VALUE=DATE:{dtend}')
-            else:
-                # All-day events need next day as DTEND (iCal spec: end is exclusive)
-                try:
-                    from datetime import timedelta as _td
-                    dt = datetime.strptime(dtstart, '%Y%m%d')
-                    next_day = (dt + _td(days=1)).strftime('%Y%m%d')
-                    lines.append(f'DTEND;VALUE=DATE:{next_day}')
-                except Exception:
-                    lines.append('DURATION:P1D')
+        # One interval rule for every calendar path (calendar_dates): the
+        # stored end of an all-day item is the LAST day and iCal's all-day
+        # DTEND is exclusive; a camp with a start clock and only a last date
+        # is the same all-day span; an explicit end clock is kept as written.
+        try:
+            from calendar_dates import calendar_interval
+            iv = calendar_interval(start_str, end_str, all_day)
+        except ValueError:
+            iv = None
+        if iv is not None and iv.all_day:
+            lines.append(f'DTSTART;VALUE=DATE:{iv.start.replace("-", "")}')
+            lines.append(f'DTEND;VALUE=DATE:{iv.end.replace("-", "")}')
+        elif iv is None and all_day:
+            lines.append(f'DTSTART;VALUE=DATE:{_format_ics_datetime(start_str, all_day=True)}')
+            lines.append('DURATION:P1D')
         else:
             dtstart = _format_ics_datetime(start_str)
             lines.append(f'DTSTART:{dtstart}')
-            if end_str:
-                dtend = _format_ics_datetime(end_str)
+            if iv is not None and iv.end:
+                dtend = _format_ics_datetime(iv.end)
                 lines.append(f'DTEND:{dtend}')
             else:
                 lines.append('DURATION:PT1H')

@@ -308,9 +308,16 @@ def _check_household(db, household: dict, now_utc: datetime):
             _reason = _open_hold.get('reasons')
             if _llg_mdw.enabled():
                 _still_fine = not _flf_mdw.freeze_overdue_by(
-                    _reason, _llg_mdw.LATE_PARK_GRACE_MINUTES, now=now_utc)
+                    _reason, _llg_mdw.LATE_PARK_GRACE_MINUTES, now=now_utc,
+                    user=(_flf_mdw._user_for_dst(db, primary_uid)
+                          if (_open_hold.get('status') or '') == 'held'
+                          else None))
             else:
-                _still_fine = not _flf_mdw.freeze_due(_reason, now=now_utc)
+                _still_fine = not _flf_mdw.freeze_due(
+                    _reason, now=now_utc,
+                    user=(_flf_mdw._user_for_dst(db, primary_uid)
+                          if (_open_hold.get('status') or '') == 'held'
+                          else None))
             if _still_fine:
                 return {'_skip': 'letter_parked_for_later_slot'}
     except Exception:                             # noqa: BLE001 — fail-open
