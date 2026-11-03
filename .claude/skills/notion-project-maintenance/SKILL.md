@@ -79,6 +79,10 @@ The good title explains the change. A separate status or clearly labeled line sa
 - Preserve earlier updates under clearly labeled history.
 - Keep detailed evidence on the existing task or project page.
 
+## Projects right now (DailyNest)
+
+**Projects right now: one card per project on Cursor Tasks (founder 2026-10-12; replaces the Oct 10 Roadmap `Now` rule).** Alix's list of what she is actually working on is the "Projects right now" view at the top of the "What's happening now" page (https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d): Cursor Tasks cards in `In progress` (a session is on it, or was recently) or `Waiting on you` (it needs her call). **One card per project, never one per PR.** When you start, find the project's card and claim it (`Who's on it` = your tool); make a new card only for a genuinely new project. On every change, update that one card in a single bundled edit: `Column`, `Who's on it`, `Where it is`, `What it is` (one plain sentence), `PRs` (every PR for the project, newest first, with where each one is) and `Next step`. `Link` is the project's page, never a PR. Finished: `Column` = `Done`. Paused and waiting on her: `Waiting on you`. An old per-PR card goes to `Parked`. **The Roadmap is only the list of projects we want to do later, not active work:** never put an active fix there, don't use its `Now` field, and write a row's notes in its page body, not the `Notes` field. **Until Alix says otherwise, also keep the hand-written table under the list current.** The nightly board tidy parks an `In progress` card nobody has touched for 14 days. **Bundle Notion writes:** one edit per record per change, never a string of small edits (each one is a click for Alix).
+
 ## Which record to touch
 
 Update only the records that belong to this change.
