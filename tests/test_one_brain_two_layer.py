@@ -2087,7 +2087,7 @@ def test_one_brain_calendar_source_keeps_honest_disabled_source_control():
 
     from bs4 import BeautifulSoup
     row = BeautifulSoup(html, 'html.parser').select_one('[data-dn-one-brain-row]')
-    controls = row.select('a.dn-quiet-link, [aria-disabled="true"]')
+    controls = row.select('a.dn-quiet-link, a.dn-cal-link, a.dn-did-it, [aria-disabled="true"]')
     assert [control.get_text() for control in controls] == ['+Calendar', 'See source', 'Hide']
     assert controls[1].get('aria-disabled') == 'true'
     assert controls[1].get('title') == 'Published source unavailable'

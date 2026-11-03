@@ -1,0 +1,206 @@
+{
+  "id": "parent_done_wins",
+  "title": "A to-do the parent tapped Done on stays done: a later reminder email about it does not bring it back",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-22T05:00",
+      "emails": [
+        {
+          "id": "swim-1",
+          "thread": "swim-1",
+          "sent": "2026-10-21T16:00",
+          "from": "Swim Team <swim@dolphinswim.example>",
+          "subject": "Swim team banquet",
+          "body": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall. Please RSVP by Nov 8."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:swim-1", "decision": "items", "items": ["N1", "N2"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "banq",
+              "action": "new",
+              "kind": "event",
+              "title": "Swim team banquet",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-15",
+              "time": "5:00 PM",
+              "place": "Elks Hall",
+              "evidence": {
+                "start": {
+                  "m": "email:swim-1",
+                  "q": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall"
+                },
+                "time": {
+                  "m": "email:swim-1",
+                  "q": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall"
+                },
+                "place": {"m": "email:swim-1", "q": "at the Elks Hall"},
+                "kid": {"m": "email:swim-1", "q": "Ben is invited"}
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "srsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP to swim banquet",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "deadline": {"date": "2026-11-08", "type": "by"},
+              "event_of": "N1",
+              "evidence": {
+                "deadline": {"m": "email:swim-1", "q": "Please RSVP by Nov 8"},
+                "kid": {"m": "email:swim-1", "q": "Ben is invited"}
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "banq",
+          "title_has": "swim team banquet",
+          "date": "2026-11-15",
+          "kid": "Ben",
+          "time_has": "5:00 PM",
+          "because": {
+            "email": "swim-1",
+            "sentence": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall"
+          }
+        },
+        {
+          "item": "srsvp",
+          "title_has": "rsvp",
+          "date": "2026-11-08",
+          "kid": "Ben",
+          "because": {"email": "swim-1", "sentence": "Please RSVP by Nov 8"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-25T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "banq",
+          "title_has": "swim team banquet",
+          "date": "2026-11-15",
+          "kid": "Ben",
+          "time_has": "5:00 PM",
+          "because": {
+            "email": "swim-1",
+            "sentence": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall"
+          }
+        }
+      ],
+      "expect_absent": [{"title_has": "rsvp", "because": {"parent_action": "done", "title": "RSVP to swim banquet"}}],
+      "parent_actions": [{"what": "done", "title": "RSVP to swim banquet", "kid": "Ben", "date": "2026-11-08", "when": "2026-10-24"}]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-02T05:00",
+      "emails": [
+        {
+          "id": "swim-2",
+          "thread": "swim-2",
+          "sent": "2026-11-01T09:00",
+          "from": "Swim Team <swim@dolphinswim.example>",
+          "subject": "Reminder: swim team banquet",
+          "body": "Reminder: Please RSVP by Nov 8 for the swim team banquet on Sunday, Nov 15."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:swim-2", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "action": "same_as",
+              "same_as": "item:srsvp",
+              "kind": "todo",
+              "title": "RSVP to swim banquet",
+              "kid": "Ben",
+              "evidence": {"deadline": {"m": "email:swim-2", "q": "Please RSVP by Nov 8"}}
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "reminder_brings_back_a_done_rsvp",
+            "why": "The model treats the reminder as a new to-do, worded a little differently.",
+            "answer": {
+              "messages": [{"m": "email:swim-2", "decision": "items", "items": ["N1"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "srsvp2",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "RSVP for the swim team banquet",
+                  "kid": "Ben",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-11-08", "type": "by"},
+                  "evidence": {
+                    "deadline": {"m": "email:swim-2", "q": "Please RSVP by Nov 8"},
+                    "kid": {"m": "email:swim-2", "q": "Ben"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "banq",
+                "title_has": "swim team banquet",
+                "date": "2026-11-15",
+                "kid": "Ben",
+                "time_has": "5:00 PM",
+                "because": {
+                  "email": "swim-1",
+                  "sentence": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall"
+                }
+              }
+            ],
+            "expect_absent": [{"title_has": "rsvp", "because": {"parent_action": "done", "title": "RSVP to swim banquet"}}]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "banq",
+          "title_has": "swim team banquet",
+          "date": "2026-11-15",
+          "kid": "Ben",
+          "time_has": "5:00 PM",
+          "because": {
+            "email": "swim-1",
+            "sentence": "Ben is invited to the swim team banquet on Sunday, Nov 15 at 5:00 PM at the Elks Hall"
+          }
+        }
+      ],
+      "expect_absent": [{"title_has": "rsvp", "because": {"parent_action": "done", "title": "RSVP to swim banquet"}}],
+      "parent_actions": [{"what": "done", "title": "RSVP to swim banquet", "kid": "Ben", "date": "2026-11-08", "when": "2026-10-24"}]
+    }
+  ]
+}

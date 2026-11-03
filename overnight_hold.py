@@ -72,12 +72,13 @@ def near_own_slot(user, local_now) -> bool:
     family's own send slots (today's or yesterday's, so a 23:30 slot at
     00:15 still counts). A late-evening slot is a deliberate choice and
     is never held."""
-    from digest_recovery import slot_times
+    from digest_recovery import slot_times, localize_wall
     grace = timedelta(minutes=SLOT_GRACE_MINUTES)
     for hour, minute in slot_times(user):
         for day_offset in (0, -1):
-            slot = (local_now + timedelta(days=day_offset)).replace(
-                hour=hour, minute=minute, second=0, microsecond=0)
+            slot = localize_wall(
+                _tz(user),
+                local_now.date() + timedelta(days=day_offset), hour, minute)
             if slot <= local_now <= slot + grace:
                 return True
     return False
@@ -91,10 +92,13 @@ def morning_release_at(user, now=None) -> str:
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     local = now.astimezone(_tz(user))
-    target = local.replace(hour=MORNING_HOUR, minute=0, second=0,
-                           microsecond=0)
+    import digest_recovery
+    tz = _tz(user)
+    target = digest_recovery.localize_wall(
+        tz, local.date(), MORNING_HOUR, 0)
     if local >= target:
-        target = target + timedelta(days=1)
+        target = digest_recovery.localize_wall(
+            tz, local.date() + timedelta(days=1), MORNING_HOUR, 0)
     release = target + timedelta(seconds=RELEASE_DELAY_SECONDS)
     return release.astimezone(timezone.utc).isoformat()
 

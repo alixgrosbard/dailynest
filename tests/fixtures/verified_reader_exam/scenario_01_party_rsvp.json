@@ -1,0 +1,329 @@
+{
+  "id": "party_rsvp",
+  "title": "A party day and its RSVP deadline are two different days; the RSVP stays until the party is over",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-22T05:00",
+      "emails": [
+        {
+          "id": "party-1",
+          "thread": "party-1",
+          "sent": "2026-10-21T15:10",
+          "from": "Zoe's Mom <zmom@partyhost.example>",
+          "subject": "Zoe's 7th birthday",
+          "body": "Hi! Ava is invited to Zoe's 7th birthday party! The party is Saturday, Nov 7 at 2:00 PM at Skyline Gym; please RSVP by Nov 4 to Zoe's mom."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:party-1", "decision": "items", "items": ["N1", "N2"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "party",
+              "action": "new",
+              "kind": "event",
+              "title": "Zoe's birthday party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-07",
+              "time": "2:00 PM",
+              "place": "Skyline Gym",
+              "evidence": {
+                "start": {"m": "email:party-1", "q": "The party is Saturday, Nov 7 at 2:00 PM"},
+                "time": {"m": "email:party-1", "q": "The party is Saturday, Nov 7 at 2:00 PM"},
+                "place": {"m": "email:party-1", "q": "at Skyline Gym"},
+                "kid": {"m": "email:party-1", "q": "Ava is invited"}
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "rsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP to Zoe's party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {"date": "2026-11-04", "type": "by"},
+              "event_of": "N1",
+              "evidence": {
+                "deadline": {"m": "email:party-1", "q": "please RSVP by Nov 4"},
+                "kid": {"m": "email:party-1", "q": "Ava is invited"}
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "party_day_given_as_rsvp_deadline",
+            "why": "The model quotes the whole sentence (it holds both days and the word RSVP) and gives the party day, Nov 7, as the RSVP deadline.",
+            "answer": {
+              "messages": [{"m": "email:party-1", "decision": "items", "items": ["N1", "N2"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "party",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Zoe's birthday party",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "start": "2026-11-07",
+                  "time": "2:00 PM",
+                  "place": "Skyline Gym",
+                  "evidence": {
+                    "start": {"m": "email:party-1", "q": "The party is Saturday, Nov 7 at 2:00 PM"},
+                    "time": {"m": "email:party-1", "q": "The party is Saturday, Nov 7 at 2:00 PM"},
+                    "place": {"m": "email:party-1", "q": "at Skyline Gym"},
+                    "kid": {"m": "email:party-1", "q": "Ava is invited"}
+                  }
+                },
+                {
+                  "ref": "N2",
+                  "key": "rsvp",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "RSVP to Zoe's party",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-11-07", "type": "by"},
+                  "event_of": "N1",
+                  "evidence": {
+                    "deadline": {
+                      "m": "email:party-1",
+                      "q": "The party is Saturday, Nov 7 at 2:00 PM at Skyline Gym; please RSVP by Nov 4"
+                    },
+                    "kid": {"m": "email:party-1", "q": "Ava is invited"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "party",
+                "title_has": "birthday party",
+                "date": "2026-11-07",
+                "kid": "Ava",
+                "time_has": "2:00 PM",
+                "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+              },
+              {
+                "item": "rsvp",
+                "title_has": "rsvp",
+                "date": "2026-11-04",
+                "kid": "Ava",
+                "date_never": ["2026-11-07"],
+                "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+              }
+            ]
+          },
+          {
+            "name": "title_and_note_carry_invented_facts",
+            "why": "The model puts a day (Nov 9) in the title and an invented payment deadline in the note; neither is in the email.",
+            "answer": {
+              "messages": [{"m": "email:party-1", "decision": "items", "items": ["N1", "N2"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "party",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Zoe's birthday party Nov 9",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "start": "2026-11-07",
+                  "time": "2:00 PM",
+                  "place": "Skyline Gym",
+                  "evidence": {
+                    "start": {"m": "email:party-1", "q": "The party is Saturday, Nov 7 at 2:00 PM"},
+                    "time": {"m": "email:party-1", "q": "The party is Saturday, Nov 7 at 2:00 PM"},
+                    "place": {"m": "email:party-1", "q": "at Skyline Gym"},
+                    "kid": {"m": "email:party-1", "q": "Ava is invited"}
+                  },
+                  "note": "Gift card payment of $20 is due Nov 3."
+                },
+                {
+                  "ref": "N2",
+                  "key": "rsvp",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "RSVP to Zoe's party",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-11-04", "type": "by"},
+                  "event_of": "N1",
+                  "evidence": {
+                    "deadline": {"m": "email:party-1", "q": "please RSVP by Nov 4"},
+                    "kid": {"m": "email:party-1", "q": "Ava is invited"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "party",
+                "title_has": "birthday party",
+                "date": "2026-11-07",
+                "kid": "Ava",
+                "time_has": "2:00 PM",
+                "text_not": ["Nov 9", "$20", "Nov 3"],
+                "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+              },
+              {
+                "item": "rsvp",
+                "title_has": "rsvp",
+                "date": "2026-11-04",
+                "kid": "Ava",
+                "date_never": ["2026-11-07"],
+                "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+        },
+        {
+          "item": "rsvp",
+          "title_has": "rsvp",
+          "date": "2026-11-04",
+          "kid": "Ava",
+          "date_never": ["2026-11-07"],
+          "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-23T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+        },
+        {
+          "item": "rsvp",
+          "title_has": "rsvp",
+          "date": "2026-11-04",
+          "kid": "Ava",
+          "date_never": ["2026-11-07"],
+          "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-24T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+        },
+        {
+          "item": "rsvp",
+          "title_has": "rsvp",
+          "date": "2026-11-04",
+          "kid": "Ava",
+          "date_never": ["2026-11-07"],
+          "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-04T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+        },
+        {
+          "item": "rsvp",
+          "title_has": "rsvp",
+          "date": "2026-11-04",
+          "kid": "Ava",
+          "date_never": ["2026-11-07"],
+          "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-05T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "date": "2026-11-07",
+          "kid": "Ava",
+          "time_has": "2:00 PM",
+          "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+        },
+        {
+          "item": "rsvp",
+          "title_has": "rsvp",
+          "kid": "Ava",
+          "date_never": ["2026-11-07"],
+          "date_any_of": ["none", "2026-11-04"],
+          "text_has": ["Overdue"],
+          "because": {"email": "party-1", "sentence": "please RSVP by Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-08T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [],
+      "expect_absent": [
+        {
+          "title_has": "birthday party",
+          "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}
+        },
+        {"title_has": "rsvp", "because": {"email": "party-1", "sentence": "The party is Saturday, Nov 7 at 2:00 PM"}}
+      ]
+    }
+  ]
+}

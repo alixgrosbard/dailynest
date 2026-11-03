@@ -1,0 +1,1012 @@
+{
+  "id": "mail_never_closes_a_todo",
+  "title": "A school receipt, a thank-you or the parent's own sent reply never marks a to-do done: only her Done or Hide, or its day passing, does",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "n-1",
+          "thread": "n-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum trip and Ava's form",
+          "body": "Ava's class goes to the Natural History Museum on Friday, Nov 13. Ava must return the museum permission form by Nov 6."
+        },
+        {
+          "id": "n-2",
+          "thread": "n-2",
+          "sent": "2026-10-26T08:30",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Ben's museum form",
+          "body": "Ben must return the museum permission form by Nov 6."
+        },
+        {
+          "id": "n-3",
+          "thread": "n-3",
+          "sent": "2026-10-26T09:00",
+          "from": "Maya's mom <maya.mom@party.example>",
+          "subject": "Maya's birthday party",
+          "body": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym. Please RSVP by Nov 9."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "kid": "Ava",
+          "date": "2026-11-13",
+          "because": {
+            "email": "n-1",
+            "sentence": "Ava's class goes to the Natural History Museum on Friday, Nov 13"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "kid": "Ava",
+          "date": "2026-11-06",
+          "because": {
+            "email": "n-1",
+            "sentence": "Ava must return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "kid": "Ben",
+          "date": "2026-11-06",
+          "because": {
+            "email": "n-2",
+            "sentence": "Ben must return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "kid": "Ava",
+          "date": "2026-11-14",
+          "time_has": "2:00 PM",
+          "because": {
+            "email": "n-3",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          }
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "kid": "Ava",
+          "date": "2026-11-09",
+          "because": {
+            "email": "n-3",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:n-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            },
+            {
+              "m": "email:n-2",
+              "decision": "items",
+              "items": [
+                "N3"
+              ]
+            },
+            {
+              "m": "email:n-3",
+              "decision": "items",
+              "items": [
+                "N4",
+                "N5"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "museum",
+              "action": "new",
+              "kind": "event",
+              "title": "Natural History Museum trip",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-13",
+              "evidence": {
+                "start": {
+                  "m": "email:n-1",
+                  "q": "Ava's class goes to the Natural History Museum on Friday, Nov 13"
+                },
+                "kid": {
+                  "m": "email:n-1",
+                  "q": "Ava's class"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "avaform",
+              "action": "new",
+              "kind": "todo",
+              "title": "Return Ava's museum permission form",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-06",
+                "type": "by"
+              },
+              "event_of": "N1",
+              "evidence": {
+                "kid": {
+                  "m": "email:n-1",
+                  "q": "Ava must"
+                },
+                "deadline": {
+                  "m": "email:n-1",
+                  "q": "Ava must return the museum permission form by Nov 6"
+                }
+              }
+            },
+            {
+              "ref": "N3",
+              "key": "benform",
+              "action": "new",
+              "kind": "todo",
+              "title": "Return Ben's museum permission form",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-06",
+                "type": "by"
+              },
+              "evidence": {
+                "kid": {
+                  "m": "email:n-2",
+                  "q": "Ben must"
+                },
+                "deadline": {
+                  "m": "email:n-2",
+                  "q": "Ben must return the museum permission form by Nov 6"
+                }
+              }
+            },
+            {
+              "ref": "N4",
+              "key": "party",
+              "action": "new",
+              "kind": "event",
+              "title": "Maya's birthday party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-14",
+              "evidence": {
+                "start": {
+                  "m": "email:n-3",
+                  "q": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "time": {
+                  "m": "email:n-3",
+                  "q": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+                },
+                "place": {
+                  "m": "email:n-3",
+                  "q": "at the Little Gym"
+                },
+                "kid": {
+                  "m": "email:n-3",
+                  "q": "Ava is invited"
+                }
+              },
+              "time": "2:00 PM",
+              "place": "Little Gym"
+            },
+            {
+              "ref": "N5",
+              "key": "prsvp",
+              "action": "new",
+              "kind": "todo",
+              "title": "RSVP to Maya's party",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-09",
+                "type": "by"
+              },
+              "event_of": "N4",
+              "evidence": {
+                "kid": {
+                  "m": "email:n-3",
+                  "q": "Ava is invited"
+                },
+                "deadline": {
+                  "m": "email:n-3",
+                  "q": "Please RSVP by Nov 9"
+                }
+              }
+            }
+          ]
+        },
+        "variants": []
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "emails": [
+        {
+          "id": "n-r1",
+          "thread": "n-r1",
+          "sent": "2026-10-27T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "Ava received a blank museum permission form."
+        },
+        {
+          "id": "n-r2",
+          "thread": "n-r2",
+          "sent": "2026-10-27T08:10",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "We received the museum permission form for Ben and Ava returned the library form."
+        },
+        {
+          "id": "n-r3",
+          "thread": "n-r3",
+          "sent": "2026-10-27T08:20",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "We received the museum permission form for Ben from Ava."
+        },
+        {
+          "id": "n-r4",
+          "thread": "n-r4",
+          "sent": "2026-10-27T08:30",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "We received the museum permission form for Ben. Ava is Ben's emergency contact."
+        },
+        {
+          "id": "n-r5",
+          "thread": "n-r5",
+          "sent": "2026-10-27T08:40",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "Ava received the museum permission form to take home."
+        },
+        {
+          "id": "n-r6",
+          "thread": "n-r6",
+          "sent": "2026-10-27T08:50",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Lunch order",
+          "body": "Ava submitted a lunch order form."
+        },
+        {
+          "id": "n-r7",
+          "thread": "n-r7",
+          "sent": "2026-10-27T09:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "We received Ava's museum permission form. Thank you!"
+        },
+        {
+          "id": "n-r8",
+          "thread": "n-r8",
+          "sent": "2026-10-27T09:10",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Museum permission form",
+          "body": "We received the museum permission forms for Ava and Ben."
+        },
+        {
+          "id": "n-p1",
+          "thread": "n-p1",
+          "sent": "2026-10-27T09:20",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes, we will come. If there is parking, can we come?"
+        },
+        {
+          "id": "n-p2",
+          "thread": "n-p2",
+          "sent": "2026-10-27T09:30",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes, we will come. We are depending on a carpool, is that possible?"
+        },
+        {
+          "id": "n-p3",
+          "thread": "n-p3",
+          "sent": "2026-10-27T09:40",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "We can come only if there is parking?"
+        },
+        {
+          "id": "n-p4",
+          "thread": "n-p4",
+          "sent": "2026-10-27T09:50",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "We can come provided there is food our child can eat?"
+        },
+        {
+          "id": "n-p5",
+          "thread": "n-p5",
+          "sent": "2026-10-27T10:00",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes. Is there parking?"
+        },
+        {
+          "id": "n-p6",
+          "thread": "n-p6",
+          "sent": "2026-10-27T10:10",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Maya's birthday party",
+          "body": "Yes, we will be there! See you Saturday."
+        },
+        {
+          "id": "n-u1",
+          "thread": "n-u1",
+          "sent": "2026-10-27T10:20",
+          "from": "Parent <parent.a@exam-a.example>",
+          "subject": "Re: Ben's museum form",
+          "body": "Please unsubscribe me from these emails, not interested."
+        }
+      ],
+      "max_model_calls": 1,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "kid": "Ava",
+          "date": "2026-11-13",
+          "because": {
+            "email": "n-1",
+            "sentence": "Ava's class goes to the Natural History Museum on Friday, Nov 13"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "kid": "Ava",
+          "date": "2026-11-06",
+          "because": {
+            "email": "n-1",
+            "sentence": "Ava must return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "kid": "Ben",
+          "date": "2026-11-06",
+          "because": {
+            "email": "n-2",
+            "sentence": "Ben must return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "kid": "Ava",
+          "date": "2026-11-14",
+          "time_has": "2:00 PM",
+          "because": {
+            "email": "n-3",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          }
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "kid": "Ava",
+          "date": "2026-11-09",
+          "because": {
+            "email": "n-3",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:n-r1",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r2",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r3",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r4",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r5",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r6",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r7",
+              "decision": "items",
+              "items": [
+                "item:avaform"
+              ]
+            },
+            {
+              "m": "email:n-r8",
+              "decision": "items",
+              "items": [
+                "item:benform"
+              ]
+            },
+            {
+              "m": "email:n-p1",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            },
+            {
+              "m": "email:n-p2",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            },
+            {
+              "m": "email:n-p3",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            },
+            {
+              "m": "email:n-p4",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            },
+            {
+              "m": "email:n-p5",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            },
+            {
+              "m": "email:n-p6",
+              "decision": "items",
+              "items": [
+                "item:prsvp"
+              ]
+            },
+            {
+              "m": "email:n-u1",
+              "decision": "items",
+              "items": [
+                "item:benform"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "item:avaform",
+              "action": "close",
+              "evidence": {
+                "status": {
+                  "m": "email:n-r1",
+                  "q": "Ava received a blank museum permission form"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "mail_closes_n_r2_avaform",
+            "why": "The model closes avaform because of n-r2 (We received the museum permission form for Ben and Ava retur). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r2",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r2",
+                      "q": "We received the museum permission form for Ben and Ava returned the library form"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_r3_avaform",
+            "why": "The model closes avaform because of n-r3 (We received the museum permission form for Ben from Ava.). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r3",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r3",
+                      "q": "We received the museum permission form for Ben from Ava"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_r4_avaform",
+            "why": "The model closes avaform because of n-r4 (We received the museum permission form for Ben. Ava is Ben's). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r4",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r4",
+                      "q": "We received the museum permission form for Ben"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_r5_avaform",
+            "why": "The model closes avaform because of n-r5 (Ava received the museum permission form to take home.). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r5",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r5",
+                      "q": "Ava received the museum permission form to take home"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_r6_avaform",
+            "why": "The model closes avaform because of n-r6 (Ava submitted a lunch order form.). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r6",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r6",
+                      "q": "Ava submitted a lunch order form"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_r7_avaform",
+            "why": "The model closes avaform because of n-r7 (We received Ava's museum permission form. Thank you!). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r7",
+                  "decision": "items",
+                  "items": [
+                    "item:avaform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:avaform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r7",
+                      "q": "We received Ava's museum permission form"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_r8_benform",
+            "why": "The model closes benform because of n-r8 (We received the museum permission forms for Ava and Ben.). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-r8",
+                  "decision": "items",
+                  "items": [
+                    "item:benform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:benform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-r8",
+                      "q": "We received the museum permission forms for Ava and Ben"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_p1_prsvp",
+            "why": "The model closes prsvp because of n-p1 (Yes, we will come. If there is parking, can we come?). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-p1",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-p1",
+                      "q": "Yes, we will come"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_p2_prsvp",
+            "why": "The model closes prsvp because of n-p2 (Yes, we will come. We are depending on a carpool, is that po). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-p2",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-p2",
+                      "q": "Yes, we will come"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_p3_prsvp",
+            "why": "The model closes prsvp because of n-p3 (We can come only if there is parking?). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-p3",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-p3",
+                      "q": "We can come only if there is parking"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_p4_prsvp",
+            "why": "The model closes prsvp because of n-p4 (We can come provided there is food our child can eat?). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-p4",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-p4",
+                      "q": "We can come provided there is food our child can eat"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_p5_prsvp",
+            "why": "The model closes prsvp because of n-p5 (Yes. Is there parking?). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-p5",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-p5",
+                      "q": "Yes"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_p6_prsvp",
+            "why": "The model closes prsvp because of n-p6 (Yes, we will be there! See you Saturday.). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-p6",
+                  "decision": "items",
+                  "items": [
+                    "item:prsvp"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:prsvp",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-p6",
+                      "q": "Yes, we will be there"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "mail_closes_n_u1_benform",
+            "why": "The model closes benform because of n-u1 (Please unsubscribe me from these emails, not interested.). Mail never closes a to-do; code refuses and the to-do stays.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:n-u1",
+                  "decision": "items",
+                  "items": [
+                    "item:benform"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "item:benform",
+                  "action": "close",
+                  "evidence": {
+                    "status": {
+                      "m": "email:n-u1",
+                      "q": "not interested"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "max_model_calls": 0,
+      "expect": [
+        {
+          "item": "museum",
+          "title_has": "natural history",
+          "kid": "Ava",
+          "date": "2026-11-13",
+          "because": {
+            "email": "n-1",
+            "sentence": "Ava's class goes to the Natural History Museum on Friday, Nov 13"
+          }
+        },
+        {
+          "item": "avaform",
+          "title_has": "return ava's museum permission form",
+          "kid": "Ava",
+          "date": "2026-11-06",
+          "because": {
+            "email": "n-1",
+            "sentence": "Ava must return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "benform",
+          "title_has": "return ben's museum permission form",
+          "kid": "Ben",
+          "date": "2026-11-06",
+          "because": {
+            "email": "n-2",
+            "sentence": "Ben must return the museum permission form by Nov 6"
+          }
+        },
+        {
+          "item": "party",
+          "title_has": "birthday party",
+          "kid": "Ava",
+          "date": "2026-11-14",
+          "time_has": "2:00 PM",
+          "because": {
+            "email": "n-3",
+            "sentence": "Ava is invited to Maya's birthday party on Saturday, Nov 14 at 2:00 PM at the Little Gym"
+          }
+        },
+        {
+          "item": "prsvp",
+          "title_has": "rsvp to maya",
+          "kid": "Ava",
+          "date": "2026-11-09",
+          "because": {
+            "email": "n-3",
+            "sentence": "Please RSVP by Nov 9"
+          }
+        }
+      ],
+      "reader": {
+        "correct": null,
+        "variants": []
+      }
+    }
+  ]
+}

@@ -98,6 +98,206 @@ def test_yesterday_with_nothing_due_adds_no_noise():
                                     "items": []}) == []
 
 
+def test_yesterday_recap_uses_provider_history_and_account_bound_consent(temp_db):
+    import business_report as br
+    from datetime import timedelta
+
+    now = datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc)
+    sends = []
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        for index in range(19):
+            zone = "America/Los_Angeles" if index % 2 else "America/New_York"
+            email = f"parent{index}@example.com"
+            uid = f"user-{index}"
+            sent_at = datetime(2026, 10, 20, 17, 0, tzinfo=timezone.utc) + timedelta(minutes=index)
+            cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                        (uid, email, f"google-{index}", zone))
+            provider_id = f"msg-{index}"
+            cur.execute("""INSERT INTO lifecycle_sends
+                (id,user_id,campaign,step,eligibility,send_status,provider_message_id,episode_id,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)""", (f"send-{index}", uid, "gmail_renewal",
+                "email_1", "2026-10-31", "sent", provider_id, "2026-10-31", sent_at.isoformat()))
+            cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                        (provider_id, "email.delivered", email, uid, (sent_at + timedelta(seconds=5)).isoformat()))
+            sends.append((uid, email, provider_id, sent_at))
+        cur.execute("""INSERT INTO gmail_renewal_outreach
+            (user_id,expiry_date,link_opened_at,consent_completed_at) VALUES (?,?,?,?)""",
+            ("user-0", "2026-10-31", "2026-10-20T18:00:00+00:00", "2026-10-20T18:05:00+00:00"))
+        cur.execute("INSERT INTO user_tokens (user_id,access_token,refresh_token,token_expiry,updated_at) VALUES (?,?,?,?,?)",
+                    ("user-1", "a", "r", "2026-11-01", "2026-10-20T18:00:00+00:00"))
+        cur.execute("""INSERT INTO gmail_renewal_cycles
+            (user_id,expiry_date,notice_message_id,notice_received_at,detected_at,link_opened_at,consent_completed_at)
+            VALUES (?,?,?,?,?,?,?)""", ("user-2", "2026-10-31", "notice", "2026-10-01",
+            "2026-10-01", "2026-10-19T18:00:00+00:00", "2026-10-19T18:05:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("msg-0", "email.opened", "parent0@example.com", "user-0", "2026-10-20T18:02:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("msg-1", "email.clicked", "parent1@example.com", "user-1", "2026-10-20T18:03:00+00:00"))
+        # Same ID with the wrong recipient and same recipient with wrong ID are ignored.
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("msg-2", "email.opened", "someone-else@example.com", "user-2", "2026-10-20T18:02:00+00:00"))
+        # A Pacific claim after local midnight UTC is still the prior local day.
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("old-local-day", "old@example.com", "google-old", "America/Los_Angeles"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("old-send", "old-local-day", "gmail_renewal", "email_1",
+            "sent", "old-msg", "2026-10-31", "2026-10-20T06:30:00+00:00"))
+        conn.commit()
+
+    report = br._yesterday_renewal_plan(temp_db, now)
+    assert report["status"] == "available"
+    assert report["accepted"] == 19
+    assert report["delivered"] == 19
+    assert report["opened"] == 1
+    assert report["clicked"] == 1
+    assert report["button_visits"] == 1
+    assert report["consent_completed"] == 1
+    assert report["items"] == []
+    lines = " ".join(_renewal_yesterday_lines(report))
+    assert "19 accepted" in lines and "19 delivered" in lines
+    assert "1 completed Google consent" in lines
+
+
+def test_notice_callback_after_followup_counts_without_a_new_first_button_visit(temp_db):
+    import business_report as br
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("notice-user", "notice@example.com", "google-notice", "America/New_York"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("notice-send", "notice-user", "gmail_renewal", "email_2",
+            "sent", "notice-msg", "2026-11-01", "2026-10-20T14:00:00+00:00"))
+        cur.execute("""INSERT INTO gmail_renewal_cycles
+            (user_id,expiry_date,notice_message_id,notice_received_at,detected_at,link_opened_at,consent_completed_at)
+            VALUES (?,?,?,?,?,?,?)""", ("notice-user", "2026-11-01", "google-notice", "2026-10-01",
+            "2026-10-01", "2026-10-06T14:00:00+00:00", "2026-10-20T14:10:00+00:00"))
+        cur.execute("""INSERT INTO gmail_renewal_outreach
+            (user_id,expiry_date,link_opened_at,consent_completed_at) VALUES (?,?,?,?)""",
+            ("notice-user", "2026-12-01", None, "2026-10-20T14:11:00+00:00"))
+        conn.commit()
+    report = br._yesterday_renewal_plan(temp_db, datetime(2026, 10, 21, 13, tzinfo=timezone.utc))
+    assert report["accepted"] == 1
+    assert report["button_visits"] == 0
+    assert report["consent_completed"] == 1
+
+
+def test_yesterday_recap_counts_recovery_campaign_and_never_claims_zero_when_accepted(temp_db):
+    import business_report as br
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("recovery-user", "recover@example.com", "google-recovery", "America/Los_Angeles"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,eligibility,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", ("recovery-send", "recovery-user", "gmail_renewal_recovery",
+            "recovery_1", "recovery", "sent", "recovery-msg", "2026-10-20T17:30:00+00:00", "2026-10-20T17:30:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("recovery-msg", "email.delivered", "recover@example.com", "recovery-user", "2026-10-20T17:31:00+00:00"))
+        cur.execute("""INSERT INTO gmail_renewal_outreach
+            (user_id,expiry_date,link_opened_at,consent_completed_at) VALUES (?,?,?,?)""",
+            ("recovery-user", "2026-10-19", "2026-10-20T17:32:00+00:00", "2026-10-20T17:35:00+00:00"))
+        # The exact recovery cycle has completion without a separately recorded button visit.
+        cur.execute("""INSERT INTO gmail_renewal_outreach
+            (user_id,expiry_date,link_opened_at,consent_completed_at) VALUES (?,?,?,?)""",
+            ("recovery-user", "2026-10-20", None, "2026-10-20T17:40:00+00:00"))
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("uncertain-user", "uncertain@example.com", "google-uncertain", "America/New_York"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("uncertain-send", "uncertain-user", "gmail_renewal",
+            "email_1", "unknown", "uncertain-msg", "2026-10-30", "2026-10-20T17:00:00+00:00"))
+        conn.commit()
+    report = br._yesterday_renewal_plan(temp_db, datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc))
+    assert report["accepted"] == 1
+    assert report["delivered"] == 1
+    assert report["consent_completed"] == 1
+    assert report["button_visits"] == 0
+    assert report["items"] == []
+    assert "0 accepted" not in " ".join(_renewal_yesterday_lines(report))
+
+
+def test_yesterday_recap_counts_provider_failure_states_and_suppresses_empty_day(temp_db):
+    import business_report as br
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("sent-user", "sent@example.com", "google-sent", "America/New_York"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("sent-bounce", "sent-user", "gmail_renewal", "email_1",
+            "sent", "bounce-msg", "2026-10-30", "2026-10-20T14:00:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("bounce-msg", "email.bounced", "sent@example.com", "sent-user", "2026-10-20T14:01:00+00:00"))
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("failed-user", "failed@example.com", "google-failed", "America/New_York"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("failed-send", "failed-user", "gmail_renewal", "email_1",
+            "sent", "failed-msg", "2026-10-30", "2026-10-20T15:00:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("failed-msg", "email.failed", "failed@example.com", "failed-user", "2026-10-20T15:01:00+00:00"))
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("tracking-user", "tracking@example.com", "google-tracking", "America/New_York"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("tracking-send", "tracking-user", "gmail_renewal", "email_1",
+            "sent", "tracking-msg", "2026-10-30", "2026-10-20T16:00:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("tracking-msg", "email.opened", "tracking@example.com", "tracking-user", "2026-10-20T16:01:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at) VALUES (?,?,?,?,?)",
+                    ("tracking-msg", "email.clicked", "tracking@example.com", "tracking-user", "2026-10-20T16:02:00+00:00"))
+        conn.commit()
+    report = br._yesterday_renewal_plan(temp_db, datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc))
+    assert report["bounced"] == 1
+    assert report["provider_failed"] == 1
+    assert report["provider_unknown"] == 1
+    assert "1 bounced" in " ".join(_renewal_yesterday_lines(report))
+    assert "1 provider failed" in " ".join(_renewal_yesterday_lines(report))
+
+    empty = br._yesterday_renewal_plan(temp_db, datetime(2026, 10, 23, 13, 0, tzinfo=timezone.utc))
+    assert _renewal_yesterday_lines(empty) == []
+
+
+def test_yesterday_recap_marks_missing_timezone_uncertain_and_ignores_future_sent_event(temp_db):
+    import business_report as br
+    with temp_db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO users (id,email,google_id,timezone) VALUES (?,?,?,?)",
+                    ("local-user", "local@example.com", "google-local", "America/New_York"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("local-send", "local-user", "gmail_renewal", "email_1",
+            "sent", "local-msg", "2026-10-30", "2026-10-20T15:00:00+00:00"))
+        cur.execute("INSERT INTO email_events (resend_message_id,event_type,recipient_email,user_id,occurred_at,received_at) VALUES (?,?,?,?,?,?)",
+                    ("local-msg", "email.sent", "local@example.com", "local-user",
+                     "2026-10-21T14:00:00+00:00", "2026-10-21T14:00:00+00:00"))
+        cur.execute("""INSERT INTO lifecycle_sends
+            (id,user_id,campaign,step,send_status,provider_message_id,episode_id,created_at)
+            VALUES (?,?,?,?,?,?,?,?)""", ("orphan-send", "missing-user", "gmail_renewal", "email_1",
+            "sent", "orphan-msg", "2026-10-30", "2026-10-20T15:00:00+00:00"))
+        conn.commit()
+    report = br._yesterday_renewal_plan(temp_db, datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc))
+    assert report["status"] == "partial"
+    assert report["accepted"] == 1
+    assert report["unclassified"] == 1
+    assert report["delivered"] == 0
+    assert "could not place 1 send attempt" in " ".join(_renewal_yesterday_lines(report))
+
+
+def test_yesterday_recap_does_not_hide_a_failed_missed_send_check(temp_db, monkeypatch):
+    import business_report as br
+    monkeypatch.setattr(br, "_renewal_plan_for_day", lambda *a, **kw:
+                        {"status": "unavailable", "items": []})
+    report = br._yesterday_renewal_plan(temp_db, datetime(2026, 10, 21, 13, tzinfo=timezone.utc))
+    assert report["accepted"] == 0
+    assert report["projection_status"] == "unavailable"
+    assert "couldn't check whether any renewal emails were due but missed" in " ".join(
+        _renewal_yesterday_lines(report)).lower()
+
+
 def test_report_fails_closed_when_preview_cannot_be_read(monkeypatch):
     def broken(db, target_day, *, now):
         raise RuntimeError("database unavailable")
@@ -288,3 +488,41 @@ def test_access_watch_snapshot_date_is_the_run_day_in_eastern_time(monkeypatch):
                         SimpleNamespace(renewal_risk_roster=lambda *a, **kw: []))
     roster = _renewal_risk_roster(object(), datetime(2026, 10, 21, 1, tzinfo=timezone.utc))
     assert roster["observed_date"] == "2026-10-20"
+
+
+def test_roster_reads_in_groups_with_send_history_and_letter_reminder():
+    """Shaped like the Oct 31, 2026 note: sixty flat lines nobody could read."""
+    from business_report import _renewal_risk_lines
+    roster = {"status": "available", "observed_date": "2026-11-01", "items": [
+        {"customer_name": "Neha", "email": "neha@example.com", "status": "planned", "stage": 3,
+         "deadline": "2026-11-02", "deadline_source": "google_notice",
+         "local_send_at": "2026-11-01T10:00:00-05:00", "timezone": "America/New_York",
+         "opened": True, "clicked": False, "fresh_google_consent": False,
+         "sent_days": {1: "2026-10-06", 2: "2026-10-20"}},
+        {"customer_name": "Dani", "email": "dani@example.com", "status": "needs_attention",
+         "deadline": "2026-10-29", "deadline_source": "recovery", "stage": 1,
+         "hold_reason": "service_not_active", "opened": None, "clicked": None,
+         "fresh_google_consent": False},
+        {"customer_name": "Alix", "email": "alix@example.com", "status": "needs_attention",
+         "deadline": "2026-10-31", "deadline_source": "google_notice", "stage": 3,
+         "hold_reason": "deadline_passed", "opened": True, "clicked": True,
+         "fresh_google_consent": False, "sent_days": {1: "2026-10-05", 2: "2026-10-19"}},
+        {"customer_name": "Marisa", "email": "marisa@example.com", "status": "awaiting_check_in",
+         "deadline": "2026-11-22", "deadline_source": "google_notice",
+         "opened": False, "clicked": False, "fresh_google_consent": False, "sent_days": {}},
+        {"customer_name": "Far", "email": "far@example.com", "status": "awaiting_check_in",
+         "deadline": "2027-04-09", "deadline_source": "consent_estimate", "sent_days": {}},
+    ]}
+    lines = _renewal_risk_lines(roster)
+    text = "\n".join(lines)
+    assert lines.index("Deadline inside two weeks (1):") < lines.index("Cut off from Gmail now (1):") \
+        < lines.index("Needs a person (1):") < lines.index("Deadline 15 to 30 days out (1):")
+    assert "Neha (neha@example.com): Google deadline 2026-11-02" in text
+    assert "emails sent: 1 on Oct 6, 2 on Oct 20; reminder in every briefing." in text
+    assert "Dani (dani@example.com): Gmail disconnected on 2026-10-29" in text
+    assert "not a current customer" in text
+    assert ("Alix (alix@example.com): Google deadline 2026-10-31; needs attention: the deadline passed "
+            "with no final reminder sent; the reconnect letter and personal help take over") in text
+    assert "Marisa (marisa@example.com): Google deadline 2026-11-22" in text
+    assert "no reminder email sent yet" in text
+    assert "far@example.com" not in text

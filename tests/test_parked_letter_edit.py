@@ -39,6 +39,13 @@ def _freeze_reason(release_at='2026-09-02T23:01:00+00:00'):
     return flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
 
 
+# The build clock is today, like _day(): a fixed 2026-09-02 clock put _day(4)
+# past that build's 60-day window on 2026-10-29 and the row stopped rendering.
+def _build_clock():
+    return datetime.combine(_dt.date.today(), datetime.min.time(),
+                            tzinfo=timezone.utc).replace(hour=14, minute=5)
+
+
 def _day(offset):
     return (_dt.date.today() + _dt.timedelta(days=offset)).isoformat()
 
@@ -78,8 +85,7 @@ def _park(db, email='becky@example.com', parsed=None, save=True):
         subject='Briefing', text_body='t', recipients=json.dumps([email]))
     if save:
         ple.save_rows(hold_id, parsed or _parsed(), 7, [email],
-                      now_local=datetime(2026, 9, 2, 14, 5,
-                                         tzinfo=timezone.utc).isoformat())
+                      now_local=_build_clock().isoformat())
     return uid, hold_id
 
 
@@ -304,7 +310,7 @@ def test_rerender_uses_the_build_clock_not_now(db):
         ple.rerender(db, db.get_held_digest(hold_id), ple.load_rows(hold_id))
     finally:
         digest_sender.DigestSender.generate_and_send = orig
-    assert seen['clock'] == datetime(2026, 9, 2, 14, 5, tzinfo=timezone.utc)
+    assert seen['clock'] == _build_clock()
     assert seen['no_model'] is True and seen['read_only'] is True
 
 

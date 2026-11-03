@@ -7204,7 +7204,33 @@ class Database:
         if bool(row[0]):
             return True
         user = self.get_user(user_id)
-        return bool(user and complimentary.is_complimentary(user.get('email')))
+        if user and complimentary.is_complimentary(user.get('email')):
+            return True
+        from outreach_service import read_current_reader_service
+        return read_current_reader_service(self, user)
+
+    def has_recent_ordinary_briefing(self, user_id: str, days: int = 14) -> bool:
+        """We handed the email provider an ordinary briefing for this family
+        inside the window. That is what being served looks like from here,
+        whatever the billing row says (Alix 2026-11-01: warn every family we
+        actually serve; eleven families getting letters daily were held as
+        "service is not active"). The provider's delivered event is NOT
+        required: a webhook that lags or mismatches must not hide a
+        customer from the warning. Hand-built, preview and shadow rows
+        carry a non-ordinary digest_state and do not count."""
+        from outreach_service import ORDINARY_DIGEST_STATES
+        since = (datetime.utcnow() - timedelta(days=max(1, int(days)))).isoformat()
+        states = tuple(sorted(ORDINARY_DIGEST_STATES))
+        marks = ','.join('?' * len(states))
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""SELECT 1 FROM digest_history
+                     WHERE user_id = ? AND resend_message_id IS NOT NULL
+                       AND datetime(sent_at) >= datetime(?)
+                       AND datetime(sent_at) <= datetime('now', '+1 day')
+                       AND (digest_state IS NULL OR digest_state IN ({marks}))
+                     LIMIT 1""", (user_id, since, *states)).fetchone()
+        return row is not None
 
     def find_gmail_renewal_send(self, user_id: str, step: str,
                               expiry_date: str) -> Optional[Dict]:
@@ -7235,17 +7261,25 @@ class Database:
                 "ORDER BY created_at DESC LIMIT 1", (user_id,)).fetchone()
             return dict(row) if row else None
 
-    def gmail_renewal_engagement(self, user_id: str, expiry_date: str) -> Dict:
-        """Reported open and button visit for this outreach cycle only."""
+    def gmail_renewal_engagement(self, user_id: str, expiry_date: str, *,
+                               campaign: str = 'gmail_renewal', episode_id: str = None) -> Dict:
+        """Provider open for one exact campaign/episode, plus attributable button visits.
+
+        Recovery receipts use the full reauth timestamp as their episode key.
+        Date-only signed visit markers cannot prove a recovery episode, so their
+        recovery value is unknown rather than an inferred button visit.
+        """
         with self._connection() as conn:
             row = conn.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM lifecycle_sends s JOIN email_events e
                       ON e.resend_message_id = s.provider_message_id
-                    WHERE s.user_id = ? AND s.campaign = 'gmail_renewal'
+                    WHERE s.user_id = ? AND s.campaign = ?
                       AND s.episode_id = ? AND e.event_type = 'email.opened'
                 )
-            """, (user_id, expiry_date)).fetchone()
+            """, (user_id, campaign, episode_id if episode_id is not None else expiry_date)).fetchone()
+        if campaign != 'gmail_renewal':
+            return {'opened': bool(row[0]), 'clicked': None}
         outreach = self.get_gmail_renewal_outreach(user_id, expiry_date)
         notice = self.get_gmail_renewal_cycle(user_id, expiry_date)
         return {'opened': bool(row[0]),
@@ -12310,11 +12344,14 @@ class Database:
         opens_count incremented. Lookup is by resend_message_id when
         present, else by recipient_email + sent_at within 7 days.
 
-        Returns {'inserted': bool, 'matched_digest_history_id': str|None}.
+        Valid events return saved=True only after durable save or confirmed
+        duplicate. A failed save returns saved=False and must be retried.
+        The event and first-open counter update commit together.
         """
         out = {'inserted': False, 'matched_digest_history_id': None}
         if not resend_event_id or not event_type:
             return out
+        out['saved'] = False
 
         # Match to digest_history row, prefer message_id then email window.
         digest_history_id = None
@@ -12349,31 +12386,32 @@ class Database:
                     if row:
                         digest_history_id = row['id']
                         user_id = row['user_id']
-        except Exception as e:
-            print(f"[email_event] match failed: {e}")
+        except Exception:
+            # Database exceptions may contain bound recipient/payload values.
+            print("[email_event] digest lookup failed; event not saved")
+            return out
 
         try:
             with self._connection() as conn:
                 cur = conn.cursor()
                 cur.execute(
-                    """INSERT OR IGNORE INTO email_events
+                    """INSERT INTO email_events
                        (resend_event_id, resend_message_id, event_type,
                         recipient_email, digest_history_id, user_id,
                         user_agent, occurred_at, raw_payload)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(resend_event_id) DO NOTHING""",
                     (resend_event_id, resend_message_id, event_type,
                      (recipient_email or '').lower() or None,
                      digest_history_id, user_id,
                      (user_agent or '')[:500] or None,
                      occurred_at, (raw_payload or '')[:4000] or None),
                 )
-                if cur.rowcount > 0:
-                    out['inserted'] = True
-                conn.commit()
+                inserted = cur.rowcount > 0
 
                 # Denormalize first-open onto digest_history for fast
                 # per-customer reads on /admin without join.
-                if out['inserted'] and event_type == 'email.opened' and digest_history_id:
+                if inserted and event_type == 'email.opened' and digest_history_id:
                     cur.execute(
                         """UPDATE digest_history
                            SET opens_count = COALESCE(opens_count, 0) + 1,
@@ -12381,9 +12419,10 @@ class Database:
                            WHERE id = ?""",
                         (occurred_at, digest_history_id),
                     )
-                    conn.commit()
-        except Exception as e:
-            print(f"[email_event] insert failed: {e}")
+            out['inserted'] = inserted
+            out['saved'] = True
+        except Exception:
+            print("[email_event] save failed; event not saved")
 
         out['matched_digest_history_id'] = digest_history_id
         return out
@@ -17397,6 +17436,24 @@ class Database:
             print(f"[DB] count_digest_history failed: {e}")
             return None
 
+    def count_digest_history_since(self, days: int):
+        """{user_id: delivered letters} over the last `days` days, for users
+        with at least one. Built 2026-11-01 for the verified reader's pick of
+        the busiest families. digest_history rows are letters that were
+        delivered (held letters live in held_digests). Fail-soft: None on any
+        error."""
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))
+                      ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT user_id, COUNT(*) FROM digest_history "
+                    "WHERE sent_at >= ? GROUP BY user_id", (cutoff,)).fetchall()
+            return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history_since failed: {e}")
+            return None
+
     def has_digest_history_for_any(self, user_ids) -> bool:
         """True iff ANY of these user_ids has ever had a digest_history row.
         Household version of has_digest_history -- built 2026-09-09 for
@@ -19827,15 +19884,17 @@ class Database:
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per
-        episode). Eligible: active, reauth_required_at set, reauth_email_sent_at
-        NULL. Fail-safe -> []."""
+        episode). Eligible: active, service not stopped, reauth_required_at set,
+        reauth_email_sent_at NULL. Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone, google_id FROM users
+                    SELECT id, email, display_name, timezone, google_id,
+                           digests_stopped_at FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
                 """)
@@ -19845,8 +19904,8 @@ class Database:
             return []
 
     def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user, including those who already
-        received reconnect email 1. Used by the 3-email money-protection
+        """Paused active users whose service is not stopped, including those
+        who already received reconnect email 1. Used by the money-protection
         sequence to send emails 2 and 3. Fail-safe -> []."""
         try:
             with self._connection() as conn:
@@ -19856,9 +19915,10 @@ class Database:
                     SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
-                           reauth_email_sent_at
+                           reauth_email_sent_at, digests_stopped_at
                     FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                 """)
                 return [dict(row) for row in cursor.fetchall()]

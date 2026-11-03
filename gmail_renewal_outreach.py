@@ -14,6 +14,14 @@ from gmail_renewal_tracking import six_month_date
 
 
 CAMPAIGN = 'gmail_renewal'
+# Alix 2026-11-01 ("please fix the email 2 14-day rule"): the second
+# warning used to wait 14 days after the first, so a family whose first
+# warning went out late (the campaign only switched on Oct 20) never got
+# the second at all and jumped to the two-day final. Now the second goes
+# about two weeks before the deadline and never sooner than SECOND_GAP_DAYS
+# after the first; an overdue estimate's follow-ups are a week apart.
+SECOND_GAP_DAYS = 3
+ESTIMATE_FOLLOWUP_GAP_DAYS = 7
 RECOVERY_CAMPAIGN = 'gmail_renewal_recovery'
 SEND_MINUTE_LIMIT = 10
 
@@ -175,8 +183,40 @@ def _renewal_send(db, user_id, stage, expiry):
     return db.get_lifecycle_send(user_id, CAMPAIGN, f'email_{stage}', expiry.isoformat())
 
 
+SERVED_WINDOW_DAYS = 14
+FINAL_DAYS_BEFORE = 2
+
+
+def _served(db, user):
+    """Do we serve this family? The billing row says yes, or we mailed them
+    an ordinary briefing in the last two weeks (Alix 2026-11-01: eleven
+    families getting a letter every day were held as "service is not
+    active" because their trial row had lapsed while enforcement is off).
+    A family we send letters to is a family whose Gmail dying matters."""
+    if db.has_continuing_service_for_outreach(user['id']):
+        return True
+    recent = getattr(db, 'has_recent_ordinary_briefing', None)
+    if recent is None:
+        return False
+    try:
+        return bool(recent(user['id'], SERVED_WINDOW_DAYS))
+    except Exception as exc:                    # noqa: BLE001
+        print(f'[GmailRenewal] recent-briefing read failed for {user.get("id")}: {exc}')
+        return False
+
+
 def _stage_for_day(db, user, expiry, source, target_day):
-    """One outstanding stage, with gaps measured from actual sends."""
+    """One outstanding stage, with gaps measured from actual sends.
+
+    Weekdays only (Alix 2026-11-01: "it shouldn't send on a weekend; these
+    emails should've sent on Thursday or Friday"). Before this the final
+    was computed as deadline-2 and then pushed LATER to the next weekday,
+    so a Sunday deadline (Nov 1) got Monday, after the deadline, which then
+    read as "needs review" and never went. Now a final that lands on a
+    weekend moves EARLIER, to the last weekday on or before it, and never
+    later than the last weekday on or before the deadline. A deadline that
+    passed with no final sent is reported as such; the reconnect letter and
+    personal help take over from there."""
     if next_business_day(target_day) != target_day:
         return None, None
     first = _renewal_send(db, user['id'], 1, expiry)
@@ -191,34 +231,57 @@ def _stage_for_day(db, user, expiry, source, target_day):
     for record in [first, *records.values()]:
         if record and record.get('send_status') == 'sent' and _local_sent_day(record, zone) == target_day:
             return None, None
+    second = records[2]
+    third = records[3]
+    second_sent = bool(second and second.get('send_status') == 'sent' and second.get('provider_message_id'))
+    third_sent = bool(third and third.get('send_status') == 'sent')
     if expiry < target_day:
         if source in ('signup_estimate', 'consent_estimate'):
-            second = records[2]
-            third = records[3]
-            if third and third.get('send_status') == 'sent':
+            if third_sent:
                 return None, 'personal_help_needed'
-            if second and second.get('send_status') == 'sent' and second.get('provider_message_id'):
+            if second_sent:
                 second_day = _local_sent_day(second, zone)
                 if second_day is None:
                     return 3, 'first_send_time_unknown'
-                final_day = next_business_day(second_day + timedelta(days=14))
+                final_day = next_business_day(second_day + timedelta(days=ESTIMATE_FOLLOWUP_GAP_DAYS))
                 return (3, None) if target_day >= final_day else (None, None)
-            followup_day = next_business_day(first_day + timedelta(days=14))
+            followup_day = next_business_day(first_day + timedelta(days=ESTIMATE_FOLLOWUP_GAP_DAYS))
             return (2, None) if target_day >= followup_day else (None, None)
-        return 3, 'deadline_needs_review'
-    final_day = _send_day(expiry, 3)
-    second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=14)))
-    second = records[2]
-    second_sent = bool(second and second.get('send_status') == 'sent' and second.get('provider_message_id'))
-    # If there is no room for two spaced reminders, go straight to the final.
-    if not second_sent and target_day < final_day and second_day <= final_day - timedelta(days=2):
-        if target_day >= second_day:
-            return 2, None
+        if third_sent:
+            return None, None
+        if second_sent:
+            second_day = _local_sent_day(second, zone)
+            if second_day and second_day >= previous_business_day(expiry - timedelta(days=FINAL_DAYS_BEFORE)):
+                # The second went inside the final window: it was the final word.
+                return None, None
+        return 3, 'deadline_passed'
+    if third_sent:
         return None, None
+    # The last weekday on or before the deadline is the latest a final may go;
+    # the planned final is two days before the deadline, moved earlier to a
+    # weekday when it lands on one.
+    latest_final = previous_business_day(expiry)
+    planned_final = previous_business_day(expiry - timedelta(days=FINAL_DAYS_BEFORE))
+    second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=SECOND_GAP_DAYS)))
+    # If there is no room for two spaced reminders, go straight to the final.
+    if not second_sent and target_day < planned_final and second_day <= planned_final - timedelta(days=2):
+        return (2, None) if target_day >= second_day else (None, None)
     last_day = _local_sent_day(second, zone) if second_sent else first_day
     if last_day is None:
         return 3, 'first_send_time_unknown'
-    final_day = next_business_day(max(final_day, last_day + timedelta(days=2)))
+    # Two clear days after the last reminder when the deadline allows; else
+    # the next weekday after it, as long as that is still before the deadline.
+    final_day = max(planned_final, next_business_day(last_day + timedelta(days=2)))
+    if final_day > latest_final:
+        if source in ('signup_estimate', 'consent_estimate'):
+            # A guessed deadline earns no squeeze; the unhurried week-apart
+            # follow-ups take over once the guess has passed.
+            return None, None
+        final_day = next_business_day(last_day + timedelta(days=1))
+    if final_day > latest_final:
+        # The last reminder went on the last weekday before the deadline:
+        # it was the final word. Nothing else to send this cycle.
+        return None, None
     if target_day >= final_day:
         return 3, None
     return None, None
@@ -245,31 +308,37 @@ def _reason(db, user, expiry, stage, now):
             or not user.get('google_id') or
             str(user.get('google_id')).startswith('pending:')):
         return 'inactive_or_not_onboarded'
-    if user.get('email_unsubscribed_at') or db.is_email_suppressed(user['email']):
+    # A marketing opt-out does not stop this mail (Alix 2026-11-01): the
+    # access warning is a service notice about the briefing she pays for,
+    # the same class as a billing notice. A suppressed ADDRESS (bounce,
+    # complaint, explicit address opt-out) still holds.
+    if db.is_email_suppressed(user['email']):
         return 'opted_out_or_suppressed'
     if user.get('reauth_required_at') or user.get('digests_stopped_at'):
         return 'gmail_disconnected_or_service_stopped'
     tokens = db.get_user_tokens(user['id'])
     if not tokens or not tokens.get('refresh_token'):
         return 'gmail_not_connected'
-    if not db.has_continuing_service_for_outreach(user['id']):
+    if not _served(db, user):
         return 'service_not_active'
+    # A family with no briefing ever delivered has nothing to lose yet. A
+    # family whose last briefing is older than 30 days (a vacation pause)
+    # used to be skipped too; Alix 2026-11-01: a paused family still owns
+    # a working connection and still loses it on the deadline, so warn her.
     last = db.get_last_delivered_digest_snapshot(user['id'])
     if not last or not last.get('sent_at'):
         return 'no_delivered_briefing'
-    try:
-        sent_at = datetime.fromisoformat(str(last['sent_at']).replace('Z', '+00:00'))
-        if sent_at.tzinfo is None:
-            sent_at = sent_at.replace(tzinfo=timezone.utc)
-        if now - sent_at.astimezone(timezone.utc) > timedelta(days=30):
-            return 'no_recent_delivered_briefing'
-    except (TypeError, ValueError):
-        return 'unreadable_briefing_time'
     notice = db.get_gmail_renewal_cycle(user['id'], expiry.isoformat())
     outreach = db.get_gmail_renewal_outreach(user['id'], expiry.isoformat())
     if (notice and notice.get('consent_completed_at') or
             outreach and outreach.get('consent_completed_at')):
         return 'renewal_completed'
+    # The deadline passed and a live letter was still built from the inbox:
+    # that is what a renewal through Google's own email looks like from
+    # here (renewal_banner.py). No more reminders for this cycle.
+    from renewal_banner import observed_working
+    if observed_working(db, user['id'], expiry.isoformat()):
+        return 'renewal_observed'
     if record and record.get('send_status') == 'sent':
         return ('already_sent' if record.get('provider_message_id')
                 else 'send_needs_review')
@@ -299,14 +368,16 @@ def _recovery_state(db, user, target_day, now):
     elif (not user.get('is_active') or not user.get('onboarding_complete') or
           not user.get('google_id') or str(user.get('google_id')).startswith('pending:')):
         reason = 'inactive_or_not_onboarded'
-    elif user.get('email_unsubscribed_at') or db.is_email_suppressed(user['email']):
+    elif db.is_email_suppressed(user['email']):
+        # Service notice: a marketing opt-out does not hold it (2026-11-01).
         reason = 'opted_out_or_suppressed'
-    elif not db.has_continuing_service_for_outreach(user['id']):
+    elif not _served(db, user):
         reason = 'service_not_active'
     elif not auto_send_enabled():
         reason = 'automation_disabled'
     evidence = db.get_gmail_renewal_outreach(user['id'], event_day.isoformat()) or {}
-    engagement = db.gmail_renewal_engagement(user['id'], event_day.isoformat())
+    engagement = db.gmail_renewal_engagement(
+        user['id'], event_day.isoformat(), campaign=RECOVERY_CAMPAIGN, episode_id=episode)
     completed = _timestamp(evidence.get('consent_completed_at'))
     if completed and completed >= event:
         reason = 'renewal_completed'
@@ -345,7 +416,7 @@ def _recovery_state(db, user, target_day, now):
             'deadline': event_day.isoformat(), 'episode_id': episode,
             'fresh_google_consent': bool(completed and completed >= event),
             'opened': engagement['opened'],
-            'clicked': bool(evidence.get('link_opened_at')),
+            'clicked': engagement['clicked'],
             'due_today': bool(stage and target_day >= due and next_business_day(target_day) == target_day)}
 
 
@@ -423,6 +494,28 @@ def preview_renewal_sends(db, target_day, *, now=None):
     return sorted(rows, key=lambda row: (row['local_send_at'] or '', row['email']))
 
 
+def _sent_days(db, user, expiry, zone):
+    """Which reminders this cycle actually went, by local day: {1: 'YYYY-MM-DD'}."""
+    out = {}
+    for stage in (1, 2, 3):
+        try:
+            record = _renewal_send(db, user['id'], stage, expiry)
+        except Exception:                       # noqa: BLE001
+            record = None
+        if record and record.get('send_status') == 'sent' and record.get('provider_message_id'):
+            day = _local_sent_day(record, zone or timezone.utc)
+            out[stage] = day.isoformat() if day else 'day unknown'
+    try:
+        from gmail_renewal_text import _record as _text_record
+        text = _text_record(db, user['id'], expiry)
+    except Exception:                           # noqa: BLE001
+        text = None
+    if text and text.get('send_status') == 'sent':
+        day = _local_sent_day(text, zone or timezone.utc)
+        out['text'] = day.isoformat() if day else 'day unknown'
+    return out
+
+
 def renewal_risk_roster(db, *, now=None):
     """Persistent coverage view, including accounts whose due day has passed.
 
@@ -456,28 +549,36 @@ def renewal_risk_roster(db, *, now=None):
                                       'needs_attention' if recovery['hold_reason'] else 'planned')
                 rows.append(recovery)
                 continue
-            if not db.has_continuing_service_for_outreach(user['id']):
-                row['hold_reason'] = 'service_not_active'
-                rows.append(row)
-                continue
             zone = ZoneInfo(user['timezone']) if user.get('timezone') else None
             day = now.astimezone(zone).date() if zone else now.date()
             expiry, source = _deadline_for(user, cycles, day, grants)
+            if expiry:
+                row.update(deadline=expiry.isoformat(), deadline_source=source,
+                           sent_days=_sent_days(db, user, expiry, zone))
+            if not _served(db, user):
+                row['hold_reason'] = 'service_not_active'
+                rows.append(row)
+                continue
             if not expiry:
                 row['deadline_source'] = source
                 row['hold_reason'] = source if source == 'grant_duration_unknown' else 'deadline_unknown'
                 row['fresh_google_consent'] = bool(source == 'grant_duration_unknown')
                 rows.append(row)
                 continue
-            row.update(deadline=expiry.isoformat(), deadline_source=source)
             notice = db.get_gmail_renewal_cycle(user['id'], expiry.isoformat()) or {}
             outreach = db.get_gmail_renewal_outreach(user['id'], expiry.isoformat()) or {}
             engagement = db.gmail_renewal_engagement(user['id'], expiry.isoformat())
             completed = bool(notice.get('consent_completed_at') or outreach.get('consent_completed_at'))
             row.update(opened=engagement['opened'], clicked=engagement['clicked'],
                        fresh_google_consent=completed)
+            from renewal_banner import observed_working
             if completed:
                 row.update(status='consent_observed', hold_reason='renewal_completed')
+            elif observed_working(db, user['id'], expiry.isoformat()):
+                # Deadline passed, inbox still reads: renewed through
+                # Google's own email. Not a bound callback, so the consent
+                # column stays False; the case is closed, not open.
+                row.update(status='consent_observed', hold_reason='renewal_observed')
             elif not zone:
                 row['hold_reason'] = 'missing_email_or_timezone'
             else:
@@ -491,7 +592,8 @@ def renewal_risk_roster(db, *, now=None):
                 # uncertain estimated timing in the operational queue.
                 reason = reason or timing_hold
                 if not reason and expiry < day:
-                    reason = 'expired_estimate' if source == 'signup_estimate' else 'deadline_passed'
+                    reason = ('expired_estimate' if source in ('signup_estimate', 'consent_estimate')
+                              else 'deadline_passed')
                 if not reason and source == 'consent_estimate':
                     reason = 'grant_duration_unknown'
                 row.update(stage=stage, hold_reason=reason,
@@ -554,6 +656,7 @@ def send_due_renewals(db=None, *, now=None):
         episode = row.get('episode_id') if recovery else row['deadline']
         step = f"recovery_{row['stage']}" if recovery else f"email_{row['stage']}"
         claim_time = None
+        reservation = None
         try:
             current_user = db.get_user(user['id'])
             if recovery:
@@ -571,7 +674,14 @@ def send_due_renewals(db=None, *, now=None):
             if reason:
                 held += 1
                 continue
+            from gmail_access_delivery import claim_access_send, finish_access_send
+            reservation = claim_access_send(db, user_id=user['id'], episode_id=episode,
+                attempt_id=f"{campaign}:{user['id']}:{episode}:{step}", now=now)
+            if not reservation:
+                held += 1
+                continue
             if not db.create_gmail_renewal_outreach(user['id'], row['deadline']):
+                finish_access_send(db, reservation, 'cancelled')
                 held += 1
                 continue
             claim_time = now.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
@@ -582,6 +692,7 @@ def send_due_renewals(db=None, *, now=None):
                 eligibility=row['deadline_source'], send_status='claimed',
                 created_at=claim_time)
             if not claimed:
+                finish_access_send(db, reservation, 'cancelled')
                 held += 1
                 continue
             from email_service import (build_gmail_renewal_outreach_email,
@@ -616,11 +727,17 @@ def send_due_renewals(db=None, *, now=None):
                              readback.get('send_status') == status and
                              (not message_id or
                               readback.get('provider_message_id') == message_id))
+            shared_saved = finish_access_send(db, reservation, status if confirmed else 'unknown',
+                provider_message_id=message_id)
+            confirmed = confirmed and shared_saved
             sent += status == 'sent' and confirmed
             held += status != 'sent' or not confirmed
             if not confirmed:
                 print(f"[GmailRenewal] receipt not durably saved for {user['id']}")
         except Exception as exc:
+            if reservation:
+                from gmail_access_delivery import finish_access_send
+                finish_access_send(db, reservation, 'unknown')
             # Resend may have accepted a request before the exception.
             # Never retry blindly; surface the ambiguous claim for review.
             if claim_time:
@@ -636,6 +753,13 @@ def scheduled_send():
     result = send_due_renewals()
     if result['sent'] or result['held']:
         print(f"[GmailRenewal] sent={result['sent']} held={result['held']}")
+    try:
+        from gmail_renewal_text import send_due_texts
+        texts = send_due_texts()
+        if texts['sent'] or texts['held']:
+            print(f"[GmailRenewal] texts sent={texts['sent']} held={texts['held']}")
+    except Exception as exc:                    # noqa: BLE001
+        print(f"[GmailRenewal] text pass failed open: {type(exc).__name__}: {exc}")
 
 
 def reconcile_prior_email_1(db, *, user_id, expiry_date, provider_message_id,
