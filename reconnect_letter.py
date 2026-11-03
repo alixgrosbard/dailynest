@@ -88,14 +88,57 @@ def lapse_day(user):
         return None
 
 
-def notice(user, base_url='https://dailynest.io'):
+# Alix 2026-11-02: the letter keeps going however long the lapse lasts
+# ("dont do it after a week"), and the block on top gets firmer with time.
+# Three wordings, picked by how many days the inbox has been unreadable;
+# the day named is the lapse day on the record, never a guess.
+WEEK_TWO_DAYS = 7
+WEEK_THREE_DAYS = 14
+
+
+def stage(user, today_iso=None):
+    """0 (first week), 1 (second week) or 2 (third week on) since the lapse."""
+    lapsed = lapse_day(user)
+    if not lapsed:
+        return 0
+    try:
+        today = date.fromisoformat(str(today_iso or _local_today(user))[:10])
+    except ValueError:
+        return 0
+    days = (today - lapsed).days
+    if days >= WEEK_THREE_DAYS:
+        return 2
+    if days >= WEEK_TWO_DAYS:
+        return 1
+    return 0
+
+
+def _wording(stage_no, lapsed):
+    day = lapsed.strftime('%b %-d') if lapsed else ''
+    if stage_no == 2 and day:
+        return ('This briefing is running on old information.',
+                f"We haven't been able to read your inbox since {day}, so "
+                'new events and to-dos are missing. Reauthorize Gmail to '
+                'get them back.')
+    if stage_no >= 1 and day:
+        return ("Still can't see your inbox.",
+                f'This briefing only has what we saved before {day}. '
+                "Anything new since then isn't in it.")
+    return ("We can't see your inbox to include new events & to-dos.",
+            'Reauthorize Gmail access to keep DailyNest emails coming.')
+
+
+def notice(user, base_url='https://dailynest.io', today_iso=None):
     """The block at the top of the letter. Dates only from the record."""
     from email_service import gmail_renewal_link
     url = gmail_renewal_link(str(user['id']), base_url=base_url)
     lapsed = lapse_day(user)
+    stage_no = stage(user, today_iso)
+    lead, body = _wording(stage_no, lapsed)
     return {
-        'lead': "We can't see your inbox to include new events & to-dos.",
-        'body': 'Reauthorize Gmail access to keep DailyNest emails coming.',
+        'lead': lead,
+        'body': body,
+        'stage': stage_no,
         'lapsed': lapsed.isoformat() if lapsed else '',
         'button': BUTTON,
         'url': url,
@@ -183,11 +226,18 @@ def send_after_pause(db, user_id, job_id=None, recipient_emails=None,
             print(f'[reconnect-letter] {email}: nothing saved to send; the '
                   f'reconnect email is the only word today')
             return False
+        # Every row came from this family's own store. The send path's
+        # account screen refuses any row that names no owner, and on
+        # 2026-11-02 that refused all five reconnect letters ("blocked 45
+        # item(s) from another account"). Stamp the owner the way the live
+        # path does, right before the sender sees the rows.
+        from account_boundary import carry_source_owner
+        parsed = carry_source_owner(str(user_id), parsed)
         from digest_sender import DigestSender
         sender = DigestSender(None, base_url, db, user_id=user_id)
         sender._oneshot_path = True
         sender._cached_user_email = email
-        sender._reconnect_notice = notice(user, base_url)
+        sender._reconnect_notice = notice(user, base_url, today_iso)
         try:
             lapsed = lapse_day(user)
             stamp = datetime.now(timezone.utc)
