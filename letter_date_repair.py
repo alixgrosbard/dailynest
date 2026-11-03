@@ -1,0 +1,614 @@
+"""Dates in a letter that its own email contradicts, repaired in code
+(GitHub issue 655).
+
+date_second_read.py (PR 647) fixes wrong dates a model flags and a quote
+proves. It never drops a row, and it cannot see these without a verdict:
+
+- A to-do whose own email gave a window that has already closed ("Raffle
+  Ticket Turn-In (Oct. 14-15) ... next Wednesday and Thursday") was printed
+  under the letter's own date. Closed window: the to-do leaves the letter.
+  Open window: it keeps its real first day and its last day.
+- A to-do whose email says "Due Oct. 15" sat on the letter's day, Oct 16.
+  Its deadline is the day the email cues. It is never dropped here: the
+  stale rule at render owns that.
+- An event written "Oct 18-19" shown without its last day, with a detail
+  line that invented "or 20".
+- A weekly class whose detail said "through Nov 8" while its email lists
+  Sundays to Dec 13.
+
+Everything here reads the clause of the row's OWN email that is about that
+row (date_second_read._units + _binds_row); one range per bound clause,
+never one range for a whole multi-item email. A row with no source id, or
+whose source is not in hand, is not touched. Nothing is kept between calls:
+the email lookup lives and dies inside one call, so one family's mail can
+never reach another family's letter. No flag: it only ever agrees with an
+email the family already received.
+"""
+import re
+from datetime import date, datetime, timedelta
+
+import date_second_read as dsr
+
+MAX_SPAN_DAYS = dsr.MAX_SPAN_DAYS
+MAX_HORIZON_DAYS = 400
+
+_CLOCK_SUFFIX_RE = re.compile(r'^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}')
+_THROUGH_RE = re.compile(
+    r'(?i)\b(?:through|thru)\s+'
+    r'(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|'
+    r'aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
+    r'\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b')
+_MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun',
+           'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
+# The number is a clock, not a day: "5 pm", "5:30", "5-7 pm", "5 to 7 pm".
+_NOT_A_DAY_AFTER_RE = re.compile(
+    r'(?i)^\s*(?:'
+    r':\d|[ap]\.?m\b'
+    r'|(?:-|–|—|\bto\b)\s*\d{1,2}(?:[:.]\d{2})?'
+    r'(?:\s*[ap]\.?m\b|\s+(?:in\s+the\s+)?(?:morning|afternoon|evening|night)\b)'
+    r')')
+# "5 and 7 pm" is a clock range. "20 and 7 pm" is still a day.
+_CLOCK_AND_RE = re.compile(
+    r'(?i)^\s*\band\b\s*\d{1,2}(?:[:.]\d{2})?'
+    r'(?:\s*[ap]\.?m\b|\s+(?:in\s+the\s+)?'
+    r'(?:morning|afternoon|evening|night)\b)')
+# Words that make the dates in front of them the to-do's own window
+# ("Turn-In (Oct. 14–15)"), not the event the to-do is about.
+_WINDOW_CUE_RE = re.compile(
+    r'(?i)\b(?:turn[\s-]?ins?|submit(?:ted)?|due|deadline|return(?:ed)?|'
+    r'drop[\s-]?offs?|hand[\s-]?ins?|bring|closes?|closing|rsvp|'
+    r'by|before|until|no\s+later\s+than)\b')
+# A day joined to the date in front of it: a bare day ("or 20", ", 17",
+# "-20") or a month and a day ("or Oct 20").
+_MONTH_ALT = (
+    r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|'
+    r'aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?')
+_TAIL_TOKEN_RE = re.compile(
+    r'(?i)\s*(?:,|\bor\b|\band\b|\bthrough\b|\bthru\b|&|/|-|–|—)'
+    r'\s*(?:(?:,|\bor\b|\band\b|&)\s*)?'
+    r'(?:(' + _MONTH_ALT + r')\.?\s+)?'
+    r'(\d{1,2})(?:st|nd|rd|th)?\b')
+# A time after the day. Any clock counts: "at 5 pm", "from 5 to 7 pm",
+# "until 6 pm", "between 5 and 7 pm", "5-7 pm", "by noon", "5 in the evening".
+# A bare "morning", "per", "for", or "at a time" is not a clock.
+_DAYPART = r'(?:morning|afternoon|evening|night)\b'
+_HOUR = r'\d{1,2}(?:[:.]\d{2})?'
+_AMPM = r'[ap]\.?m\b'
+_RANGE = r'(?:-|–|—|\bto\b|\band\b)'
+_AT_CLOCK = (
+    rf'(?:{_HOUR}(?:\s*{_AMPM})?(?:\s+(?:in\s+the\s+)?{_DAYPART})?'
+    rf'|noon\b|midnight\b)')
+_MARKED_CLOCK = (
+    rf'(?:{_HOUR}\s*{_RANGE}\s*{_HOUR}'
+    rf'(?:\s*{_AMPM}|\s+(?:in\s+the\s+)?{_DAYPART})'
+    rf'|{_HOUR}\s*{_AMPM}'
+    rf'|\d{{1,2}}[:.]\d{{2}}\b'
+    rf'|noon\b|midnight\b'
+    rf'|{_HOUR}\s+(?:in\s+the\s+)?{_DAYPART})')
+_AT_TIME_RE = re.compile(
+    r'(?i)^(?:'
+    rf'(?:at|@)\s+{_AT_CLOCK}'
+    r'|(?:from|by|until|till|til|starting|between)\b\s+'
+    rf'(?:at\s+{_AT_CLOCK}|{_MARKED_CLOCK})'
+    rf'|{_HOUR}\s*(?:-|–|—|\bto\b)\s*{_HOUR}'
+    rf'(?:\s*{_AMPM}|\s+(?:in\s+the\s+)?{_DAYPART})'
+    # The first hour was the day token: "5 to 7 pm", "5-7 pm".
+    rf'|(?:-|–|—|\bto\b)\s*{_HOUR}'
+    rf'(?:\s*{_AMPM}|\s+(?:in\s+the\s+)?{_DAYPART})'
+    rf'|{_HOUR}\s*{_AMPM}'
+    rf'|{_AMPM}'
+    r'|(?:noon|midnight)\b'
+    rf'|{_HOUR}\s+(?:in\s+the\s+)?{_DAYPART}'
+    rf'|(?:in\s+the\s+)?{_DAYPART}\s+at\s+{_HOUR}'
+    r')')
+
+
+# ------------------------------------------------------------ small helpers
+
+def _as_day(value):
+    if isinstance(value, datetime):
+        return value.date()
+    return value if isinstance(value, date) else None
+
+
+def _day(value):
+    return dsr._day_of(value)
+
+
+def _with_clock(old_value, new_day):
+    """The new day, keeping a clock the old value carried."""
+    old = str(old_value or '').strip()
+    if _CLOCK_SUFFIX_RE.match(old):
+        return new_day.isoformat() + old[10:]
+    return new_day.isoformat()
+
+
+def _is_curated(row):
+    try:
+        from curated_events import is_curated_row
+        return bool(is_curated_row(row))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def window_has_closed(row, today) -> bool:
+    """True only for a row whose own last day is strictly before today. A
+    deadline with no end_date is False: the 3-day stale grace stays for a
+    single past due date."""
+    try:
+        if not isinstance(row, dict) or _is_curated(row):
+            return False
+        today = _as_day(today)
+        if today is None:
+            return False
+        end = _day(row.get('end_date') or row.get('end_time'))
+        return bool(end is not None and end < today)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def action_range_suffix(row) -> str:
+    """' to Oct 15' when the to-do's last day is after its deadline day."""
+    try:
+        if not isinstance(row, dict):
+            return ''
+        start = _day(row.get('deadline'))
+        end = _day(row.get('end_date'))
+        if start is None or end is None or end <= start:
+            return ''
+        return ' to ' + end.strftime('%b %-d')
+    except Exception:  # noqa: BLE001
+        return ''
+
+
+def _hands_off(row, parent_fixed_ids):
+    if not isinstance(row, dict) or row.get('_check_hidden'):
+        return True
+    if id(row) in parent_fixed_ids:
+        return True
+    if _is_curated(row):
+        return True
+    marks = ' '.join(str(row.get(k) or '') for k in
+                     ('source', 'source_sender', 'source_subject')).lower()
+    if ('published school calendar' in marks or 'school_calendar' in marks
+            or row.get('_school_calendar') or row.get('_school_calendar_key')):
+        return True
+    return row.get('_source_backed_amendment_proof') is not None
+
+
+def _index_emails(emails):
+    by_id = {}
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        for key in ('gmail_id', 'id'):
+            gid = str(em.get(key) or '').strip()
+            if gid and gid not in by_id:
+                by_id[gid] = em
+    return by_id
+
+
+def _find_email(row, by_id, originals):
+    """The email THIS row cites, by its own source id and no other. The
+    in-window email wins; an original is used only when its id is the
+    row's and, where the row names a mailbox, the mailbox is too."""
+    gid = dsr._source_id(row)
+    if not gid or gid.startswith(dsr._LOCAL_PREFIXES):
+        return None
+    em = by_id.get(gid)
+    if isinstance(em, dict):
+        return em
+    mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+    found = []
+    for key, orig in (originals or {}).items():
+        if not isinstance(orig, dict):
+            continue
+        if isinstance(key, tuple):
+            key_gid = str(key[1]) if len(key) > 1 else ''
+            key_box = str(key[0] or '').strip()
+        else:
+            key_gid, key_box = str(key), ''
+        if key_gid != gid:
+            continue
+        if mailbox and key_box and key_box != mailbox:
+            continue
+        if not any(orig is f for f in found):
+            found.append(orig)
+    return found[0] if len(found) == 1 else None
+
+
+# --------------------------------------------------------- reading an email
+
+def _names_row(unit, row, kind, email_text):
+    """The strict bind, plus a subject line that names the thing when the
+    only words it lacks are action verbs another sentence of the same
+    email uses ("Bake Sale Forms (Due Oct. 15)" beside "Please submit the
+    bake sale forms."). A sibling (boys / girls, varsity / JV) still does
+    not match."""
+    if dsr._binds_row(unit, row, kind, email_text):
+        return True
+    inst = dsr._instance_tokens(row, kind)
+    if not inst:
+        return False
+    got = dsr._words(unit)
+    missing = [w for w in inst if not dsr._covered(w, got)]
+    if (not missing or not any(dsr._covered(w, got) for w in inst)
+            or not all(w in dsr._CONTINUATION_WORDS for w in missing)):
+        return False
+    return dsr._siblings(dsr._instance_text(row, kind)) == dsr._siblings(unit)
+
+
+def _deadlines(unit, row, email_text, anchor):
+    """Deadlines this clause cues for this to-do. The strict reader wins.
+    A subject line the strict reader cannot see, because the verb lives in
+    another sentence, still contributes the deadlines written on that line."""
+    found = dsr._cued_days_for(unit, row, 'action', email_text, anchor)
+    if found or dsr._binds_row(unit, row, 'action', email_text):
+        return found
+    if _names_row(unit, row, 'action', email_text):
+        return set(dsr._cued_days(unit, anchor))
+    return set()
+
+
+def _span_is_submission_window(unit, span, anchor):
+    """The range is when this to-do happens, not when the event does.
+
+    "Turn-In (Oct. 14–15)" is a window: a turn-in word sits in front of
+    the range, and no other deadline is named outside it. "Register for
+    fall camp October 24–25 by October 20" is not: October 20 is the
+    deadline, and the range is the camp."""
+    start, end = span
+    if any(d < start or d > end for d in dsr._cued_days(unit, anchor)):
+        return False
+    for hit in dsr.find_dates(unit, anchor=anchor):
+        if _day(hit.get('date')) != start:
+            continue
+        head = unit[:int(hit.get('start') or 0)]
+        return bool(_WINDOW_CUE_RE.search(head))
+    return False
+
+
+def _usable_spans(bound, parse_anchor, email_day, windows_only=False):
+    """Ranges in the bound clauses. A to-do keeps one only when the clause
+    presents it as that to-do's own submission window."""
+    spans = []
+    if email_day is None:
+        return spans
+    for unit in bound:
+        _days, rng = dsr._quote_days(unit, parse_anchor)
+        if rng is None:
+            continue
+        start, end = rng
+        if not (0 <= (end - start).days <= MAX_SPAN_DAYS and start >= email_day):
+            continue
+        if windows_only and not _span_is_submission_window(
+                unit, (start, end), parse_anchor):
+            continue
+        if (start, end) not in spans:
+            spans.append((start, end))
+    return spans
+
+
+def _unit_days(unit, anchor):
+    """Every day a unit states, both ends of its range included."""
+    days = set(dsr._sentence_days(unit, anchor) or [])
+    qdays, rng = dsr._quote_days(unit, anchor)
+    days.update(qdays)
+    if rng:
+        days.update(rng)
+    return days
+
+
+def _stated_days(units, anchor):
+    out = set()
+    for unit in units:
+        out |= _unit_days(unit, anchor)
+    return out
+
+
+def _tidy(text):
+    text = re.sub(r'[ \t]{2,}', ' ', text)
+    text = re.sub(r'\s+([,.;:!?])', r'\1', text)
+    return text.strip()
+
+
+def _followed_by_day_context(rest):
+    """True when the days are followed by nothing, the end of the
+    clause, or a time ("at 5 pm", "from 5 to 7 pm"). Anything else
+    is not a day."""
+    rest = re.sub(r'^[(\[]\s*', '', (rest or '').lstrip())
+    if not rest:
+        return True
+    if rest[0] in '.,;:!?':
+        rest = re.sub(r'^[.,;:!?)\]]+\s*', '', rest)
+        if not rest or rest[0].isupper():
+            return True
+    return bool(_AT_TIME_RE.match(rest))
+
+
+def _tail_is_another_day(match, after):
+    """True only when this number is positively a day.
+
+    The default is to keep it. It is a day only when it is joined with
+    "or", "and", a comma, a dash, or "through", and what follows is
+    nothing, the end of the clause, another day, or a time ("or 20",
+    "or 20 at 5 pm", "or 20 from 5 to 7 pm", "10, and 17"). "2 per
+    family", "2 for $10", "2 morning sessions", "1st grade", and
+    "2 water bottles" stay."""
+    phrase = (match.group(0) or '') + (after or '')
+    pos = 0
+    found = 0
+    while True:
+        token = _TAIL_TOKEN_RE.match(phrase, pos)
+        if not token:
+            break
+        found += 1
+        pos = token.end()
+    if not found:
+        return False
+    return _followed_by_day_context(phrase[pos:])
+
+
+def _tail_date(match, base):
+    """The day this tail names, or None when the number is not a day."""
+    day_n = int(match.group(2))
+    month_name = match.group(1)
+    if month_name:
+        month = _MONTHS.index(month_name[:3].lower()) + 1
+        year = base.year
+    else:
+        month, year = base.month, base.year
+    try:
+        tail = date(year, month, day_n)
+    except ValueError:
+        return None
+    if month_name and tail < base - timedelta(days=60):
+        try:
+            tail = date(year + 1, month, day_n)
+        except ValueError:
+            return None
+    return tail
+
+
+def _strip_unstated_tails(text, stated_md, anchor):
+    """Delete a day the email never wrote. A number stays unless it is
+    positively a day joined onto the date."""
+    text = str(text or '')
+    if not text:
+        return text
+    cuts = []
+    for hit in dsr.find_dates(text, anchor=anchor):
+        base = _day(hit.get('date'))
+        if base is None:
+            continue
+        pos = int(hit.get('start', 0)) + len(str(hit.get('raw') or ''))
+        while True:
+            m = _TAIL_TOKEN_RE.match(text, pos)
+            if not m:
+                break
+            # Judge this number with the rest of the list still attached,
+            # so "1st, 2nd, and 3rd grade" is kept whole or not at all.
+            if not _tail_is_another_day(m, text[m.end():]):
+                break
+            tail = _tail_date(m, base)
+            if tail is None:
+                break
+            if _NOT_A_DAY_AFTER_RE.match(text[m.end():]):
+                break
+            # "5 and 7 pm" — a clock hour, not a second day. A day past
+            # 12 ("or 20 and 7 pm") still comes off.
+            hour = int(m.group(2))
+            if 1 <= hour <= 12 and _CLOCK_AND_RE.match(text[m.end():]):
+                break
+            if (tail.month, tail.day) not in stated_md:
+                cuts.append((m.start(), m.end()))
+            pos = m.end()
+    if not cuts:
+        return text
+    for a, b in sorted(set(cuts), reverse=True):
+        text = text[:a] + text[b:]
+    return _tidy(text)
+
+
+def _written_through(text, start_day):
+    """(match, day) of "through Nov 8" in a text, or None."""
+    m = _THROUGH_RE.search(str(text or ''))
+    if not m:
+        return None
+    mon = _MONTHS.index(m.group(1)[:3].lower()) + 1
+    try:
+        day = date(start_day.year, mon, int(m.group(2)))
+        if day < start_day:
+            day = date(start_day.year + 1, mon, int(m.group(2)))
+    except ValueError:
+        return None
+    return m, day
+
+
+def _run_end(bound, start_day, parse_anchor, letter_day):
+    """Last day of an unbroken week-by-week run from the row's start,
+    read from the bound clauses only. None when no later week is listed."""
+    listed = set()
+    horizon = letter_day + timedelta(days=MAX_HORIZON_DAYS)
+    for unit in bound:
+        for d in _unit_days(unit, parse_anchor):
+            if (d.weekday() == start_day.weekday() and start_day <= d <= horizon):
+                listed.add(d)
+    cur = start_day
+    while cur + timedelta(days=7) in listed:
+        cur += timedelta(days=7)
+    return cur if cur > start_day else None
+
+
+# ------------------------------------------------------------------- actions
+
+def _repair_action(parsed, row, em, letter_day, counts):
+    text = dsr._email_text(em)
+    email_day = dsr._email_day(em)
+    parse_anchor = email_day or letter_day
+    bound = [u for u in dsr._units(text) if _names_row(u, row, 'action', text)]
+    if not bound:
+        return
+    spans = _usable_spans(bound, parse_anchor, email_day, windows_only=True)
+    if len(spans) > 1:
+        return
+    if len(spans) == 1:
+        start, end = spans[0]
+        # A deadline the email states on its own ("by October 20") is the
+        # to-do's day. The range must not replace it.
+        stated_due = set()
+        for unit in bound:
+            stated_due |= _deadlines(unit, row, text, parse_anchor)
+        current = _day(row.get('deadline'))
+        if stated_due and (any(d < start or d > end for d in stated_due)
+                           or (current in stated_due and current != start)):
+            spans = []
+    if len(spans) == 1:
+        start, end = spans[0]
+        if end < letter_day:
+            for unit in bound:
+                if any(d >= letter_day
+                       for d in _deadlines(unit, row, text, parse_anchor)):
+                    return
+            items = parsed.get('action_items')
+            if isinstance(items, list):
+                for i, it in enumerate(items):
+                    if it is row:
+                        del items[i]
+                        counts['closed'] += 1
+                        break
+            return
+        new_deadline = _with_clock(row.get('deadline'), start)
+        new_end = end.isoformat()
+        changed = False
+        if str(row.get('deadline') or '') != new_deadline:
+            row['deadline'] = new_deadline
+            changed = True
+        if str(row.get('end_date') or '') != new_end:
+            row['end_date'] = new_end
+            changed = True
+        if changed:
+            counts['ranges'] += 1
+        return
+
+    if email_day is None:
+        return
+    cued = set()
+    for unit in bound:
+        cued |= _deadlines(unit, row, text, parse_anchor)
+    if len(cued) != 1:
+        return
+    (target,) = cued
+    current = _day(row.get('deadline'))
+    if target >= letter_day or current != letter_day:
+        return
+    for unit in bound:
+        days, rng = dsr._quote_days(unit, parse_anchor)
+        if letter_day in days or letter_day in dsr._sentence_days(unit, parse_anchor):
+            return
+        if rng and rng[0] <= letter_day <= rng[1]:
+            return
+    row['deadline'] = _with_clock(row.get('deadline'), target)
+    counts['redated'] += 1
+
+
+# -------------------------------------------------------------------- events
+
+def _repair_event(row, em, letter_day, counts):
+    text = dsr._email_text(em)
+    email_day = dsr._email_day(em)
+    parse_anchor = email_day or letter_day
+    units = dsr._units(text)
+    bound = [u for u in units if dsr._binds_row(u, row, 'event', text)]
+    row_day = _day(row.get('date'))
+    stated = _stated_days(units, parse_anchor)
+    stated_md = {(d.month, d.day) for d in stated}
+
+    spans = _usable_spans(bound, parse_anchor, email_day)
+    if row_day is not None and len(spans) == 1:
+        start, end = spans[0]
+        day_stated = dsr._states_day(text, row_day, parse_anchor, written=True)
+        if row_day == start or not day_stated:
+            changed = False
+            cur_end = _day(row.get('end_date'))
+            if cur_end is None or cur_end < end or cur_end not in stated:
+                if cur_end != end:
+                    row['end_date'] = end.isoformat()
+                    changed = True
+            if not day_stated and row_day != start:
+                row['date'] = _with_clock(row.get('date'), start)
+                row_day = start
+                changed = True
+            if changed:
+                counts['ranges'] += 1
+
+    text_changed = False
+    for key in ('title', 'description'):
+        old = row.get(key)
+        if not isinstance(old, str) or not old:
+            continue
+        new = _strip_unstated_tails(old, stated_md, parse_anchor)
+        if key == 'title' and not re.search(r'[A-Za-z0-9]', new):
+            new = old
+        if new != old:
+            row[key] = new
+            text_changed = True
+    if text_changed:
+        counts['ranges'] += 1
+
+    if row_day is None:
+        return
+    run_end = _run_end(bound, row_day, parse_anchor, letter_day)
+    if run_end is None:
+        return
+    moved = False
+    for key in ('title', 'description'):
+        old = row.get(key)
+        if not isinstance(old, str):
+            continue
+        found = _written_through(old, row_day)
+        if found and found[1] < run_end:
+            m, _written = found
+            from row_hygiene import _short_day
+            row[key] = old[:m.start(1)] + _short_day(run_end) + old[m.end():]
+            moved = True
+    prev = _day(row.get('_series_last'))
+    if prev != run_end:
+        row['_series_last'] = run_end.isoformat()
+        if prev is None or prev < run_end:
+            moved = True
+    if moved:
+        counts['through'] += 1
+
+
+# ------------------------------------------------------------------- the call
+
+def repair_letter_dates(parsed, emails, letter_day, originals=None,
+                        parent_fixed_ids=None) -> dict:
+    counts = {'closed': 0, 'redated': 0, 'ranges': 0, 'through': 0}
+    letter_day = _as_day(letter_day)
+    if letter_day is None or parent_fixed_ids is None or not isinstance(parsed, dict):
+        return counts
+    by_id = _index_emails(emails)
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        rows = parsed.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in list(rows):
+            try:
+                if _hands_off(row, parent_fixed_ids):
+                    continue
+                em = _find_email(row, by_id, originals)
+                if not isinstance(em, dict):
+                    continue
+                if kind == 'action':
+                    _repair_action(parsed, row, em, letter_day, counts)
+                else:
+                    _repair_event(row, em, letter_day, counts)
+            except Exception as exc:  # noqa: BLE001
+                print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
+    if any(counts.values()):
+        print(f"[letter-dates] closed={counts['closed']} "
+              f"redated={counts['redated']} ranges={counts['ranges']} "
+              f"through={counts['through']}")
+    return counts

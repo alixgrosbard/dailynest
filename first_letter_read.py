@@ -34,8 +34,21 @@ import re
 from datetime import datetime
 
 FLAG = 'FIRST_LETTERS_SECOND_READ'
-CHUNK = 40                 # emails per model call, same as the writer
-MAX_EMAILS = 160           # ranked by kid relevance; four calls at most
+# This reader is the CHECKER house on a 180s client, not the writer's, so
+# it takes a smaller bite than the writer's 40 whole emails: 20 emails of
+# at most 8,000 characters, and every call is planned by the writer's own
+# character budget (oneshot_digest.plan_writer_chunks), so a day of long
+# newsletters is more calls, never one 800k-character call that times out
+# and silently costs a new family twelve minutes (2026-10-04).
+# 8,000 is a CEILING, not a promise: the planner's ladder may lower it,
+# and on the heaviest first letter (160 emails all long) it lands at the
+# writer's own 2,500 floor so the read still fits eight calls. The
+# alternative, more calls, was refused on purpose: this reader runs
+# sequentially on a 180s client, so eight calls is already a 24-minute
+# worst case on a fail-open path, and twelve would be 36.
+CHUNK = 20                 # emails per model call
+BODY_CHARS = 8000          # per-email prose cap for this reader only
+MAX_EMAILS = 160           # ranked by kid relevance; eight calls at most
 MAX_TOKENS = 4000
 ADDED_MARK = '_second_read_added'
 TWIN_REASON = 'second_read_twin'
@@ -159,16 +172,46 @@ def rank_emails(emails, children):
 
 
 def email_blocks(emails):
-    from oneshot_digest import trim_body
+    import oneshot_digest as od
     blocks = []
     for i, em in enumerate(emails, 1):
+        body = od.trim_body(
+            em.get('body') or '',
+            min(BODY_CHARS, od._writer_body_cap(em)),
+            od._writer_attach_cap(em))
         blocks.append(
             f"--- EMAIL {i} ---\n"
             f"From: {em.get('sender') or em.get('from') or ''}\n"
             f"Date: {em.get('date') or ''}\n"
             f"Subject: {em.get('subject') or ''}\n"
-            f"Body:\n{trim_body(em.get('body') or '')}")
+            f"Body:\n{body}")
     return '\n\n'.join(blocks)
+
+
+def plan_chunks(ranked, children=None):
+    """The ranked emails as the lists each call reads: at most CHUNK
+    emails and the writer's character budget per call, at most
+    MAX_EMAILS // CHUNK calls. The writer's planner does the sizing
+    (the 8,000-character reader cap is a ceiling it may lower, never
+    raise), so there is one ladder, not two. A plan that fails returns []:
+    the second read is fail-open and never calls by count."""
+    import oneshot_digest as od
+    ranked = [dict(em, _writer_body_cap=BODY_CHARS) if isinstance(em, dict)
+              else em for em in (ranked or [])]
+    if not ranked:
+        return []
+    try:
+        ranked, bounds = od.plan_writer_chunks(
+            ranked, CHUNK, max_chunks=max(1, MAX_EMAILS // CHUNK),
+            caller='first_letter_read', children=children)
+        return [ranked[a:b] for a, b in bounds if b > a]
+    except Exception as e:  # noqa: BLE001
+        # The second read is fail-open, so a plan that cannot be bounded
+        # skips it. Slicing by count would ignore the character budget and
+        # rebuild the oversized call the planner exists to prevent.
+        print(f'[second-read] chunk plan failed ({e}); skipping the second '
+              f'read rather than slicing by count')
+        return []
 
 
 def build_prompt(parsed, emails, children, today_iso):
@@ -292,6 +335,7 @@ def apply_findings(parsed, findings, emails, children, today_iso):
             'source_email_id': email.get('gmail_id') or email.get('id') or '',
             'source_quote': str(add.get('source_quote') or '').strip(),
             ADDED_MARK: True,
+            '_origin': 'second_read',
         }
         if kind == 'event':
             row['title'] = title
@@ -381,8 +425,14 @@ def second_read(db, parsed, emails, children, today_iso, user_id=None,
         model = model or od.deep_review_model()
         ranked = rank_emails(emails, children)
         totals = {'added': [], 'details': [], 'twins': [], 'refused': []}
-        chunks = [ranked[i:i + CHUNK] for i in range(0, len(ranked), CHUNK)] \
-            or [[]]
+        chunks = plan_chunks(ranked, children)
+        if ranked and not chunks:
+            # Never a clean-looking "read 0 emails, found nothing" receipt
+            # for a read that did not happen.
+            print(f'[second-read] {user_email or user_id}: no bounded plan '
+                  f'for {len(ranked)} emails (fail-open, letter unchanged)')
+            return parsed
+        chunks = chunks or [[]]
         for chunk in chunks:
             if not chunk:
                 continue

@@ -12,6 +12,10 @@ Move DailyNest off the SQLite-on-Render-disk architecture to Postgres, so the
 web service can run multiple instances and deploys stop 502ing. The database
 swap is the means; zero-downtime deploys are the goal.
 
+**The database is not the only thing on the disk (2026-09-30).** About twenty
+features keep their own files beside `dailynest.db`. Until they move too, the
+disk stays and deploys still take the site down. See `DISK_FILES_INVENTORY.md`.
+
 ## What you do on your own (no permission needed)
 
 - Write and test all migration code: translation layer, backfill script,
@@ -69,7 +73,12 @@ means fix and re-submit the same checkpoint.
 - CHECKPOINT 2 — after backfill runs: row-count + content parity report,
   skipped-row log, both databases enumerated by the same queries. Hub
   re-runs parity spot-checks against prod.
-- CHECKPOINT 3 — before dual-write enables (not before October): shim merged
+- **2026-10-01: Checkpoint 3 below is replaced.** Founder chose one short
+  planned pause on a quiet night over dual-write. See `CUTOVER_PLAN.md`;
+  the new Checkpoint 3 is "every database call works on Postgres, the
+  backend switch and the pause switch are merged, and the full test suite
+  passes with the backend set to Postgres."
+- CHECKPOINT 3 (superseded) — before dual-write enables (not before October): shim merged
   dark, kill switch registered in /admin/flags, divergence logging designed,
   hub confirms fall capture is green.
 - CHECKPOINT 4 — cutover: burn-in divergence report clean, rollback path

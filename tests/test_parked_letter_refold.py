@@ -7,8 +7,14 @@ from pathlib import Path
 
 import pytest
 
+import app_state
 import parked_letter_edit as ple
 from tests.test_parked_letter_edit import db, client, _park
+
+
+def _keys():
+    with app_state._db()._connection() as conn:
+        return {r[0] for r in conn.execute('SELECT key FROM app_state')}
 
 
 def repeated():
@@ -47,8 +53,8 @@ def no_send_or_fetch(monkeypatch):
 def test_preview_is_read_only_and_returns_folded_render(db, monkeypatch):
     uid, hid = setup(db)
     hold = copy.deepcopy(db.get_held_digest(hid))
-    saved_bytes = Path(ple._path(hid)).read_bytes()
-    before_files = set(Path(ple.rows_dir()).iterdir())
+    saved_bytes = app_state.get(ple._key(hid))
+    before_keys = _keys()
     statements = []
     connection = db._connection
     @contextmanager
@@ -64,8 +70,8 @@ def test_preview_is_read_only_and_returns_folded_render(db, monkeypatch):
     assert result['text'] and 'library book' in result['text']
     assert result['original_html_sha256'] == hashlib.sha256(hold['html'].encode()).hexdigest()
     assert db.get_held_digest(hid) == hold
-    assert Path(ple._path(hid)).read_bytes() == saved_bytes
-    assert set(Path(ple.rows_dir()).iterdir()) == before_files
+    assert app_state.get(ple._key(hid)) == saved_bytes
+    assert _keys() == before_keys
     assert not [sql for sql in statements if sql.lstrip().upper().startswith(
         ('INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'CREATE', 'ALTER'))]
 
@@ -86,8 +92,12 @@ def test_execute_preserves_hold_metadata_and_saves_recoverable_rows(db):
     assert len(updated['parsed']['events']) == 2
     for field in ('recipients', 'now_local', 'email_count'):
         assert updated[field] == saved[field]
-    backup = json.loads(Path(result['backup_path']).read_text())
-    assert backup['hold'] == before and backup['saved'] == saved
+    backup = json.loads(app_state.get(result['backup_key']))
+    assert result['backup_key'].startswith(f'parked_rows_backup:{hid}:')
+    # The backup is JSON: Postgres timestamps come back as datetimes, which
+    # serialise to the same 'YYYY-MM-DD HH:MM:SS.ffffff' text SQLite stored.
+    assert backup['hold'] == json.loads(json.dumps(before, default=str))
+    assert backup['saved'] == saved
     with db._connection() as conn:
         assert conn.execute('SELECT count(*) FROM digest_history WHERE user_id=?', (uid,)).fetchone()[0] == 0
 
@@ -95,11 +105,11 @@ def test_execute_preserves_hold_metadata_and_saves_recoverable_rows(db):
 @pytest.mark.parametrize('expected', [None, '0' * 64])
 def test_execute_refuses_missing_or_stale_preview_hash(db, expected):
     uid, hid = setup(db)
-    before, saved = db.get_held_digest(hid), Path(ple._path(hid)).read_bytes()
+    before, saved = db.get_held_digest(hid), app_state.get(ple._key(hid))
     with pytest.raises((ValueError, RuntimeError), match='hash|changed'):
         ple.refold(db, hid, execute=True, expected_html_sha256=expected)
     assert db.get_held_digest(hid) == before
-    assert Path(ple._path(hid)).read_bytes() == saved
+    assert app_state.get(ple._key(hid)) == saved
 
 
 def test_missing_snapshot_or_nonheld_letter_is_refused(db):
@@ -117,20 +127,20 @@ def test_no_folds_leaves_content_and_snapshot_untouched(db, monkeypatch):
     saved = ple.load_rows(hid)
     saved['parsed']['events'].pop(1)
     ple.save_rows(hid, saved['parsed'], 7, saved['recipients'], saved['now_local'])
-    before, saved_bytes = db.get_held_digest(hid), Path(ple._path(hid)).read_bytes()
+    before, saved_bytes = db.get_held_digest(hid), app_state.get(ple._key(hid))
     monkeypatch.setattr(ple, 'rerender', lambda *a, **k: pytest.fail('no-op rendered'))
     result = ple.refold(db, hid, execute=True,
                         expected_html_sha256=hashlib.sha256(before['html'].encode()).hexdigest())
     assert result['changed'] is False
     assert db.get_held_digest(hid) == before
-    assert Path(ple._path(hid)).read_bytes() == saved_bytes
+    assert app_state.get(ple._key(hid)) == saved_bytes
 
 
 def test_hold_changed_during_render_cannot_be_overwritten(db, monkeypatch):
     uid, hid = setup(db)
     preview = ple.refold(db, hid)
     original = ple.rerender
-    saved = Path(ple._path(hid)).read_bytes()
+    saved = app_state.get(ple._key(hid))
     def race(*args, **kwargs):
         output = original(*args, **kwargs)
         db.update_held_digest_content(hid, html='newer operator edit')
@@ -140,31 +150,73 @@ def test_hold_changed_during_render_cannot_be_overwritten(db, monkeypatch):
         ple.refold(db, hid, execute=True,
                    expected_html_sha256=preview['original_html_sha256'])
     assert db.get_held_digest(hid)['html'] == 'newer operator edit'
-    assert Path(ple._path(hid)).read_bytes() == saved
+    assert app_state.get(ple._key(hid)) == saved
 
 
-def test_failed_snapshot_replace_rolls_back_held_bytes(db, monkeypatch):
+def test_failed_rows_write_puts_the_held_bytes_back(db, monkeypatch):
     uid, hid = setup(db)
-    before, saved = db.get_held_digest(hid), Path(ple._path(hid)).read_bytes()
-    def fail_replace(*args, **kwargs):
-        raise OSError('disk unavailable')
-    monkeypatch.setattr(ple.os, 'replace', fail_replace)
-    with pytest.raises(OSError, match='disk unavailable'):
+    before, saved = db.get_held_digest(hid), app_state.get(ple._key(hid))
+    real_set = app_state.set
+
+    def fail_rows(key, value):
+        if key == ple._key(hid):
+            raise RuntimeError('database unavailable')
+        return real_set(key, value)
+    monkeypatch.setattr(app_state, 'set', fail_rows)
+    with pytest.raises(RuntimeError, match='database unavailable'):
         ple.refold(db, hid, execute=True,
             expected_html_sha256=hashlib.sha256(before['html'].encode()).hexdigest())
     assert db.get_held_digest(hid) == before
-    assert Path(ple._path(hid)).read_bytes() == saved
+    assert app_state.get(ple._key(hid)) == saved
+
+
+def test_failed_held_update_leaves_stored_rows_and_writes_nothing_else(db, monkeypatch):
+    uid, hid = setup(db)
+    before, saved = db.get_held_digest(hid), app_state.get(ple._key(hid))
+    original = ple.rerender
+
+    def release_meanwhile(*args, **kwargs):
+        out = original(*args, **kwargs)
+        db.update_held_digest_status(hid, 'released')
+        return out
+    monkeypatch.setattr(ple, 'rerender', release_meanwhile)
+    preview = ple.refold(db, hid)
+    with pytest.raises(RuntimeError, match='parked|changed'):
+        ple.refold(db, hid, execute=True,
+                   expected_html_sha256=preview['original_html_sha256'])
+    assert app_state.get(ple._key(hid)) == saved
+    assert db.get_held_digest(hid)['html'] == before['html']
+
+
+def test_stale_edit_is_refused_when_the_rows_changed_after_the_preview(db, monkeypatch):
+    uid, hid = setup(db)
+    preview = ple.refold(db, hid)
+    original = ple.rerender
+
+    def edit_rows_meanwhile(*args, **kwargs):
+        out = original(*args, **kwargs)
+        rows = ple.load_rows(hid)
+        ple.save_rows(hid, rows['parsed'], rows['email_count'] + 1,
+                      rows['recipients'], now_local=rows['now_local'])
+        return out
+    monkeypatch.setattr(ple, 'rerender', edit_rows_meanwhile)
+    held_before = db.get_held_digest(hid)
+    with pytest.raises(RuntimeError, match='saved rows changed'):
+        ple.refold(db, hid, execute=True,
+                   expected_html_sha256=preview['original_html_sha256'])
+    assert db.get_held_digest(hid) == held_before
+    assert ple.load_rows(hid)['email_count'] == 8
 
 
 def test_invalid_render_refuses_to_change_hold_or_snapshot(db, monkeypatch):
     uid, hid = setup(db)
-    before, saved = db.get_held_digest(hid), Path(ple._path(hid)).read_bytes()
+    before, saved = db.get_held_digest(hid), app_state.get(ple._key(hid))
     monkeypatch.setattr(ple, 'rerender', lambda *a, **k: ('<html>empty</html>', 'text', 'subject'))
     with pytest.raises(RuntimeError, match='rendered rows'):
         ple.refold(db, hid, execute=True,
             expected_html_sha256=hashlib.sha256(before['html'].encode()).hexdigest())
     assert db.get_held_digest(hid) == before
-    assert Path(ple._path(hid)).read_bytes() == saved
+    assert app_state.get(ple._key(hid)) == saved
 
 
 def test_admin_post_requires_auth_and_defaults_to_preview(client, db, monkeypatch):
@@ -199,7 +251,7 @@ def test_incomplete_or_unreviewable_saved_snapshot_is_refused(db, broken):
         saved['parsed'] = {}
     else:
         db.update_held_digest_reasons(hid, 'unrelated_gate')
-    Path(ple._path(hid)).write_text(json.dumps(saved))
+    app_state.set(ple._key(hid), json.dumps(saved))
     before = db.get_held_digest(hid)
     with pytest.raises(RuntimeError):
         ple.refold(db, hid)

@@ -25,6 +25,7 @@ before.
 import datetime as _dt
 
 import pytest
+from tests.neutral_db import session as neutral_session
 import pytz
 
 from database import Database
@@ -67,14 +68,14 @@ def _household(temp_db, monkeypatch, email, gid, created_at_sql=None):
     monkeypatch.setattr(billing, 'get_subscription_status',
                         lambda uid: {'status': 'active'})
     uid = temp_db.create_user(email, gid, 'AgeGuard')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute(
             "INSERT INTO user_tokens (user_id, access_token, refresh_token) "
             "VALUES (?, ?, ?)", (uid, 'a', 'r'))
     temp_db.update_user(uid, onboarding_complete=1)
     hh_id = temp_db.get_user(uid)['household_id']
     tz = _safe_tz()
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute(
             "UPDATE households SET digest_time = '00:00', timezone = ? "
             "WHERE id = ?", (tz, hh_id))
@@ -128,14 +129,14 @@ def test_slot_after_signup_same_day_still_catches_up(temp_db, monkeypatch):
     # Slot minted after signup and already passed: one minute ago, local.
     tz = pytz.timezone(hh.get('timezone') or 'UTC')
     slot = (_dt.datetime.now(tz) - _dt.timedelta(minutes=1)).strftime('%H:%M')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute("UPDATE households SET digest_time = ? WHERE id = ?",
                      (slot, hh['id']))
     hh = temp_db.fetch_household(hh['id'])
     # Completed backfill on record — a non-sending job, so under the flag
     # the delivered-check must look past it and catch up.
     jid = temp_db.create_digest_job(uid, trigger_source='initial_scan')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET status = 'success', completed_at = "
             "CURRENT_TIMESTAMP WHERE id = ?", (jid,))
@@ -148,8 +149,13 @@ def test_slot_after_signup_same_day_still_catches_up(temp_db, monkeypatch):
 def test_unreadable_created_at_fails_open(temp_db, monkeypatch):
     """A created_at the guard cannot parse behaves exactly as before the
     guard existed (catch-up fires) rather than silently withholding."""
+    # SQLite will store any text; a Postgres TIMESTAMP column cannot hold
+    # "not-a-timestamp", so the unreadable state there is a missing value.
+    # The guard must fail open on both.
+    unreadable = ("NULL" if type(temp_db).__name__ == 'PostgresDatabase'
+                  else "'not-a-timestamp'")
     uid, hh = _household(temp_db, monkeypatch, 'weird@example.com', 'g-wrd',
-                         created_at_sql="'not-a-timestamp'")
+                         created_at_sql=unreadable)
 
     dispatched = _run(temp_db, monkeypatch, hh)
     assert len(dispatched) == 1
@@ -164,14 +170,14 @@ def test_failed_latest_job_does_not_catch_up_when_letter_already_sent(
                          created_at_sql="datetime('now', '-2 days')")
     tz = pytz.timezone(hh.get('timezone') or 'UTC')
     now = _dt.datetime.now(tz)
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute(
             "INSERT INTO digest_history (user_id, sent_at, subject) "
             "VALUES (?, ?, ?)",
             (uid, now.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S'),
              'Today: Yellowstone'))
     jid = temp_db.create_digest_job(uid, trigger_source='catch_up')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET status = 'failed', error = 'orphan' "
             "WHERE id = ?", (jid,))
@@ -188,7 +194,7 @@ def test_failed_latest_job_still_catches_up_when_no_letter(
     uid, hh = _household(temp_db, monkeypatch, 'miss@example.com', 'g-miss',
                          created_at_sql="datetime('now', '-2 days')")
     jid = temp_db.create_digest_job(uid, trigger_source='catch_up')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET status = 'failed', error = 'orphan' "
             "WHERE id = ?", (jid,))

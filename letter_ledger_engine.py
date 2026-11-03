@@ -8,8 +8,8 @@ compare it against the letter that actually shipped.
 WHAT THIS IS NOT
 
 It is not in a send path. It renders to disk, emails nobody, and writes
-nothing to any customer table -- its entire state is one JSON file per
-family under the persistent disk, the same posture as the 2.0 shadow
+nothing to any customer table -- its entire state is one `app_state` row per
+family (and run artifacts on disk), the same posture as the 2.0 shadow
 artifacts. It runs for Alix's account alone, behind a default-OFF flag.
 W4 is the first live step and she sees this output before it happens.
 
@@ -224,13 +224,43 @@ def shadow_enabled_for(email):
 
 
 # ---------------------------------------------------------------------------
-# State on disk. Not a customer table.
+# State in the database (`app_state`). Not a customer table.
 # ---------------------------------------------------------------------------
+#
+# Each family's ledger is one `app_state` row, not a file on the Render disk
+# (docs/postgres/DISK_FILES_INVENTORY.md). The public functions still take a
+# `path=`; `_path_suffix` maps that path to the row's key, so callers and
+# tests keep passing explicit paths and each path stays its own isolated
+# ledger:
+#
+#   ledger:<path relative to ledger_dir()>      the ledger itself
+#   ledger:abs:<normalized absolute path>       a path outside ledger_dir()
+#   ledger_prev:<same suffix>                   the previous good copy
+#   ledger_quarantine:<suffix>:<stamp>          a corrupt value set aside
+#   ledger_rebuilt:<suffix>:<day>-<clock>       an old ledger set aside for a
+#                                               rebuild (never deleted)
+#   ledger_migrated:<suffix>                    the legacy file was read once
+#   ledger_claim:<name>_<day>                   a day's single turn
 
-def ledger_dir():
+LEDGER_KEY = 'ledger'
+LEDGER_PREV_KEY = 'ledger_prev'
+LEDGER_QUARANTINE_KEY = 'ledger_quarantine'
+LEDGER_REBUILT_KEY = 'ledger_rebuilt'
+LEDGER_MIGRATED_KEY = 'ledger_migrated'
+LEDGER_CLAIM_KEY = 'ledger_claim'
+
+
+def _legacy_ledger_dir():
+    """Where the ledger used to live on the persistent disk. Read once, to
+    carry an old file into the database; today it also still holds the run
+    artifacts (`artifact_dir`)."""
     db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
     root = os.path.dirname(db_path) or '/var/data'
     return os.path.join(root, 'letter_ledger')
+
+
+def ledger_dir():
+    return _legacy_ledger_dir()
 
 
 def _local(email):
@@ -239,11 +269,13 @@ def _local(email):
 
 
 def state_path(email):
+    """The ledger's NAME. It is no longer a file: `path_key` turns it into
+    the `app_state` key that holds the ledger."""
     return os.path.join(ledger_dir(), f'{_local(email)}.json')
 
 
 def plain_state_path(email):
-    """A second, separate memory file for the PLAIN shadow -- the writer
+    """A second, separate memory for the PLAIN shadow -- the writer
     plus memory, nothing edits its answer afterward. It runs side by side
     with the gated shadow (`state_path`) so the two can be graded against
     the same delivered letter without either touching the other's list.
@@ -251,6 +283,21 @@ def plain_state_path(email):
     to Claude and asking it to find the important kid stuff."""
     root, ext = os.path.splitext(state_path(email))
     return f'{root}.plain{ext}'
+
+
+def _path_suffix(path):
+    """One mapping from a ledger path to its key suffix: the path relative
+    to ledger_dir() when it is inside it, else `abs:` + the normalized
+    absolute path, so a test's tmp path never shares a row with another."""
+    target = os.path.abspath(str(path))
+    root = os.path.abspath(ledger_dir())
+    if target.startswith(root + os.sep):
+        return target[len(root) + 1:]
+    return 'abs:' + os.path.normpath(target)
+
+
+def path_key(path, prefix=LEDGER_KEY):
+    return f'{prefix}:{_path_suffix(path)}'
 
 
 def blank_state(email=''):
@@ -263,64 +310,133 @@ class LedgerStateCorrupt(RuntimeError):
     """A durable ledger could not be read and must not be replaced."""
 
 
-def _alert_corrupt_state(email, path, error):
+def _alert_corrupt_state(email, where, error):
     try:
         from first_letter_freeze import alert_advance_failure
         alert_advance_failure(
             'DailyNest ledger stopped before replacing corrupt memory',
-            f'Family: {_norm_email(email)}\nPath: {path}\n'
+            f'Family: {_norm_email(email)}\nStored as: {where}\n'
             f'Error: {type(error).__name__}: {error}\n'
-            'The bad file was quarantined and this family was skipped.')
+            'The bad value was quarantined and this family was skipped.')
     except Exception as alert_error:
         print(f'[letter-ledger] corrupt-state alert failed: {alert_error}')
 
 
-def _quarantine_corrupt_state(path, email, error):
-    stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%S%fZ')
-    quarantined = f'{path}.corrupt-{stamp}'
+def _valid_state_text(text):
+    """The parsed ledger if `text` is a structurally valid one, else None."""
     try:
-        os.replace(path, quarantined)
-    except OSError as rename_error:
-        _alert_corrupt_state(email, path, rename_error)
+        state = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(state, dict) and isinstance(state.get('rows'), dict):
+        return state
+    return None
+
+
+def _quarantine_corrupt_state(path, email, error, raw=None):
+    """Move the bad stored value to a quarantine row, restore the previous
+    good copy if there is one, alert the founder, and raise. Never leaves a
+    blank ledger in its place."""
+    import app_state
+    stamp = datetime.utcnow().strftime('%Y%m%dT%H%M%S%fZ')
+    key = path_key(path)
+    quarantined = f'{LEDGER_QUARANTINE_KEY}:{_path_suffix(path)}:{stamp}'
+    try:
+        if raw is None:
+            raw = app_state.get(key)
+        app_state.set(quarantined, raw if raw is not None else '')
+        app_state.delete(key)
+    except Exception as store_error:
+        _alert_corrupt_state(email, key, store_error)
         raise LedgerStateCorrupt(
             'ledger state is unreadable and could not be quarantined') \
             from error
 
-    previous = path + '.prev'
-    if os.path.exists(previous):
-        try:
-            with open(previous, encoding='utf-8') as handle:
-                restored = json.load(handle)
-            if not isinstance(restored, dict) or not isinstance(
-                    restored.get('rows'), dict):
+    try:
+        previous = app_state.get(path_key(path, LEDGER_PREV_KEY))
+        if previous is not None:
+            if _valid_state_text(previous) is None:
                 raise ValueError('previous ledger is structurally invalid')
-            restore_tmp = path + '.restore-tmp'
-            with open(restore_tmp, 'w', encoding='utf-8') as handle:
-                json.dump(restored, handle, indent=1, sort_keys=True)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(restore_tmp, path)
-        except (OSError, ValueError, TypeError) as restore_error:
-            print(f'[letter-ledger] previous state restore failed: '
-                  f'{restore_error}')
+            app_state.set(key, previous)
+    except Exception as restore_error:
+        print(f'[letter-ledger] previous state restore failed: '
+              f'{restore_error}')
     _alert_corrupt_state(email, quarantined, error)
     raise LedgerStateCorrupt('ledger state is unreadable and was quarantined') \
         from error
 
 
+def _legacy_read(path):
+    """The old ledger file's text, or None when there is none. Read only
+    to carry the ledger into the database once."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _migrate_legacy_state(path, email):
+    """Carry a ledger file written before this lived in the database into
+    its row, exactly once (`ledger_migrated:` marks it done, so a rebuild
+    that sets the row aside can never resurrect the old file). A file that
+    is not a valid ledger is quarantined like any corrupt ledger, with the
+    old `.prev` file restored if that one is good."""
+    import app_state
+    marker = path_key(path, LEDGER_MIGRATED_KEY)
+    if app_state.get(marker) is not None:
+        return
+    key = path_key(path)
+    raw = _legacy_read(path)
+    if raw is not None:
+        if _valid_state_text(raw) is not None:
+            app_state.set(key, raw)
+        else:
+            previous = _legacy_read(path + '.prev')
+            if previous is not None and _valid_state_text(previous) is not None:
+                app_state.set(path_key(path, LEDGER_PREV_KEY), previous)
+            app_state.set(marker, '1')
+            _quarantine_corrupt_state(
+                path, email, ValueError('legacy ledger file is unreadable'),
+                raw=raw)
+    app_state.set(marker, '1')
+
+
+def read_state_text(path, email=''):
+    """The stored ledger text for `path`, or None when no ledger exists.
+    A legacy file is carried across first. A database that cannot be read
+    raises -- it is never read as "no ledger"."""
+    import app_state
+    raw = app_state.get(path_key(path))
+    if raw is None:
+        _migrate_legacy_state(path, email)
+        raw = app_state.get(path_key(path))
+    return raw
+
+
+def state_exists(path, email=''):
+    """True when a ledger is stored for `path`. A legacy file that turns out
+    corrupt counts as stored (it was quarantined; loading will say so)."""
+    try:
+        return read_state_text(path, email) is not None
+    except LedgerStateCorrupt:
+        return True
+
+
 def load_state(email, path=None):
     """The family's ledger, or a blank one only when no ledger exists."""
     p = path or state_path(email)
-    try:
-        with open(p, encoding='utf-8') as f:
-            state = json.load(f)
-    except FileNotFoundError:
+    raw = read_state_text(p, email)
+    if raw is None:
         return blank_state(email)
-    except (OSError, ValueError, TypeError) as error:
-        _quarantine_corrupt_state(p, email, error)
-    if not isinstance(state, dict) or not isinstance(state.get('rows'), dict):
-        _quarantine_corrupt_state(
-            p, email, ValueError('ledger state is structurally invalid'))
+    state = _valid_state_text(raw)
+    if state is None:
+        try:
+            json.loads(raw)
+            error = ValueError('ledger state is structurally invalid')
+        except (TypeError, ValueError) as parse_error:
+            error = parse_error
+        _quarantine_corrupt_state(p, email, error, raw=raw)
     state.setdefault('email', _norm_email(email))
     state.setdefault('seen_gmail_ids', [])
     state.setdefault('history', [])
@@ -330,37 +446,16 @@ def load_state(email, path=None):
 
 
 def save_state(state, email=None, path=None):
+    """Store the ledger, keeping the previous good copy beside it. Returns
+    the path it was stored under. A failure propagates."""
+    import app_state
     p = path or state_path(email or (state or {}).get('email'))
-    directory = os.path.dirname(p)
-    os.makedirs(directory, exist_ok=True)
-    tmp = p + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(state, f, indent=1, sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-    if os.path.exists(p):
-        previous_tmp = p + '.prev-tmp'
-        with open(p, 'rb') as source, open(previous_tmp, 'wb') as previous:
-            while True:
-                chunk = source.read(1024 * 1024)
-                if not chunk:
-                    break
-                previous.write(chunk)
-            previous.flush()
-            os.fsync(previous.fileno())
-        os.replace(previous_tmp, p + '.prev')
-    os.replace(tmp, p)
-    try:
-        flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
-        directory_fd = os.open(directory, flags)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    except OSError:
-        # The file itself is already durable. Some platforms/filesystems do
-        # not expose directory fsync; atomic replace still protects readers.
-        pass
+    body = json.dumps(state, sort_keys=True)
+    # Carry a legacy file in first, so the previous copy below is real.
+    current = read_state_text(p, email or (state or {}).get('email') or '')
+    if current is not None and _valid_state_text(current) is not None:
+        app_state.set(path_key(p, LEDGER_PREV_KEY), current)
+    app_state.set(path_key(p), body)
     return p
 
 
@@ -3198,64 +3293,75 @@ _ARTIFACT_RE = re.compile(
     r')$')
 
 
+RUNS_REPORT_NAMESPACE = 'letter_ledger_runs'
+
+_ARTIFACT_TYPES = {'html': 'text/html; charset=utf-8',
+                   'txt': 'text/plain; charset=utf-8',
+                   'json': 'application/json'}
+
+
 def artifact_dir():
-    return os.path.join(ledger_dir(), 'runs')
+    """The local folder the run files used to live in on the persistent disk.
+
+    Run files now go through `report_store` under `letter_ledger_runs/` (the
+    same namespace `letter_ledger_shadow` writes to). This folder is only the
+    report store's local fallback, used until R2 is configured, and the place
+    older files are still read from."""
+    return os.path.join(_legacy_ledger_dir(), 'runs')
 
 
 def save_artifact(email, suffix, body, day=None, label=None):
-    """Write one run file. Returns the path, or None if the disk said no.
+    """Store one run file. Returns where it landed (an `r2://` URL, or a local
+    path in the fallback), or None if the store said no.
 
-    A missing or full disk is a report problem, not a ledger problem --
+    A failed store is a report problem, not a ledger problem --
     yesterday's list still advanced. The caller must not treat a failed
-    write as a failed day, or a glitch in /var/data/letter_ledger/runs
-    would throw away the one turn we already spent.
+    write as a failed day, or a glitch in the report store
+    would throw away the one turn we already spent. Never raises.
 
     `label` overrides the filename's email part (e.g. `alixgrosbard.plain`
     for a plain-mode run) so the two shadows never share an artifact.
     """
     try:
-        folder = artifact_dir()
-        os.makedirs(folder, exist_ok=True)
+        import report_store
         stamp = _day(day) or datetime.now().strftime('%Y-%m-%d')
         clock = datetime.now().strftime('%H%M%S')
-        name = label or _local(email)
-        path = os.path.join(folder, f'{stamp}_{clock}_{name}.{suffix}')
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(body or '')
-        print(f'[letter-ledger] saved {path}')
-        return path
-    except OSError as err:
+        name = f'{stamp}_{clock}_{label or _local(email)}.{suffix}'
+        where = report_store.put(
+            f'{RUNS_REPORT_NAMESPACE}/{name}', body or '',
+            _ARTIFACT_TYPES.get(suffix, 'application/octet-stream'),
+            fallback_dir=artifact_dir())
+        if not where:
+            print(f'[letter-ledger] could not save {suffix} for {email}')
+            return None
+        print(f'[letter-ledger] saved {where}')
+        return where
+    except Exception as err:
         print(f'[letter-ledger] could not save {suffix} for {email}: {err}')
         return None
 
 
-def resolve_artifact(name):
-    """The real path for a listed artifact, or None. Refuses anything
-    that is not a basename we wrote ourselves."""
+def read_artifact(name):
+    """The bytes of a listed artifact, or None. Refuses anything that is not
+    a basename we wrote ourselves."""
+    import report_store
     base = os.path.basename(name or '')
     if not _ARTIFACT_RE.fullmatch(base):
         return None
-    folder = os.path.realpath(artifact_dir())
-    path = os.path.realpath(os.path.join(folder, base))
-    if path != folder and not path.startswith(folder + os.sep):
-        return None
-    return path if os.path.isfile(path) else None
+    return report_store.get(f'{RUNS_REPORT_NAMESPACE}/{base}',
+                            fallback_dir=artifact_dir())
 
 
 def list_artifacts(limit=60):
-    folder = artifact_dir()
-    if not os.path.isdir(folder):
-        return []
-    names = sorted((n for n in os.listdir(folder) if _ARTIFACT_RE.fullmatch(n)),
-                   reverse=True)
-    out = []
-    for name in names[:limit]:
-        try:
-            st = os.stat(os.path.join(folder, name))
-        except OSError:
-            continue
-        out.append({'name': name, 'bytes': st.st_size, 'mtime': int(st.st_mtime)})
-    return out
+    import report_store
+    items = report_store.list(
+        f'{RUNS_REPORT_NAMESPACE}/', limit=1000, fallback_dir=artifact_dir(),
+        recursive=False)
+    items = [i for i in items
+             if _ARTIFACT_RE.fullmatch(i['key'].split('/', 1)[1])]
+    items.sort(key=lambda i: i['key'], reverse=True)
+    return [{'name': i['key'].split('/', 1)[1], 'bytes': i['bytes'],
+             'mtime': i['mtime']} for i in items[:limit]]
 
 
 # ---------------------------------------------------------------------------
@@ -3312,31 +3418,37 @@ def claim_day(email, day, plain=False):
     both can pass the check in the same minute, both fetch Gmail, both
     call the model, and the slower save silently overwrites the other.
 
-    O_CREAT|O_EXCL is atomic on POSIX and works across processes, which a
-    lock inside one worker would not. The claim is taken BEFORE the
+    `app_state.claim` is one statement in the database, so it is atomic
+    across processes and boxes, which a lock inside one worker would not.
+    The claim is taken BEFORE the
     thread starts, so a claim can only be spent by a run that actually
     began. If that run then dies, the day is spent -- the right trade:
     a missed morning is a gap in a shadow report, a doubled morning is
     two model calls and a clobbered ledger.
 
-    A `plain` run claims a separate file (`<local>-plain_<day>`) so the
+    A `plain` run claims a separate row (`<local>-plain_<day>`) so the
     gated shadow and the plain shadow can both run the same family the
     same day without racing each other's claim.
     """
-    folder = os.path.join(ledger_dir(), 'claims')
+    import app_state
     suffix = '-plain' if plain else ''
+    name = f'{_local(email)}{suffix}_{_day(day)}'
     try:
-        os.makedirs(folder, exist_ok=True)
-        fd = os.open(os.path.join(folder, f'{_local(email)}{suffix}_{_day(day)}'),
-                     os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        return False
-    except OSError as e:
-        # An unwritable disk must not turn into a doubled run.
+        # A claim spent on the old disk file before this moved to the
+        # database still counts, so the deploy day cannot run twice.
+        if os.path.exists(os.path.join(_legacy_ledger_dir(), 'claims', name)):
+            return False
+        won = app_state.claim(f'{LEDGER_CLAIM_KEY}:{name}', '1')
+    except Exception as e:
+        # An unreadable store must not turn into a doubled run.
         print(f'[letter-ledger] could not claim {day} for {email}: {e}')
         return False
-    os.close(fd)
-    return True
+    if won:
+        try:
+            app_state.prune(f'{LEDGER_CLAIM_KEY}:', 14)
+        except Exception:
+            pass
+    return bool(won)
 
 
 def release_day(email, day, plain=False):
@@ -3349,12 +3461,20 @@ def release_day(email, day, plain=False):
     silly way to spend a day. A run that got as far as a mode keeps its
     claim.
     """
+    import app_state
     suffix = '-plain' if plain else ''
+    name = f'{_local(email)}{suffix}_{_day(day)}'
+    key = f'{LEDGER_CLAIM_KEY}:{name}'
     try:
-        os.remove(os.path.join(ledger_dir(), 'claims',
-                               f'{_local(email)}{suffix}_{_day(day)}'))
-        return True
-    except OSError:
+        held = app_state.get(key) is not None
+        if held:
+            app_state.delete(key)
+        legacy = os.path.join(_legacy_ledger_dir(), 'claims', name)
+        if os.path.exists(legacy):
+            os.remove(legacy)
+            held = True
+        return held
+    except Exception:
         return False
 
 
@@ -3520,23 +3640,35 @@ def incremental_fetch_days(state, day, minimum=7):
 def quarantine_state_for_rebuild(user_email, day, path=None):
     """Set a family's ledger aside so the next run opens a fresh one.
 
-    The file is RENAMED, never deleted (`.rebuilt-<day>-<clock>` beside
-    it), so the old list stays readable. Returns the new name or ''.
-    Founder 2026-09-02, question 6: legacy seeded state (a two-day
-    window on 2026-08-28, evidence that included our own letters) is
-    quarantined and rebuilt rather than carried forward.
+    The stored ledger is MOVED to a `ledger_rebuilt:` row, never deleted,
+    so the old list stays readable (its previous-good copy goes with it, so
+    a later corruption cannot restore pre-rebuild state). Returns the new
+    key or ''. Founder 2026-09-02, question 6: legacy seeded state (a
+    two-day window on 2026-08-28, evidence that included our own letters)
+    is quarantined and rebuilt rather than carried forward.
     """
+    import app_state
     target = path or state_path(user_email)
-    if not os.path.exists(target):
+    try:
+        raw = read_state_text(target, user_email)
+    except LedgerStateCorrupt:
+        raw = None
+    if raw is None:
         return ''
     stamp = datetime.now().strftime('%H%M%S')
-    moved = f'{target}.rebuilt-{_day(day)}-{stamp}'
+    suffix = _path_suffix(target)
+    moved = f'{LEDGER_REBUILT_KEY}:{suffix}:{_day(day)}-{stamp}'
     try:
-        os.replace(target, moved)
-    except OSError as error:
+        app_state.set(moved, raw)
+        previous = app_state.get(path_key(target, LEDGER_PREV_KEY))
+        if previous is not None:
+            app_state.set(f'{moved}:prev', previous)
+            app_state.delete(path_key(target, LEDGER_PREV_KEY))
+        app_state.delete(path_key(target))
+    except Exception as error:
         print(f'[letter-ledger] rebuild could not set aside {target}: {error}')
         return ''
-    print(f'[letter-ledger] set aside {target} -> {moved}')
+    print(f'[letter-ledger] set aside {path_key(target)} -> {moved}')
     return moved
 
 

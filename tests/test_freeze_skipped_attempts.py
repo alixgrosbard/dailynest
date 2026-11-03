@@ -2,6 +2,7 @@
 freeze attempts (2026-09-02: ten 7am families burned both on skips)."""
 import os
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 import sys
 from datetime import datetime, timezone
 
@@ -13,7 +14,7 @@ from database import Database
 
 def _mk(db, email):
     uid = db.create_user(email, 'g-' + email, 'Test Parent')
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute("UPDATE users SET digest_time = '07:00', timezone = "
                  "'America/New_York' WHERE id = ?", (uid,))
     conn.commit()

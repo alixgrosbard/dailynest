@@ -303,7 +303,7 @@ def test_endpoint_dry_returns_subject_and_text(client, monkeypatch):
     data = resp.get_json()
     assert data['status'] == 'ok'
     assert 'subject' in data and 'text' in data
-    assert "Yesterday's Digests" in data['text']
+    assert "Letter quality yesterday" in data['text']
     assert calls == []  # dry never sends
 
 

@@ -9,12 +9,156 @@ import threading
 import hmac
 import hashlib
 import html as html_lib
+import re
 import requests
 
 
 RESEND_API_URL = 'https://api.resend.com/emails'
 FROM_EMAIL = os.environ.get('FROM_EMAIL', 'digest@dailynest.io')
 FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
+
+
+def gmail_renewal_link(user_id: str, expiry_date: str = '',
+                       base_url: str = 'https://dailynest.io') -> str:
+    """The account-bound, signed one-tap link (`/renew-gmail/<token>`).
+
+    One minting site for the warning emails, the in-letter banner and the
+    dashboard button, so every surface opens the same Google screen for
+    the same account. The payload carries the deadline when one is known,
+    which is how the callback knows which cycle it closes."""
+    from itsdangerous import URLSafeTimedSerializer
+    from urllib.parse import quote
+
+    secret = os.environ.get('SECRET_KEY')
+    if not secret:
+        raise RuntimeError('SECRET_KEY is required for Gmail renewal links')
+    payload = {'user_id': str(user_id), 'expiry_date': expiry_date} if expiry_date else str(user_id)
+    token = URLSafeTimedSerializer(secret, salt='gmail-renewal-v1').dumps(payload)
+    return f"{base_url.rstrip('/')}/renew-gmail/{quote(token, safe='')}"
+
+
+def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
+                        base_url: str = 'https://dailynest.io',
+                        expiry_date: str = '') -> dict:
+    """Return the short, account-specific renewal message for an existing user."""
+    url = gmail_renewal_link(user_id, expiry_date=expiry_date, base_url=base_url)
+    greeting = f"Hi {first_name.strip().split()[0]}," if first_name.strip() else 'Hi,'
+    greeting_html = html_lib.escape(greeting)
+    child = ' '.join(kid_name.split())
+    school_emails = (f"{child}’s school and activity emails" if child
+                     else 'school and activity emails')
+    subject = 'Keep your daily briefing coming'
+    text = (f"{greeting}\n\nGoogle may send you an email saying DailyNest’s access "
+            f"to your Gmail will expire soon. It’s a 6-month routine check-in.\n\n"
+            f"To keep {school_emails} in your briefing, tap below and confirm "
+            f"with Google.\n\nKeep my briefing coming: {url}\n\n"
+            f"Questions? Just reply here.\n\nDailyNest")
+    html = (f'<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
+            f'color:#222;max-width:520px;margin:auto"><p>{greeting_html}</p>'
+            f'<p>Google may send you an email saying DailyNest’s access to your '
+            f'Gmail will expire soon. It’s a 6-month routine check-in.</p>'
+            f'<p>To keep {html_lib.escape(school_emails)} in your briefing, '
+            f'tap below and confirm with Google.</p>'
+            f'<p><a href="{html_lib.escape(url, quote=True)}" '
+            f'style="display:inline-block;background:#25483f;color:#fff;padding:14px 22px;'
+            f'border-radius:6px;text-decoration:none;font-weight:bold">Keep my briefing coming</a></p>'
+            f'<p>Questions? Just reply here.</p><p>DailyNest</p></div>')
+    return {'subject': subject, 'html': html, 'text': text, 'url': url}
+
+
+def build_gmail_renewal_outreach_email(user_id: str, stage: int,
+                                       first_name: str = '', kid_name: str = '',
+                                       expiry_date: str = '',
+                                       deadline_unknown: bool = False) -> dict:
+    """Build the founder-reviewed renewal sequence with an account-bound link.
+
+    Alix authorized campaign operation on October 20. Stage release switches
+    remain available to stop either follow-up independently.
+    """
+    if stage not in (1, 2, 3) or not expiry_date:
+        raise ValueError('stage and expiry_date are required')
+    renewal_url = gmail_renewal_email(
+        user_id, base_url='https://dailynest.io', expiry_date=expiry_date)['url']
+    child = ' '.join((kid_name or '').split())
+    possessive = f"{child}'s" if child else 'your'
+    name = (first_name or '').strip().split(' ')[0] or 'there'
+    if stage == 1:
+        subject = 'Keep your DailyNest emails coming'
+        preview = f"A quick Google check-in for {possessive} DailyNest emails"
+        lead = ("Google may email you about a six month check-in for DailyNest's "
+                "Gmail access. If Google's access lapses, your DailyNest emails stop.")
+    elif stage == 2:
+        subject = f"Still need your OK for {possessive} DailyNest emails"
+        preview = "Renew DailyNest's Gmail access with Google"
+        lead = ("Google's deadline to renew DailyNest's Gmail access is coming up. "
+                "If it lapses, your DailyNest emails stop.")
+    else:
+        subject = f"Last reminder: {possessive} DailyNest emails could stop soon"
+        preview = "Renew DailyNest's Gmail access with Google"
+        lead = ("Last reminder: renew DailyNest's Gmail access with Google before "
+                "it ends. If it lapses, your DailyNest emails stop.")
+    if deadline_unknown and stage == 2:
+        lead = ('A quick reminder to confirm DailyNest’s Gmail access with Google '
+                'so your emails keep coming.')
+    elif deadline_unknown and stage == 3:
+        subject = 'One last reminder to keep DailyNest connected'
+        lead = 'One last reminder to confirm DailyNest’s Gmail access with Google.'
+    instruction = ('On Google\'s screen, check "ongoing access" if offered so Google '
+                   'won\'t ask again, then tap Continue.')
+    confirmed = ('\n\nAlready confirmed with Google? You’re all set.'
+                 if stage in (2, 3) else '')
+    text = (f"Hi {name},\n\n{lead}\n\nTap below so {possessive} emails keep coming.\n\n"
+            f"Keep DailyNest coming: {renewal_url}\n"
+            f"Button not working? Tap here: {renewal_url}\n\n{instruction}{confirmed}\n\n"
+            "Questions? Just reply here.\n\nDailyNest")
+    safe = lambda value: html_lib.escape(value, quote=True)
+    html = (f'<div style="display:none;max-height:0;overflow:hidden">{safe(preview)}</div>'
+            '<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
+            'color:#222;max-width:520px;margin:auto">'
+            f'<p>Hi {safe(name)},</p><p>{safe(lead)}</p>'
+            f'<p>Tap below so {safe(possessive)} emails keep coming.</p>'
+            f'<p><a href="{safe(renewal_url)}" style="display:inline-block;'
+            'background:#4A7AE5;color:#fff;padding:14px 22px;border-radius:30px;'
+            'text-decoration:none;font-weight:bold">Keep DailyNest coming</a></p>'
+            f'<p>Button not working? <a href="{safe(renewal_url)}">Tap here</a></p>'
+            f'<p>{safe(instruction)}</p>'
+            + (f'<p>{safe(confirmed.strip())}</p>' if confirmed else '')
+            + '<p>Questions? Just reply here.</p>'
+            '<p>DailyNest</p></div>')
+    return {'subject': subject, 'preview': preview, 'html': html,
+            'text': text, 'url': renewal_url}
+
+
+def build_gmail_recovery_email(user_id, stage, first_name='', event_date=''):
+    """An explicit reconnection rescue; event_date is not a Google deadline."""
+    if stage not in (1, 2) or not event_date:
+        raise ValueError('recovery stage and event date required')
+    url = gmail_renewal_email(user_id, expiry_date=event_date)['url']
+    name = (first_name or '').strip().split(' ')[0] or 'there'
+    subject = 'Reconnect Gmail to restart your DailyNest emails'
+    preview = 'A quick step to get your DailyNest emails coming again'
+    lead = ('DailyNest has lost access to your Gmail, so your DailyNest emails have stopped. '
+            'Tap below to reconnect.')
+    instruction = ('On Google\'s screen, check "ongoing access" if offered so Google won\'t '
+                   'ask again, then tap Continue.')
+    confirmed = 'Already confirmed with Google? You’re all set.' if stage == 2 else ''
+    text = (f'Hi {name},\n\n{lead}\n\nReconnect DailyNest: {url}\n'
+            f'Button not working? Tap here: {url}\n\n{instruction}\n\n'
+            + (confirmed + '\n\n' if confirmed else '')
+            + 'Questions? Just reply here.\n\nDailyNest')
+    safe = lambda value: html_lib.escape(value, quote=True)
+    html = (f'<div style="display:none;max-height:0;overflow:hidden">{safe(preview)}</div>'
+            '<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
+            'color:#222;max-width:520px;margin:auto">'
+            f'<p>Hi {safe(name)},</p><p>{safe(lead)}</p>'
+            f'<p><a href="{safe(url)}" style="display:inline-block;background:#4A7AE5;'
+            'color:#fff;padding:14px 22px;border-radius:30px;text-decoration:none;'
+            'font-weight:bold">Reconnect DailyNest</a></p>'
+            f'<p>Button not working? <a href="{safe(url)}">Tap here</a></p>'
+            f'<p>{safe(instruction)}</p>'
+            + (f'<p>{safe(confirmed)}</p>' if confirmed else '')
+            + '<p>Questions? Just reply here.</p><p>DailyNest</p></div>')
+    return {'subject': subject, 'preview': preview, 'text': text, 'html': html, 'url': url}
 
 
 def signed_unsubscribe_url(user_id: str, base_url: str = 'https://dailynest.io') -> str:
@@ -49,8 +193,13 @@ def verify_unsubscribe_token(user_id: str, token: str) -> bool:
 
 
 def holder_unsubscribe_fix_enabled() -> bool:
-    """HOLDER_UNSUBSCRIBE_FIX (default OFF). Gates the ACCOUNT HOLDER's
-    unsubscribe path end to end.
+    """HOLDER_UNSUBSCRIBE_FIX (kill switch, unset = ON since 2026-10-07).
+    Gates the ACCOUNT HOLDER's unsubscribe path end to end.
+
+    Founder 2026-10-07: every customer email carries a working unsubscribe
+    link. With the flag off, a holder's tokenized link only reached the
+    announcement-only page ("Your daily digest keeps arriving as usual"), so
+    it could not stop the emails it sat under. Set `0` to restore that.
 
     Two defects ship today, both confirmed from the bytes of a real delivered
     digest (2026-07-29, rjbrummer@gmail.com had to email the founder because
@@ -63,15 +212,15 @@ def holder_unsubscribe_fix_enabled() -> bool:
          own copy says "Your daily digest keeps arriving as usual". A parent
          who wants the DIGEST to stop has no way to stop it.
 
-    ON: the holder's footer link carries their signed token, the holder's
-    List-Unsubscribe header points at the same working URL, and the
+    ON (default): the holder's footer link carries their signed token, the
+    holder's List-Unsubscribe header points at the same working URL, and the
     /unsubscribe page becomes a GET-safe choice page (pause for a vacation /
     pause for summer / cancel last, with a why-survey and a free-year stay
     offer) whose POST applies exactly one action.
 
-    OFF (default): every rendered byte, every header, and every route branch
-    is exactly what ships today, including today's GET-mutates behavior for
-    announcement-email links. Rollback is unsetting this one var.
+    OFF (`0`): every rendered byte, every header, and every route branch is
+    what shipped before 2026-10-07, including the GET-mutates behavior for
+    announcement-email links. Rollback is setting this one var to 0.
 
     Read at call time so a Render env flip takes effect on the next digest and
     the next request, no redeploy. Same idiom as RECIPIENT_UNSUBSCRIBE_ENABLED.
@@ -79,7 +228,7 @@ def holder_unsubscribe_fix_enabled() -> bool:
     must be able to stay on while this one is rolled back.
     """
     v = (os.environ.get('HOLDER_UNSUBSCRIBE_FIX') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    return v not in ('0', 'false', 'no', 'off')
 
 
 def recipient_unsubscribe_enabled() -> bool:
@@ -139,7 +288,226 @@ def verify_recipient_unsubscribe_token(recipient_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
-def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=None):
+# ---------------------------------------------------------------------------
+# EVERY CUSTOMER EMAIL CARRIES AN UNSUBSCRIBE LINK (founder, 2026-10-07)
+# ---------------------------------------------------------------------------
+# One visible link at the bottom of the HTML, one line in the plain-text part,
+# and the List-Unsubscribe headers, in every email that reaches a customer or a
+# digest recipient. Founder-only alerts are the only exception. The tokens are
+# the two that already existed (signed_unsubscribe_url for an account holder,
+# signed_recipient_unsubscribe_url for a co-parent); nothing new is signed.
+#
+# The daily letter has its own per-recipient swap in digest_sender
+# (apply_holder_unsubscribe_footer / apply_recipient_unsubscribe_footer). Every
+# other customer email goes through send_customer_email below, so a template
+# that ships a bare link, or none, still leaves the building with a working one.
+# A NEW customer email must be sent with send_customer_email and be added to
+# tests/test_every_customer_email_unsubscribes.py.
+
+BARE_UNSUBSCRIBE_URL = 'https://dailynest.io/unsubscribe'
+
+# An unsubscribe href with no query string: the bare link several templates
+# print. A signed link has ?u=&t= or ?r=&t= and is never touched.
+_BARE_UNSUB_HREF_RE = re.compile(
+    r'''(href\s*=\s*)(["'])(?:https?://[^"'?#\s]*)?/unsubscribe/?\2''',
+    re.IGNORECASE)
+_BARE_UNSUB_TEXT_RE = re.compile(
+    r'https?://(?:www\.)?dailynest\.io/unsubscribe/?(?![\w?/=&.-])',
+    re.IGNORECASE)
+_UNSUB_ANY_RE = re.compile(r'/unsubscribe', re.IGNORECASE)
+
+
+def unsubscribe_url_for_email(email: str, user_id: str = None,
+                              base_url: str = 'https://dailynest.io') -> str:
+    """The signed unsubscribe link for the person behind an email address.
+
+    An account holder gets their own holder link (the choice page that can
+    pause or stop their emails). An address that is not an account but is on
+    exactly one active digest_recipients row gets that recipient's link, which
+    stops only their own copy. An address with neither (an invitee, a waitlist
+    signup) gets its own address link, which opts that address out of invite /
+    waitlist / sample mail. Several recipient rows, or any lookup error, get
+    the bare /unsubscribe page, which mails them working links when they type
+    their address. Never raises."""
+    uid = (user_id or '').strip()
+    if uid:
+        return signed_unsubscribe_url(uid, base_url) or BARE_UNSUBSCRIBE_URL
+    addr = (email or '').strip().lower()
+    if not addr:
+        return BARE_UNSUBSCRIBE_URL
+    try:
+        from database import Database
+        db = Database()
+        holder = db.get_user_by_email_ci(addr)
+        if holder and holder.get('id'):
+            return signed_unsubscribe_url(holder['id'], base_url) \
+                or BARE_UNSUBSCRIBE_URL
+        rows = [r for r in (db.get_active_recipients_by_email(addr) or [])
+                if r.get('id')]
+        if len(rows) == 1:
+            return signed_recipient_unsubscribe_url(rows[0]['id'], base_url) \
+                or BARE_UNSUBSCRIBE_URL
+        if len(rows) > 1:
+            # On several families' digests: the bare page lists every one.
+            return BARE_UNSUBSCRIBE_URL
+    except Exception as e:  # noqa: BLE001 - a lookup must never stop a send
+        print(f"[unsubscribe] address lookup skipped (non-fatal): {e}")
+        return BARE_UNSUBSCRIBE_URL
+    # No account, no recipient row: an invitee, a waitlist address. Their own
+    # signed link records the opt-out against the address itself.
+    return signed_address_unsubscribe_url(addr, base_url) or BARE_UNSUBSCRIBE_URL
+
+
+def unsubscribe_headers(url: str) -> dict:
+    """List-Unsubscribe (+ the RFC 8058 one-click marker when the link is
+    signed). A bare link cannot take a one-click POST (no token to check), so
+    it carries the plain header only; advertising one-click there made the
+    mail client's Unsubscribe button fail."""
+    url = (url or '').strip() or BARE_UNSUBSCRIBE_URL
+    headers = {'List-Unsubscribe': f'<{url}>'}
+    if 't=' in url:
+        headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
+    return headers
+
+
+def _merged_unsubscribe_headers(extra_headers: dict, url: str) -> dict:
+    """extra_headers with a working List-Unsubscribe. A header a caller
+    already pointed at a signed link is kept; a bare link, /settings or a
+    mailto is replaced by `url`."""
+    merged = dict(extra_headers or {})
+    current = str(merged.get('List-Unsubscribe') or '')
+    if '/unsubscribe' in current and 't=' in current:
+        return merged
+    merged.pop('List-Unsubscribe', None)
+    merged.pop('List-Unsubscribe-Post', None)
+    merged.update(unsubscribe_headers(url))
+    return merged
+
+
+def _unsubscribe_footer_html(url: str, label: str = 'Unsubscribe') -> str:
+    """The footer line appended when a template has no unsubscribe link at
+    all. Small, the letter footer's mute color, nothing else."""
+    safe = html_lib.escape(url, quote=True)
+    return (
+        '<div style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+        'color:#8A8A94;line-height:1.6;text-align:center;'
+        'padding:18px 16px 24px;">'
+        f'<a href="{safe}" style="color:#8A8A94;text-decoration:none;">'
+        f'{html_lib.escape(label)}</a></div>'
+    )
+
+
+def with_unsubscribe(html_body, text_body, url: str):
+    """Make an email's HTML and text both carry `url`. Returns (html, text).
+
+    A bare /unsubscribe link already in the template is pointed at `url`
+    (design untouched). A template with no unsubscribe link gets one small
+    footer line. A text part with no unsubscribe line gets one. A missing text
+    part stays missing: Resend derives it from the HTML, link included.
+    Anything already pointing at a signed link is left alone."""
+    url = (url or '').strip()
+    if not url:
+        return html_body, text_body
+    out_html, out_text = html_body, text_body
+    try:
+        if isinstance(out_html, str) and out_html:
+            safe = html_lib.escape(url, quote=True)
+            out_html = _BARE_UNSUB_HREF_RE.sub(
+                lambda m: f'{m.group(1)}{m.group(2)}{safe}{m.group(2)}',
+                out_html)
+            if not _UNSUB_ANY_RE.search(out_html):
+                footer = _unsubscribe_footer_html(url)
+                idx = out_html.lower().rfind('</body>')
+                out_html = (out_html[:idx] + footer + out_html[idx:]
+                            if idx != -1 else out_html + footer)
+        if isinstance(out_text, str) and out_text:
+            out_text = _BARE_UNSUB_TEXT_RE.sub(lambda m: url, out_text)
+            if not _UNSUB_ANY_RE.search(out_text):
+                out_text = out_text.rstrip('\n') + f"\n\nUnsubscribe: {url}\n"
+    except Exception as e:  # noqa: BLE001 - never break a send
+        print(f"[unsubscribe] footer skipped (non-fatal): {e}")
+        return html_body, text_body
+    return out_html, out_text
+
+
+def send_customer_email(to: str, subject: str, html_body: str,
+                        text_body: str = None, extra_headers: dict = None,
+                        unsubscribe_url: str = None, user_id: str = None,
+                        suppressible: bool = False, **kwargs):
+    """send_email for anything that reaches a customer or a digest recipient.
+
+    Same arguments and return value as send_email, plus the unsubscribe
+    link for THIS person: pass `unsubscribe_url` when the caller already has
+    it, `user_id` when it knows the account, else it is found from the address.
+    The HTML gets a visible link (the template's own bare one is repointed, or
+    one footer line is added), the text gets a line, and the List-Unsubscribe
+    headers are set. Founder-only alerts keep using send_email.
+
+    suppressible=True is for mail to people who may have no account
+    (household-invite, partner-invite, waitlist): an address that opted out
+    through its address link is skipped with a log line and the call returns
+    {'skipped': 'suppressed'} instead of a Resend response."""
+    if suppressible and address_suppressed(to):
+        print(f"[unsubscribe] skipped {subject[:40]!r}: {to} opted out")
+        return {'skipped': 'suppressed'}
+    url = (unsubscribe_url or '').strip() or unsubscribe_url_for_email(
+        to, user_id=user_id)
+    html_body, text_body = with_unsubscribe(html_body, text_body, url)
+    return send_email(
+        to=to, subject=subject, html_body=html_body, text_body=text_body,
+        extra_headers=_merged_unsubscribe_headers(extra_headers, url),
+        **kwargs)
+
+
+def signed_address_unsubscribe_url(email: str,
+                                   base_url: str = 'https://dailynest.io') -> str:
+    """Tamper-proof one-click unsubscribe URL for an ADDRESS that has no
+    account: a household-invite or partner-invite target, a waitlist signup.
+    Same HMAC-over-SECRET_KEY scheme as the holder and recipient links, bound
+    to the lower-cased address, so a leaked link opts out that one address and
+    nothing else.
+
+    URL format: {base_url}/unsubscribe/address?e={email}&t={hmac}
+    """
+    from urllib.parse import quote
+    addr = (email or '').strip().lower()
+    if not addr:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub-address:{addr}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return (f"{base_url.rstrip('/')}/unsubscribe/address"
+            f"?e={quote(addr, safe='')}&t={sig}")
+
+
+def verify_address_unsubscribe_token(email: str, token: str) -> bool:
+    """Counterpart used by the /unsubscribe/address route."""
+    addr = (email or '').strip().lower()
+    if not addr or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub-address:{addr}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
+def address_suppressed(email: str) -> bool:
+    """True iff this address opted out of invite / waitlist / sample mail
+    through its address link. Fails CLOSED (a database error skips the send;
+    an invite can be re-sent, an unwanted email cannot be recalled)."""
+    addr = (email or '').strip().lower()
+    if not addr:
+        return False
+    try:
+        from database import Database
+        return bool(Database().is_email_suppressed(addr))
+    except Exception as e:  # noqa: BLE001
+        print(f"[unsubscribe] suppression check failed (skipping send): {e}")
+        return True
+
+
+def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=None,
+                                  address_url=None):
     """Mail working unsubscribe links after someone typed their address
     on the bare /unsubscribe page.
 
@@ -150,8 +518,9 @@ def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=Non
     """
     to_email = (to_email or '').strip()
     holder_url = (holder_url or '').strip()
+    address_url = (address_url or '').strip()
     links = [l for l in (recipient_links or []) if l and l.get('url')]
-    if not to_email or (not holder_url and not links):
+    if not to_email or (not holder_url and not links and not address_url):
         return False
 
     pills = []
@@ -167,6 +536,20 @@ def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=Non
             'font-weight:700;color:#FFFFFF;background:#4A7AE5;'
             'text-decoration:none;border-radius:999px;padding:13px 26px;'
             'display:inline-block;">Stop my DailyNest emails</a></p>'
+        )
+    if address_url and not holder_url and not links:
+        safe_addr = html_lib.escape(address_url, quote=True)
+        pills.append(
+            '<p style="font-family:Nunito,sans-serif;font-size:16px;'
+            'color:#2D2A26;line-height:1.6;margin:0 0 16px;">'
+            'Tap below and DailyNest will not email this address again '
+            'about invitations, the waitlist or samples.</p>'
+            f'<p style="margin:0 0 24px;"><a href="{safe_addr}" '
+            'style="font-family:Nunito,sans-serif;font-size:15px;'
+            'font-weight:700;color:#FFFFFF;background:#4A7AE5;'
+            'text-decoration:none;border-radius:999px;padding:13px 26px;'
+            'display:inline-block;">Stop DailyNest emails to this address'
+            '</a></p>'
         )
     for item in links:
         url = html_lib.escape(item['url'], quote=True)
@@ -202,6 +585,8 @@ def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=Non
     text_bits = ['Confirm you want off DailyNest emails.\n']
     if holder_url:
         text_bits.append(f'Stop your DailyNest emails: {holder_url}\n')
+    if address_url and not holder_url and not links:
+        text_bits.append(f'Stop DailyNest emails to this address: {address_url}\n')
     for item in links:
         text_bits.append(f"Stop this briefing: {item['url']}\n")
     text_bits.append('\nDid not ask for this? Ignore it.')
@@ -441,12 +826,15 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
         "Manage preferences: https://dailynest.io/settings"
     )
 
-    send_email(
+    result = send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html_body,
         text_body=text_body,
+        suppressible=True,
     )
+    if isinstance(result, dict) and result.get('skipped'):
+        return result
     print(f"[Invite] Partner invite sent to {to_email} (invited by {inviter_email})")
 
 
@@ -507,10 +895,11 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
 
     html_body = _branded_shell(content)
 
-    return send_email(
+    return send_customer_email(
         to=partner_email,
         subject=subject,
         html_body=html_body,
+        suppressible=True,
     )
 
 
@@ -618,7 +1007,7 @@ def _build_rescue_v2_html(
         </div>
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          30 days free. Then $20/month, billed annually. Cancel anytime.
+          2 weeks free. Then $9.99/month, billed annually. Cancel anytime.
         </p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
@@ -651,7 +1040,7 @@ def _build_rescue_v2_text(
         f"{intro_line}\n\n"
         f"{body_paragraph}\n\n"
         f"Finish setup: {finish_url}\n\n"
-        "30 days free. Then $20/month, billed annually. Cancel anytime.\n\n"
+        "2 weeks free. Then $9.99/month, billed annually. Cancel anytime.\n\n"
         "If you decided DailyNest isn't for you, no need to do anything. "
         "We won't email you about this again.\n\n"
         "Alix\n\n"
@@ -682,7 +1071,7 @@ def send_abandoned_billing_email(to_email: str, user_name: str):
     )
     finish_url = 'https://dailynest.io/billing/setup-required'
 
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=subject,
         html_body=_build_rescue_v2_html(first_name, body_paragraph, finish_url),
@@ -732,7 +1121,7 @@ def send_incomplete_onboarding_email(to_email: str, user_name: str):
         "Finish setup and your first digest goes out within minutes."
     )
 
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=subject,
         html_body=_build_rescue_v2_html(
@@ -939,7 +1328,7 @@ def send_grade_ask_email(to_email: str, subject: str, html_body: str,
     tried to classify exceptions into pre-send vs post-send and got it
     wrong (a Resend duplicate-blocked error subclasses RuntimeError, so
     the taxonomy would have released exactly the case it existed to hold)."""
-    result = send_email(
+    result = send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html_body,
@@ -988,9 +1377,9 @@ TRIAL_ENDING_MANAGE_URL = 'https://dailynest.io/settings/account'
 #
 # Monthly frame, no annual total (founder rule 2026-07-31). Nothing is being
 # charged to this reader, so there is no charge to name honestly; the only
-# thing "$240" does here is make the same price read as expensive.
+# thing "$119" does here is make the same price read as expensive.
 TRIAL_ENDING_PRICE_FINEPRINT = (
-    "$20 a month, billed annually. Or $24 a month if you'd rather pay "
+    "$9.99 a month, billed annually. Or $12.99 a month if you'd rather pay "
     "monthly. Cancel anytime."
 )
 
@@ -1138,8 +1527,8 @@ def build_trial_ending_email(variant: str, first_name: str,
     preview renders exactly what a customer would receive.
 
     variant: 'no_card' | 'no_card_final' | 'card_on_file'
-    charge_label: REQUIRED for 'card_on_file', e.g. '$20 a month, billed
-    annually as one payment of $240'. It is read off the customer's real Stripe
+    charge_label: REQUIRED for 'card_on_file', e.g. '$9.99 a month, billed
+    annually as one payment of $119'. It is read off the customer's real Stripe
     subscription by the caller; this function refuses to invent one, because a
     wrong amount in a you-will-be-charged email is worse than no email. This is
     the ONE surface where the annual total is allowed to appear, because it is
@@ -1157,7 +1546,7 @@ def build_trial_ending_email(variant: str, first_name: str,
             'html_body': _build_trial_ending_html(
                 first_name,
                 eyebrow='Heads up',
-                headline_lead=f"Your free month ends {ends}.",
+                headline_lead=f"Your free trial ends {ends}.",
                 headline_em="Here's what happens next.",
                 paragraphs=[
                     f"There's nothing for you to do. On {ends} the card you "
@@ -1187,7 +1576,7 @@ def build_trial_ending_email(variant: str, first_name: str,
 
     if variant == 'no_card_final':
         paragraphs = [
-            f"Quick note. Your free 30 days end on {ends}. After that the "
+            f"Quick note. Your free 2 weeks end on {ends}. After that the "
             "digests stop unless there's a card on file.",
             "If you'd rather stop here, you don't have to do anything. They "
             "end on their own and you're never charged.",
@@ -1196,8 +1585,8 @@ def build_trial_ending_email(variant: str, first_name: str,
             'subject': "Your DailyNest trial ends tomorrow",
             'html_body': _build_trial_ending_html(
                 first_name,
-                eyebrow='Your free month',
-                headline_lead="Your free month ends tomorrow.",
+                eyebrow='Your free trial',
+                headline_lead="Your free trial ends tomorrow.",
                 headline_em="Add a card to keep your mornings.",
                 paragraphs=paragraphs,
                 cta_label='Add a card',
@@ -1211,7 +1600,7 @@ def build_trial_ending_email(variant: str, first_name: str,
 
     if variant == 'no_card':
         paragraphs = [
-            f"Your free 30 days end on {ends}. Add a card before then and "
+            f"Your free 2 weeks end on {ends}. Add a card before then and "
             "nothing changes. Your digest keeps landing at the time you "
             "picked, with the same school emails, the same practice updates, "
             "the same permission slips you'd otherwise be digging for.",
@@ -1220,11 +1609,11 @@ def build_trial_ending_email(variant: str, first_name: str,
             "back up whenever you want.",
         ]
         return {
-            'subject': f"Your free month ends {ends}",
+            'subject': f"Your free trial ends {ends}",
             'html_body': _build_trial_ending_html(
                 first_name,
-                eyebrow='Your free month',
-                headline_lead="Your free month is nearly up.",
+                eyebrow='Your free trial',
+                headline_lead="Your free trial is nearly up.",
                 headline_em="Add a card to keep your mornings.",
                 paragraphs=paragraphs,
                 cta_label='Add a card',
@@ -1247,7 +1636,7 @@ def send_trial_ending_email(to_email: str, user_name: str, variant: str,
     first_name = (user_name or '').split()[0] if user_name else ''
     email = build_trial_ending_email(
         variant, first_name, trial_end_label_str, charge_label=charge_label)
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=email['subject'],
         html_body=email['html_body'],
@@ -1465,7 +1854,7 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else ''
     dash = SIGNUP_CONFIRMATION_DASHBOARD_URL
-    fine_print = ("$0 today. $20/month, billed annually, after your 30 days. "
+    fine_print = ("$0 today. $9.99/month, billed annually, after your 2 weeks. "
                   "Cancel anytime from your dashboard.")
 
     lines = [
@@ -1655,7 +2044,7 @@ def send_quiet_start_email(to_email: str, first_name: str, time_label: str,
     """Mail the quiet-start email. Carries the same List-Unsubscribe headers
     the digest itself does, because it is standing in for a digest send."""
     email = build_quiet_start_email(first_name, time_label, cadence, is_summer)
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=email['subject'],
         html_body=email['html_body'],
@@ -1675,7 +2064,7 @@ def send_signup_confirmation_email(to_email: str, user_name: str, when: str,
     first_name = (user_name or '').split()[0] if user_name else ''
     email = build_signup_confirmation_email(first_name, when, cadence,
                                             time_label)
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=email['subject'],
         html_body=email['html_body'],
@@ -1762,7 +2151,7 @@ def send_reauth_reconnect_email(to_email: str, user_name: str = ''):
     first_name = (user_name or '').split()[0] if user_name else ''
     from lifecycle import build_reconnect_email
     built = build_reconnect_email(1, first_name, to_email)
-    result = send_email(
+    result = send_customer_email(
         to=to_email,
         subject=built['subject'],
         html_body=_build_reauth_rescue_html(first_name, to_email),
@@ -1899,7 +2288,7 @@ def send_recipient_removed_notice(to_email: str, holder_name: str,
     """
     subject, html, text = build_recipient_removed_notice(
         holder_name, recipient_name, recipient_email, removed_on)
-    send_email(to=to_email, subject=subject, html_body=html, text_body=text)
+    send_customer_email(to=to_email, subject=subject, html_body=html, text_body=text)
     print(f"[recipient-removed] notice sent to {to_email}")
 
 
@@ -2330,7 +2719,7 @@ def send_grade_advance_email(to_email: str, first_name: str, kid_lines,
     sends — the admin endpoint owns the gating (dry-run vs execute)."""
     subject, html, text = build_grade_advance_email(
         first_name, kid_lines, settings_url)
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html,
@@ -2656,7 +3045,7 @@ def send_fall_check_no_kids_email(to_email: str, first_name: str):
     """Send the zero-kids fall-check variant. Same transport as
     send_fall_check_email; only the rendered copy differs."""
     subject, html, text = build_fall_check_no_kids_email(first_name)
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html,
@@ -2677,7 +3066,7 @@ def send_fall_check_email(to_email: str, first_name: str, kid_lines,
     execute gating."""
     subject, html, text = build_fall_check_email(
         first_name, kid_lines, settings_url)
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html,
@@ -2775,7 +3164,7 @@ def send_winback_email(to_email: str, user_name: str = None):
             'must explicitly approve (set WINBACK_APPROVED=1 in Render env) '
             'before any customer win-back email can be sent.')
     first_name = (user_name or '').split()[0] if user_name else ''
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=WINBACK_SUBJECT,
         html_body=_build_winback_v2_html(first_name),
@@ -2926,7 +3315,7 @@ def send_mothers_day_referral_email(to_email: str, user_name: str, referral_url:
     the 30-day cohort trial AND the customer gets credit via referrer_id."""
     first_name = (user_name or '').split()[0] if user_name else ''
     subject = "mother's day gift idea that doesn't involve brunch"
-    send_email(
+    send_customer_email(
         to=to_email,
         subject=subject,
         html_body=_build_mothers_day_referral_v2_html(first_name, referral_url),
@@ -3155,7 +3544,8 @@ def send_household_announcement(user, household):
     """Send the one-time household-pairing announcement to a primary user."""
     html = _build_household_announcement_html(user, household)
     subject = "Now you can add another inbox"
-    return send_email(to=user['email'], subject=subject, html_body=html)
+    return send_customer_email(to=user['email'], subject=subject, html_body=html,
+                               user_id=user.get('id'))
 
 
 SMS_BETA_SUBJECT = "Join the SMS Beta"
@@ -3304,7 +3694,7 @@ def send_summer_camp_email(user):
     (needs id, email, display_name)."""
     html, text = build_summer_camp_email(user)
     unsub_url = signed_unsubscribe_url(user.get('id', ''))
-    return send_email(
+    return send_customer_email(
         to=user['email'],
         subject=SUMMER_CAMP_SUBJECT,
         html_body=html,
@@ -3314,6 +3704,7 @@ def send_summer_camp_email(user):
             'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
         },
         idempotency_key=f"summercamp:{user.get('id', '')}",
+        user_id=user.get('id'),
     )
 
 
@@ -3377,7 +3768,7 @@ def send_forward_in_confirmation(to_email: str, kind: str, detail: dict = None):
     the save@ address so the reply threads naturally with what they forwarded."""
     subject, html, text = _build_forward_in_confirmation(kind, detail)
     save_addr = os.environ.get('FORWARD_IN_ADDRESS', 'save@dailynest.io')
-    return send_email(
+    return send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html,
@@ -3552,7 +3943,7 @@ def send_connect_link_email(to_email: str, user_name: str, connect_url: str):
     """Mail the connect link. Always to the address on the ACCOUNT — callers
     must never pass an address taken from a form."""
     subject, html, text = build_connect_link_email(user_name, connect_url)
-    send_email(to=to_email, subject=subject, html_body=html, text_body=text)
+    send_customer_email(to=to_email, subject=subject, html_body=html, text_body=text)
     print(f"[Connect] connect link emailed to {to_email}")
 
 
@@ -3613,5 +4004,5 @@ def send_gmail_connected_email(to_email: str, user_name: str,
     (which is not necessarily the mailbox that was just connected — that
     difference is the entire point)."""
     subject, html, text = build_gmail_connected_email(user_name, connected_email)
-    send_email(to=to_email, subject=subject, html_body=html, text_body=text)
+    send_customer_email(to=to_email, subject=subject, html_body=html, text_body=text)
     print(f"[Connect] connected-confirmation emailed to {to_email}")

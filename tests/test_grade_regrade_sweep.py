@@ -24,6 +24,7 @@ import importlib
 import json
 import os
 import sqlite3
+from tests.neutral_db import connect_path as neutral_connect_path
 import sys
 import tempfile
 
@@ -170,7 +171,7 @@ def _get(client, admin_key, qs=''):
 
 
 def _row(db_path, table, idcol, idval):
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         conn.row_factory = sqlite3.Row
         r = conn.execute(
             f"SELECT hidden_at, hidden_reason, dismissed_at, child_name "
@@ -179,7 +180,7 @@ def _row(db_path, table, idcol, idval):
 
 
 def _snapshot(db_path):
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         evs = conn.execute(
             "SELECT event_id, hidden_at, hidden_reason, dismissed_at, "
             "child_name FROM pending_events ORDER BY event_id").fetchall()
@@ -190,7 +191,7 @@ def _snapshot(db_path):
 
 
 def _restore_log(db_path, batch_id=None):
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         conn.row_factory = sqlite3.Row
         try:
             if batch_id:
@@ -199,7 +200,13 @@ def _restore_log(db_path, batch_id=None):
                     (batch_id,)).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM judge_restore_log").fetchall()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError:       # no such table (SQLite)
+            return []
+        except Exception as exc:               # noqa: BLE001
+            # ... and Postgres's UndefinedTable: the log table is created by
+            # the endpoint the first time it writes, so before that it is absent.
+            if type(exc).__name__ != 'UndefinedTable':
+                raise
             return []
     return [dict(r) for r in rows]
 
@@ -278,7 +285,7 @@ def test_candidate_set_is_recomputed_from_CURRENT_grades(client, admin_key,
                                                          seeded_db):
     """No pasted list: put Devon back in grade 4 and the anchor stops
     qualifying, with no code change anywhere."""
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         conn.execute("UPDATE children SET grade=4, current_grade='4th grade' "
                      "WHERE id='k-devon'")
         conn.commit()

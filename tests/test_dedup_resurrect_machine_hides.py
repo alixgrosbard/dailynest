@@ -160,9 +160,11 @@ class TestJudgeHideResurrects:
                          src='em-1')
         assert temp_db.mark_event_hidden(USER, eid, 'judge_relevance')
         with temp_db._connection() as conn:
+            from datetime import datetime, timedelta
             conn.execute(
-                "UPDATE pending_events SET created_at = "
-                "datetime('now', '-1 hour') WHERE event_id = ?", (eid,))
+                "UPDATE pending_events SET created_at = ? WHERE event_id = ?",
+                ((datetime.utcnow() - timedelta(hours=1)).strftime(
+                    '%Y-%m-%d %H:%M:%S'), eid))
         got = _add_event(temp_db, 'Visiting Day', date='2026-08-03',
                          src='em-1')
         assert got == eid

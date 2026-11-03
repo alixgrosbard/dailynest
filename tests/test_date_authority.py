@@ -6,6 +6,7 @@ persist time, dedup upgrades it) and were the only entity_store tests covering
 non-dead code — preserved here after the module + its test file were deleted.
 """
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 
 from date_authority import date_authority
 
@@ -38,7 +39,7 @@ def test_date_authority_column_round_trips(temp_db):
         source_sender='office@ramapocamp.com', user_id='u1',
         activity_type='camp', date_authority=None)        # original (NULL)
 
-    with sqlite3.connect(temp_db.db_path) as conn:
+    with neutral_connect(temp_db) as conn:
         rows = {r[0]: r[1] for r in conn.execute(
             "SELECT event_id, date_authority FROM pending_events WHERE user_id='u1'")}
     assert rows['g1'] == 3
@@ -60,7 +61,7 @@ def test_dedup_upgrades_date_authority_on_guide_rementions(temp_db):
         child_name='Lucie', source_email_id='m2',
         source_sender='office@ramapocamp.com', user_id='u1',
         activity_type='camp', date_authority=3)               # guide-grounded
-    with sqlite3.connect(temp_db.db_path) as conn:
+    with neutral_connect(temp_db) as conn:
         auth = conn.execute(
             "SELECT date_authority FROM pending_events WHERE event_id=?",
             (eid,)).fetchone()[0]
@@ -71,7 +72,7 @@ def test_dedup_upgrades_date_authority_on_guide_rementions(temp_db):
         child_name='Lucie', source_email_id='m3',
         source_sender='office@ramapocamp.com', user_id='u1',
         activity_type='camp', date_authority=1)
-    with sqlite3.connect(temp_db.db_path) as conn:
+    with neutral_connect(temp_db) as conn:
         auth = conn.execute(
             "SELECT date_authority FROM pending_events WHERE event_id=?",
             (eid,)).fetchone()[0]

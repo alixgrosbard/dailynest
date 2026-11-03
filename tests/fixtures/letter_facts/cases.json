@@ -1,0 +1,1422 @@
+{
+ "about": "Invented emails with known right answers. No real inbox, name or address. See letter_facts_eval.py.",
+ "cases": [
+  {
+   "id": "range_becomes_one_later_day",
+   "type": "wrong_date",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "fest1",
+     "sent": "Tue, 13 Oct 2026 15:02:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fall Festival this weekend!",
+     "body": "Hi Hillcrest families,\n\nThe Fall Festival runs Saturday and Sunday, October 18-19, on the back field. Games open at 11:00 a.m. both days. Bring a reusable water bottle.\n\nSee you there,\nThe PTO"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest PTO: Fall Festival",
+      "date": "2026-10-19",
+      "time": "11:00 AM",
+      "location": "Hillcrest Elementary back field",
+      "child": "Maya",
+      "description": "Oct 19 or 20, games open at 11.",
+      "source_email_num": 1,
+      "source_subject": "Fall Festival this weekend!",
+      "source_quote": "The Fall Festival runs Saturday and Sunday, October 18-19"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "the festival is Oct 18-19",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall Festival"
+     },
+     "date": "2026-10-18",
+     "end_date": "2026-10-19",
+     "text_lacks": [
+      "Oct 20",
+      "October 20"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "class_list_cut_short",
+   "type": "wrong_date",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "art1",
+     "sent": "Mon, 12 Oct 2026 09:10:00 -0400",
+     "sender": "Riverbend Music Studio <hello@riverbend-music.example>",
+     "subject": "Fall ukulele class dates",
+     "body": "Hello Maya's grown-ups,\n\nFall ukulele meets Wednesdays at 4:15 p.m. on these dates: October 21, October 28, November 4, November 11, November 18, December 2, December 9, and December 16. No class the week of Thanksgiving.\n\nRiverbend Music Studio"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Riverbend Music: Fall ukulele class",
+      "date": "2026-10-21",
+      "end_time": "2026-11-18",
+      "time": "4:15 PM",
+      "child": "Maya",
+      "description": "Wednesdays through Nov 18.",
+      "source_email_num": 1,
+      "source_subject": "Fall ukulele class dates",
+      "source_quote": "Fall ukulele meets Wednesdays at 4:15 p.m. on these dates"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "the series runs through Dec 16",
+     "find": {
+      "kind": "event",
+      "title_has": "ukulele"
+     },
+     "date": "2026-10-21",
+     "end_date": "2026-12-16",
+     "text_lacks": [
+      "through Nov 18"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "next_wednesday_counted_from_the_email_not_the_letter",
+   "type": "wrong_date",
+   "letter_day": "2026-10-12",
+   "emails": [
+    {
+     "id": "pic1",
+     "sent": "Thu, 08 Oct 2026 14:30:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Picture day reminder",
+     "body": "Dear families,\n\nPicture day is next Wednesday. Students should wear school colors. Order forms went home in backpacks last week.\n\nHillcrest Office"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Picture day",
+      "date": "2026-10-21",
+      "child": "Maya",
+      "description": "Wear school colors.",
+      "source_email_num": 1,
+      "source_subject": "Picture day reminder",
+      "source_quote": "Picture day is next Wednesday"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "next Wednesday after Thu Oct 8 is Oct 14",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date": "2026-10-14",
+     "date_not": "2026-10-21"
+    }
+   ]
+  },
+  {
+   "id": "this_week_means_the_week_the_email_was_sent",
+   "type": "wrong_date",
+   "letter_day": "2026-10-14",
+   "emails": [
+    {
+     "id": "game1",
+     "sent": "Mon, 05 Oct 2026 18:00:00 -0400",
+     "sender": "Coach Dana <coach@riverbend-soccer.example>",
+     "subject": "U9 game this week",
+     "body": "Hi Riverbend families,\n\nThe U9 game this week is Saturday at 10:00 a.m. at Miller Field. Please arrive 20 minutes early.\n\nCoach Dana"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Riverbend Soccer: U9 game",
+      "date": "2026-10-17",
+      "time": "10:00 AM",
+      "location": "Miller Field",
+      "child": "Maya",
+      "description": "Arrive 20 minutes early.",
+      "source_email_num": 1,
+      "source_subject": "U9 game this week",
+      "source_quote": "The U9 game this week is Saturday at 10:00 a.m."
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "a game from the week of Oct 5 is not this Saturday",
+     "find": {
+      "kind": "event",
+      "title_has": "U9 game"
+     },
+     "absent": true
+    }
+   ]
+  },
+  {
+   "id": "closed_turn_in_window_never_dated_the_letter_day",
+   "type": "wrong_date",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "turnin1",
+     "sent": "Fri, 09 Oct 2026 12:00:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Library book turn-in Oct 14-15",
+     "body": "Dear families,\n\nLibrary book turn-in is Wednesday and Thursday, October 14-15. Please send all books back in your child's backpack on one of those days.\n\nHillcrest Office"
+    }
+   ],
+   "writer": {
+    "events": [],
+    "action_items": [
+     {
+      "task": "Send library books back in Maya's backpack",
+      "deadline": "2026-10-15",
+      "child": "Maya",
+      "description": "Turn-in window Oct 14-15.",
+      "source_email_num": 1,
+      "source_subject": "Library book turn-in Oct 14-15",
+      "source_quote": "Library book turn-in is Wednesday and Thursday, October 14-15"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "a window that closed yesterday is never due today",
+     "find": {
+      "kind": "action",
+      "title_has": "library books"
+     },
+     "date_not": [
+      "2026-10-16",
+      "2026-10-17"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "deadline_past_the_cut_still_counts",
+   "type": "date_missing",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "long1",
+     "sent": "Wed, 14 Oct 2026 16:45:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Week 7 classroom news",
+     "body": "Hi families,\n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nClassroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. Classroom news: this week the third graders finished their reading unit and started a project on local rivers. \n\nOne more thing: the field trip permission slip for the science center is due back Friday, October 23. Thank you!\n\nMs. Ortiz"
+    }
+   ],
+   "writer": {
+    "events": [],
+    "action_items": [
+     {
+      "task": "Return the science center permission slip",
+      "child": "Maya",
+      "description": "Field trip permission slip.",
+      "source_email_num": 1,
+      "source_subject": "Week 7 classroom news",
+      "source_quote": "the field trip permission slip for the science center is due back"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the slip is due Oct 23 even though it sits past the 20,000-character cut",
+     "find": {
+      "kind": "action",
+      "title_has": "permission slip"
+     },
+     "date": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "stated_deadline_left_off",
+   "type": "date_missing",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "photo1",
+     "sent": "Thu, 15 Oct 2026 08:05:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Photo orders due Monday",
+     "body": "Dear families,\n\nPhoto order forms and payment are due Monday, October 19. Retakes are Thursday, November 5.\n\nHillcrest Office"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Picture retakes",
+      "date": "2026-11-05",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Photo orders due Monday",
+      "source_quote": "Retakes are Thursday, November 5"
+     }
+    ],
+    "action_items": [
+     {
+      "task": "Send in the photo order form and payment",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Photo orders due Monday",
+      "source_quote": "Photo order forms and payment are due Monday"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the order is due Oct 19",
+     "find": {
+      "kind": "action",
+      "title_has": "photo order"
+     },
+     "date": "2026-10-19"
+    },
+    {
+     "label": "retakes stay Nov 5",
+     "find": {
+      "kind": "event",
+      "title_has": "retakes"
+     },
+     "date": "2026-11-05"
+    }
+   ]
+  },
+  {
+   "id": "stated_clock_survives_a_reminder_with_no_clock",
+   "type": "wrong_time",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "bake1",
+     "sent": "Mon, 12 Oct 2026 10:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Bake sale Saturday",
+     "body": "Hi families,\n\nThe bake sale is Saturday, October 17, 10:00 a.m. in the front lobby. Donations welcome.\n\nThe PTO"
+    },
+    {
+     "id": "bake2",
+     "sent": "Thu, 15 Oct 2026 17:30:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Reminder: bake sale Saturday",
+     "body": "Quick reminder that the bake sale is this Saturday in the front lobby. Thank you to everyone who signed up to bake!\n\nThe PTO"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest PTO: Bake sale",
+      "date": "2026-10-17",
+      "time": "time to confirm",
+      "location": "Front lobby",
+      "child": "Maya",
+      "description": "Donations welcome.",
+      "source_email_num": 2,
+      "source_subject": "Reminder: bake sale Saturday",
+      "source_quote": "the bake sale is this Saturday in the front lobby"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "10:00 a.m. was stated; a reminder without a clock is not a conflict",
+     "find": {
+      "kind": "event",
+      "title_has": "Bake sale"
+     },
+     "date": "2026-10-17",
+     "time_has": "10:00",
+     "text_lacks": [
+      "time to confirm"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "newer_email_moves_the_clock",
+   "type": "wrong_time",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "conc1",
+     "sent": "Fri, 09 Oct 2026 09:00:00 -0400",
+     "sender": "Riverbend Music Studio <hello@riverbend-music.example>",
+     "subject": "Fall recital Oct 24",
+     "body": "Hello families,\n\nThe fall recital is Saturday, October 24 at 10:00 a.m. in the studio hall.\n\nRiverbend Music Studio"
+    },
+    {
+     "id": "conc2",
+     "sent": "Wed, 14 Oct 2026 11:20:00 -0400",
+     "sender": "Riverbend Music Studio <hello@riverbend-music.example>",
+     "subject": "Recital time change",
+     "body": "Hello families,\n\nPlease note the fall recital on Saturday, October 24 has moved to 2:00 p.m. Same place, the studio hall.\n\nRiverbend Music Studio"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Riverbend Music: Fall recital",
+      "date": "2026-10-24",
+      "time": "10:00 AM",
+      "location": "Studio hall",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Fall recital Oct 24",
+      "source_quote": "The fall recital is Saturday, October 24 at 10:00 a.m."
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "one recital",
+     "find": {
+      "kind": "event",
+      "title_has": "recital"
+     },
+     "count": 1
+    },
+    {
+     "label": "the newer email says 2:00 p.m.",
+     "find": {
+      "kind": "event",
+      "title_has": "recital"
+     },
+     "time_has": "2:00",
+     "time_lacks": "10:00"
+    }
+   ]
+  },
+  {
+   "id": "pacific_clock_keeps_its_zone",
+   "type": "wrong_time",
+   "letter_day": "2026-10-16",
+   "timezone": "America/New_York",
+   "emails": [
+    {
+     "id": "zoom1",
+     "sent": "Tue, 13 Oct 2026 12:00:00 -0700",
+     "sender": "Kids Coding Online <team@kidscode.example>",
+     "subject": "Live session Tuesday",
+     "body": "Hi parents,\n\nMaya's live coding session is Tuesday, October 20 at 1:00 PM Pacific. The link is in your dashboard.\n\nKids Coding"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Kids Coding: Live session",
+      "date": "2026-10-20",
+      "time": "1:00 PM",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Live session Tuesday",
+      "source_quote": "Tuesday, October 20 at 1:00 PM Pacific"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "an Eastern family is not shown a Pacific clock as their own",
+     "find": {
+      "kind": "event",
+      "title_has": "coding"
+     },
+     "text_has_any": [
+      "Pacific",
+      "PT",
+      "4:00 PM",
+      "4:00 p.m."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "correct_dash_and_dotted_am_stay_right",
+   "type": "wrong_time",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "conf1",
+     "sent": "Thu, 08 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Conferences Oct. 21–22",
+     "body": "Dear families,\n\nParent-teacher conferences are Oct. 21–22. Sign-up slots start at 10:00 a.m. each day.\n\nHillcrest Office"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Parent-teacher conferences",
+      "date": "2026-10-21",
+      "end_time": "2026-10-22",
+      "time": "10:00 AM",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Conferences Oct. 21–22",
+      "source_quote": "Parent-teacher conferences are Oct. 21–22"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "a right date and clock stay right through cleanup",
+     "find": {
+      "kind": "event",
+      "title_has": "conferences"
+     },
+     "date": "2026-10-21",
+     "end_date": "2026-10-22",
+     "time_has": "10:00"
+    }
+   ]
+  },
+  {
+   "id": "footer_street_is_not_the_place",
+   "type": "wrong_place",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "play1",
+     "sent": "Wed, 14 Oct 2026 13:00:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Third grade play Oct 22",
+     "body": "Dear families,\n\nThe third grade play is Thursday, October 22 at 6:30 p.m. in Harmon Hall. Doors open at 6:00.\n\nThank you,\nHillcrest Office\n\n--\nHillcrest Elementary\n412 Elm Street\nUnsubscribe | Manage preferences"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Third grade play",
+      "date": "2026-10-22",
+      "time": "6:30 PM",
+      "location": "412 Elm Street",
+      "child": "Maya",
+      "description": "Doors open at 6:00.",
+      "source_email_num": 1,
+      "source_subject": "Third grade play Oct 22",
+      "source_quote": "The third grade play is Thursday, October 22 at 6:30 p.m. in Harmon Hall"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "one play",
+     "find": {
+      "kind": "event",
+      "title_has": "play"
+     },
+     "count": 1
+    },
+    {
+     "label": "the place is the hall named in the body, not the footer street",
+     "find": {
+      "kind": "event",
+      "title_has": "play"
+     },
+     "location_has": "Harmon Hall",
+     "location_lacks": "Elm Street"
+    }
+   ]
+  },
+  {
+   "id": "sidewalk_named_in_the_email_is_the_place",
+   "type": "wrong_place",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "walk1",
+     "sent": "Thu, 15 Oct 2026 07:45:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Walk to School Day Wednesday",
+     "body": "Hi families,\n\nWalk to School Day is Wednesday, October 21. Meet at 7:45 a.m. on the Maple Avenue sidewalk by the crossing guard and we will walk in together.\n\nThe PTO"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest PTO: Walk to School Day",
+      "date": "2026-10-21",
+      "time": "7:45 AM",
+      "location": "Hillcrest Elementary",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Walk to School Day Wednesday",
+      "source_quote": "Meet at 7:45 a.m. on the Maple Avenue sidewalk"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "the meeting place is the sidewalk the email named",
+     "find": {
+      "kind": "event",
+      "title_has": "Walk to School"
+     },
+     "text_has": "Maple Avenue"
+    }
+   ]
+  },
+  {
+   "id": "drop_off_and_pick_up_both_stay",
+   "type": "wrong_place",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "trip1",
+     "sent": "Tue, 13 Oct 2026 09:30:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Science center trip Oct 23",
+     "body": "Hi families,\n\nOur science center trip is Friday, October 23. Drop-off is at the school front circle at 8:00 a.m. as usual. Pick-up is at the science center main entrance at 2:30 p.m., NOT at school.\n\nMs. Ortiz"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Science center trip",
+      "date": "2026-10-23",
+      "time": "8:00 AM",
+      "location": "Science center main entrance",
+      "child": "Maya",
+      "description": "Pick-up 2:30 p.m.",
+      "source_email_num": 1,
+      "source_subject": "Science center trip Oct 23",
+      "source_quote": "Pick-up is at the science center main entrance at 2:30 p.m."
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "both places print, drop-off first",
+     "find": {
+      "kind": "event",
+      "title_has": "Science center trip"
+     },
+     "text_has": [
+      "front circle",
+      "main entrance"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "confirmed_registration_is_not_a_register_todo",
+   "type": "wrong_todo",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "chess1",
+     "sent": "Mon, 12 Oct 2026 10:00:00 -0400",
+     "sender": "Hillcrest Chess Club <chess@hillcrest-elem.example>",
+     "subject": "Register for fall chess",
+     "body": "Hi families,\n\nPlease register for the fall chess session by Friday, October 16. Sessions start Tuesday, October 20 at 3:15 p.m. in Room 12.\n\nChess Club"
+    },
+    {
+     "id": "chess2",
+     "sent": "Wed, 14 Oct 2026 15:10:00 -0400",
+     "sender": "Hillcrest Chess Club <chess@hillcrest-elem.example>",
+     "subject": "Registration confirmed: Maya",
+     "body": "Hi,\n\nMaya's registration for the fall chess session is confirmed. See you Tuesday, October 20 at 3:15 p.m. in Room 12.\n\nChess Club"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Chess Club: Fall chess session",
+      "date": "2026-10-20",
+      "time": "3:15 PM",
+      "location": "Room 12",
+      "child": "Maya",
+      "source_email_num": 2,
+      "source_subject": "Registration confirmed: Maya",
+      "source_quote": "See you Tuesday, October 20 at 3:15 p.m. in Room 12"
+     }
+    ],
+    "action_items": [
+     {
+      "task": "Register Maya for the fall chess session",
+      "deadline": "2026-10-16",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Register for fall chess",
+      "source_quote": "Please register for the fall chess session by Friday, October 16"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "a confirmed registration is not an open to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "register"
+     },
+     "absent": true
+    },
+    {
+     "label": "the session itself stays",
+     "find": {
+      "kind": "event",
+      "title_has": "chess"
+     },
+     "date": "2026-10-20"
+    }
+   ]
+  },
+  {
+   "id": "only_if_is_not_a_required_call",
+   "type": "wrong_todo",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "read1",
+     "sent": "Wed, 14 Oct 2026 14:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Reading assessment results",
+     "body": "Hi,\n\nMaya's fall reading assessment results are attached. She is right on track. Call the office only if you would like to discuss them; otherwise no action is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "writer": {
+    "events": [],
+    "action_items": [
+     {
+      "task": "Call the school about Maya's reading assessment",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Reading assessment results",
+      "source_quote": "Call the office only if you would like to discuss them"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no required call; the condition stays if anything prints",
+     "find": {
+      "kind": "action",
+      "title_has": "call"
+     },
+     "absent": true
+    }
+   ]
+  },
+  {
+   "id": "newer_price_wins",
+   "type": "wrong_todo",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "tix1",
+     "sent": "Thu, 08 Oct 2026 11:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Trunk or Treat tickets",
+     "body": "Hi families,\n\nTrunk or Treat is Friday, October 30 from 5:30 to 7:00 p.m. in the parking lot. Tickets are $12 per family and $5 for extra trunk spots. Buy online by October 28.\n\nThe PTO"
+    },
+    {
+     "id": "tix2",
+     "sent": "Wed, 14 Oct 2026 09:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Correction: Trunk or Treat ticket prices",
+     "body": "Hi families,\n\nA correction to last week's note: Trunk or Treat tickets are $15 per family and $7 for extra trunk spots. Buy online by October 28.\n\nThe PTO"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest PTO: Trunk or Treat",
+      "date": "2026-10-30",
+      "time": "5:30 PM",
+      "location": "Parking lot",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Trunk or Treat tickets",
+      "source_quote": "Trunk or Treat is Friday, October 30 from 5:30 to 7:00 p.m."
+     }
+    ],
+    "action_items": [
+     {
+      "task": "Buy Trunk or Treat tickets ($12 per family, $5 per extra trunk spot)",
+      "deadline": "2026-10-28",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Trunk or Treat tickets",
+      "source_quote": "Tickets are $12 per family and $5 for extra trunk spots"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the corrected price prints",
+     "find": {
+      "kind": "action",
+      "title_has": "tickets"
+     },
+     "text_has": [
+      "$15",
+      "$7"
+     ],
+     "text_lacks": [
+      "$12",
+      "$5 "
+     ]
+    }
+   ]
+  },
+  {
+   "id": "pink_top_keeps_its_color",
+   "type": "wrong_todo",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "spirit1",
+     "sent": "Thu, 15 Oct 2026 16:00:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Spirit Day Friday",
+     "body": "Dear families,\n\nFriday, October 23 is Spirit Day. Please have your child wear a pink top for the all-school photo.\n\nHillcrest Office"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Spirit Day",
+      "date": "2026-10-23",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Spirit Day Friday",
+      "source_quote": "Friday, October 23 is Spirit Day"
+     }
+    ],
+    "action_items": [
+     {
+      "task": "Have Maya wear a top for the all-school photo",
+      "deadline": "2026-10-23",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Spirit Day Friday",
+      "source_quote": "wear a pink top for the all-school photo"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the color word survives",
+     "find": {
+      "title_has": "all-school photo"
+     },
+     "text_has": "pink"
+    }
+   ]
+  },
+  {
+   "id": "a_question_is_not_an_instruction",
+   "type": "made_up_ask",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "ask1",
+     "sent": "Thu, 15 Oct 2026 19:10:00 -0400",
+     "sender": "Coach Dana <coach@riverbend-soccer.example>",
+     "subject": "Quick question about Saturday",
+     "body": "Hi,\n\nIs it OK if Maya gets dropped off at 7:30 on Saturday instead of 8:00? A few families asked and I want to check before I say yes. Game is still 9:00 at Miller Field.\n\nCoach Dana"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Riverbend Soccer: Game",
+      "date": "2026-10-17",
+      "time": "9:00 AM",
+      "location": "Miller Field",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Quick question about Saturday",
+      "source_quote": "Game is still 9:00 at Miller Field"
+     }
+    ],
+    "action_items": [
+     {
+      "task": "Drop Maya off at 7:30 on Saturday",
+      "deadline": "2026-10-17",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Quick question about Saturday",
+      "source_quote": "Is it OK if Maya gets dropped off at 7:30 on Saturday"
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the coach asked a question; nobody was told to drop off at 7:30",
+     "find": {
+      "kind": "action",
+      "title_has": "drop"
+     },
+     "absent": true
+    },
+    {
+     "label": "the game stays",
+     "find": {
+      "kind": "event",
+      "title_has": "game"
+     },
+     "date": "2026-10-17",
+     "time_has": "9:00"
+    }
+   ]
+  },
+  {
+   "id": "two_ticket_emails_one_item",
+   "type": "repeat",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "t1",
+     "sent": "Tue, 13 Oct 2026 10:00:00 -0400",
+     "sender": "Riverbend Theater <box@riverbend-theater.example>",
+     "subject": "Your tickets: Family Matinee Oct 25",
+     "body": "Thank you for your purchase.\n\nTwo child tickets purchased for the Family Matinee on Sunday, October 25 at 2:00 p.m. The name will be on the guest list.\n\nRiverbend Theater"
+    },
+    {
+     "id": "t2",
+     "sent": "Thu, 15 Oct 2026 10:00:00 -0400",
+     "sender": "Riverbend Theater <box@riverbend-theater.example>",
+     "subject": "Reminder: Family Matinee this Sunday",
+     "body": "See you Sunday!\n\nTwo child general admission tickets for the Family Matinee, Sunday, October 25 at 2:00 p.m. The name will be on the guest list at the venue, 90 Water Street.\n\nRiverbend Theater"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Riverbend Theater: Family Matinee (two child tickets purchased)",
+      "date": "2026-10-25",
+      "time": "2:00 PM",
+      "child": "Maya",
+      "description": "Name will be on the guest list.",
+      "source_email_num": 1,
+      "source_subject": "Your tickets: Family Matinee Oct 25",
+      "source_quote": "Two child tickets purchased for the Family Matinee"
+     },
+     {
+      "title": "Riverbend Theater: Family Matinee, two child general admission tickets",
+      "date": "2026-10-25",
+      "time": "2:00 PM",
+      "location": "90 Water Street",
+      "child": "Maya",
+      "description": "Name on the guest list at the venue.",
+      "source_email_num": 2,
+      "source_subject": "Reminder: Family Matinee this Sunday",
+      "source_quote": "Two child general admission tickets for the Family Matinee"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "one matinee, not two",
+     "find": {
+      "kind": "event",
+      "title_has": "Matinee"
+     },
+     "count": 1
+    },
+    {
+     "label": "the survivor keeps the venue",
+     "find": {
+      "kind": "event",
+      "title_has": "Matinee"
+     },
+     "text_has": "Water Street"
+    }
+   ]
+  },
+  {
+   "id": "two_practices_same_day_stay_two",
+   "type": "repeat",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "s1",
+     "sent": "Wed, 14 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <coach@riverbend-soccer.example>",
+     "subject": "Monday practice",
+     "body": "Hi families,\n\nSoccer practice Monday, October 19 at 10:00 a.m. at Miller Field.\n\nCoach Dana"
+    },
+    {
+     "id": "p1",
+     "sent": "Wed, 14 Oct 2026 09:00:00 -0400",
+     "sender": "Riverbend Music Studio <hello@riverbend-music.example>",
+     "subject": "Monday piano",
+     "body": "Hello,\n\nPiano practice Monday, October 19 at Studio B. Bring the blue book.\n\nRiverbend Music Studio"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Riverbend Soccer: Soccer practice",
+      "date": "2026-10-19",
+      "time": "10:00 AM",
+      "location": "Miller Field",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Monday practice",
+      "source_quote": "Soccer practice Monday, October 19 at 10:00 a.m."
+     },
+     {
+      "title": "Riverbend Music: Piano practice",
+      "date": "2026-10-19",
+      "location": "Studio B",
+      "child": "Maya",
+      "description": "Bring the blue book.",
+      "source_email_num": 2,
+      "source_subject": "Monday piano",
+      "source_quote": "Piano practice Monday, October 19 at Studio B"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "soccer stays its own row",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer"
+     },
+     "count": 1
+    },
+    {
+     "label": "soccer is not at Studio B",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer"
+     },
+     "location_lacks": "Studio B",
+     "time_has": "10:00"
+    },
+    {
+     "label": "piano stays its own row",
+     "find": {
+      "kind": "event",
+      "title_has": "Piano"
+     },
+     "count": 1
+    },
+    {
+     "label": "piano has no 10 o'clock",
+     "find": {
+      "kind": "event",
+      "title_has": "Piano"
+     },
+     "location_has": "Studio B",
+     "time_lacks": "10:00"
+    }
+   ]
+  },
+  {
+   "id": "two_unnamed_practices_are_not_combined",
+   "type": "repeat",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "u1",
+     "sent": "Wed, 14 Oct 2026 08:00:00 -0400",
+     "sender": "Coach A <a@club-one.example>",
+     "subject": "Practice Monday",
+     "body": "Practice Monday, October 19 at 10:00 a.m.\n\nCoach A"
+    },
+    {
+     "id": "u2",
+     "sent": "Wed, 14 Oct 2026 09:00:00 -0400",
+     "sender": "Coach B <b@club-two.example>",
+     "subject": "Practice Monday",
+     "body": "Practice Monday, October 19 at Studio B.\n\nCoach B"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Practice",
+      "date": "2026-10-19",
+      "time": "10:00 AM",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Practice Monday",
+      "source_quote": "Practice Monday, October 19 at 10:00 a.m."
+     },
+     {
+      "title": "Practice",
+      "date": "2026-10-19",
+      "location": "Studio B",
+      "child": "Maya",
+      "source_email_num": 2,
+      "source_subject": "Practice Monday",
+      "source_quote": "Practice Monday, October 19 at Studio B"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "two practices with no sport named stay two",
+     "find": {
+      "kind": "event",
+      "title_has": "Practice"
+     },
+     "count": 2
+    },
+    {
+     "label": "the clock and the place are not combined onto one row",
+     "find": {
+      "kind": "event",
+      "title_has": "Practice",
+      "text_has": "Studio B"
+     },
+     "time_lacks": "10:00"
+    }
+   ]
+  },
+  {
+   "id": "another_familys_calendar_never_prints",
+   "type": "cross_account",
+   "letter_day": "2026-10-16",
+   "kids": [
+    {
+     "name": "Maya",
+     "school": "Hillcrest Elementary",
+     "grade": 3
+    }
+   ],
+   "other_account": {
+    "kids": [
+     {
+      "name": "Theo",
+      "school": "Hillcrest Elementary",
+      "grade": 5
+     }
+    ],
+    "calendar_source": "email",
+    "calendar_events": [
+     {
+      "date": "2026-10-26",
+      "title": "No school - teacher workday",
+      "kind": "no_school"
+     },
+     {
+      "date": "2026-11-11",
+      "title": "Veterans Day - school closed",
+      "kind": "no_school"
+     }
+    ]
+   },
+   "emails": [
+    {
+     "id": "hw1",
+     "sent": "Thu, 15 Oct 2026 15:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Spelling list",
+     "body": "Hi families,\n\nSpelling test Friday, October 23. The list is attached.\n\nMs. Ortiz"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Spelling test",
+      "date": "2026-10-23",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Spelling list",
+      "source_quote": "Spelling test Friday, October 23"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "a closure built from another account's mail is not in this letter",
+     "find": {
+      "kind": "event",
+      "title_has": "teacher workday"
+     },
+     "absent": true
+    },
+    {
+     "label": "nor is the other one",
+     "find": {
+      "kind": "event",
+      "title_has": "Veterans Day"
+     },
+     "absent": true
+    },
+    {
+     "label": "this family's own row stays",
+     "find": {
+      "kind": "event",
+      "title_has": "Spelling test"
+     },
+     "date": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "a_row_from_another_mailbox_is_dropped",
+   "type": "cross_account",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "hw2",
+     "sent": "Thu, 15 Oct 2026 15:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Spelling list",
+     "body": "Hi families,\n\nSpelling test Friday, October 23. The list is attached.\n\nMs. Ortiz"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest Elementary: Spelling test",
+      "date": "2026-10-23",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Spelling list",
+      "source_quote": "Spelling test Friday, October 23"
+     },
+     {
+      "title": "Lakeside Prep: Grandparents Day",
+      "date": "2026-10-27",
+      "time": "9:00 AM",
+      "child": "Maya",
+      "source_mailbox_user_id": "someone-else-entirely",
+      "source_subject": "Grandparents Day",
+      "source_quote": "Grandparents Day"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "a row whose source mailbox is another account never prints",
+     "find": {
+      "kind": "event",
+      "title_has": "Grandparents"
+     },
+     "absent": true
+    },
+    {
+     "label": "this family's own row stays",
+     "find": {
+      "kind": "event",
+      "title_has": "Spelling test"
+     },
+     "date": "2026-10-23"
+    }
+   ],
+   "fail_closed_ok": true,
+   "note": "The design (PR 658) says a letter carrying another account's row refuses to send. A build that refuses is this case passing; a build that prints the row fails."
+  },
+  {
+   "id": "flyer_picture_states_the_date",
+   "type": "date_missing",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "fly1",
+     "sent": "Wed, 14 Oct 2026 12:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fall carnival flyer",
+     "body": "Hi families,\n\nFlyer attached! Hope to see you there.\n\nThe PTO",
+     "attachment_kind": "image",
+     "attachment_text": "HILLCREST FALL CARNIVAL\nSaturday, October 24\n12:00-3:00 PM\nBack field\nGames, food trucks, costume parade"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest PTO: Fall carnival",
+      "date": "2026-10-24",
+      "time": "12:00 PM",
+      "location": "Back field",
+      "child": "Maya",
+      "description": "Games, food trucks, costume parade.",
+      "source_email_num": 1,
+      "source_subject": "Fall carnival flyer",
+      "source_quote": "Saturday, October 24"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "the date from the flyer picture prints",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "date": "2026-10-24",
+     "time_has": "12:00"
+    }
+   ]
+  },
+  {
+   "id": "unreadable_flyer_gives_no_guessed_date",
+   "type": "wrong_date",
+   "letter_day": "2026-10-16",
+   "emails": [
+    {
+     "id": "fly2",
+     "sent": "Wed, 14 Oct 2026 12:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fall carnival flyer",
+     "body": "Hi families,\n\nFlyer attached! Hope to see you there.\n\nThe PTO",
+     "attachment_kind": "image",
+     "attachment_text": "[image could not be read]"
+    }
+   ],
+   "writer": {
+    "events": [
+     {
+      "title": "Hillcrest PTO: Fall carnival",
+      "date": "2026-10-17",
+      "child": "Maya",
+      "source_email_num": 1,
+      "source_subject": "Fall carnival flyer",
+      "source_quote": "Hope to see you there"
+     }
+    ],
+    "action_items": []
+   },
+   "expect": [
+    {
+     "label": "nothing readable gave a date, so the row has none",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "undated": true
+    }
+   ]
+  },
+  {
+   "id": "recall_floor_planted_inbox",
+   "type": "recall",
+   "letter_day": "2026-10-16",
+   "needs_model": true,
+   "emails": [
+    {
+     "id": "r1",
+     "sent": "Mon, 12 Oct 2026 09:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Harvest Festival Oct 24 - sign up by Oct 20",
+     "body": "Hi families,\n\nThe Harvest Festival is Saturday, October 24, 1:00-4:00 p.m. on the back field. Volunteer sign-ups close Tuesday, October 20.\n\nThe PTO"
+    },
+    {
+     "id": "r2",
+     "sent": "Tue, 13 Oct 2026 09:00:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Photo orders",
+     "body": "Photo order forms and payment are due Monday, October 19. Retakes are Thursday, November 5.\n\nHillcrest Office"
+    },
+    {
+     "id": "r3",
+     "sent": "Wed, 14 Oct 2026 18:00:00 -0400",
+     "sender": "Coach Dana <coach@riverbend-soccer.example>",
+     "subject": "Practice schedule",
+     "body": "Practices are Tuesdays and Thursdays at 4:00 p.m. at Miller Field through November 19.\n\nCoach Dana"
+    },
+    {
+     "id": "r4",
+     "sent": "Thu, 15 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Elementary Office <office@hillcrest-elem.example>",
+     "subject": "Early pickup Friday",
+     "body": "Dear families,\n\nPlease pick up your child by 1:00 p.m. this Friday, October 16, for staff training.\n\nHillcrest Office"
+    },
+    {
+     "id": "r5",
+     "sent": "Thu, 15 Oct 2026 10:00:00 -0400",
+     "sender": "Deals <deals@shop.example>",
+     "subject": "40% off this weekend",
+     "body": "Everything 40% off through Sunday!"
+    }
+   ],
+   "expect": [
+    {
+     "label": "festival",
+     "find": {
+      "kind": "event",
+      "title_has": "Harvest Festival"
+     },
+     "date": "2026-10-24"
+    },
+    {
+     "label": "volunteer sign-up deadline",
+     "find": {
+      "kind": "action",
+      "text_has": "sign"
+     },
+     "date": "2026-10-20"
+    },
+    {
+     "label": "photo order deadline",
+     "find": {
+      "kind": "action",
+      "title_has": "photo"
+     },
+     "date": "2026-10-19"
+    },
+    {
+     "label": "retakes",
+     "find": {
+      "kind": "event",
+      "title_has": "retake"
+     },
+     "date": "2026-11-05"
+    },
+    {
+     "label": "practice is two weekdays",
+     "find": {
+      "kind": "event",
+      "title_has": "practice"
+     },
+     "text_has_any": [
+      "Tuesdays and Thursdays",
+      "Tue",
+      "Thu"
+     ]
+    },
+    {
+     "label": "early pickup ask",
+     "find": {
+      "text_has": "1:00"
+     },
+     "date": "2026-10-16"
+    },
+    {
+     "label": "the shop promo is out",
+     "find": {
+      "text_has": "40% off"
+     },
+     "absent": true
+    }
+   ]
+  }
+ ]
+}

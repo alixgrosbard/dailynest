@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import hashlib
 import json
 
+import db_portable
+
 
 RECOVERY_CAMPAIGNS = frozenset({'reconnect', 'signup'})
 DELIVERED_EVENT = 'email.delivered'
@@ -222,12 +224,12 @@ def reconcile_customer_deliveries(db, queue_failure=True):
            FROM lifecycle_sends
            WHERE campaign IN ('reconnect', 'signup')
              AND send_status IN ('sent', 'unknown', 'suppressed')
-             AND created_at >= datetime('now', '-90 days')
+             AND created_at >= ?
            ORDER BY CASE WHEN send_status IN ('unknown', 'suppressed')
                          THEN 0 ELSE 1 END,
                     created_at DESC
            LIMIT ?""",
-        (MAX_RECONCILIATION_ROWS + 1,),
+        (db_portable.utc_stamp(days=90), MAX_RECONCILIATION_ROWS + 1),
     )
     truncated = len(rows) > MAX_RECONCILIATION_ROWS
     rows = rows[:MAX_RECONCILIATION_ROWS]

@@ -37,6 +37,8 @@ import hmac
 import base64
 import hashlib
 
+import db_portable
+
 
 # Max raw body (subject + text/html) we feed the parser, in bytes. Beyond this we
 # truncate — a forwarded thread can carry a huge quoted tail that costs tokens
@@ -435,8 +437,8 @@ def _forwards_today(db, user_id: str) -> int:
         cur.execute(
             "SELECT COUNT(*) FROM processed_emails "
             "WHERE user_id = ? AND email_id LIKE ? "
-            "AND processed_at >= datetime('now', '-1 day')",
-            (user_id, FWD_PREFIX + '%'))
+            "AND processed_at >= ?",
+            (user_id, FWD_PREFIX + '%', db_portable.utc_stamp(days=1)))
         row = cur.fetchone()
         return int(row[0]) if row else 0
 

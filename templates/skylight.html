@@ -2,12 +2,12 @@
 
 {% block title %}The $299 family calendar still needs you to type | DailyNest{% endblock %}
 
-{% block meta_description %}Skylight is a $299 wall calendar. You still type every school event onto it. DailyNest connects Gmail in about 3 minutes, pulls the dates out, and emails one briefing. No device. 30 days free.{% endblock %}
+{% block meta_description %}Skylight is a $299 wall calendar you still type into. DailyNest reads the emails and sends one briefing. No device. 2 weeks free.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/skylight{% endblock %}
 
 {% block og_title %}The $299 family calendar still needs you to type.{% endblock %}
-{% block og_description %}DailyNest reads school and activity email and sends one briefing. No wall screen. No typing. 30 days free.{% endblock %}
+{% block og_description %}DailyNest reads school and activity email and sends one briefing. No wall screen. No typing. 2 weeks free.{% endblock %}
 {% block og_url %}https://dailynest.io/skylight{% endblock %}
 
 {% block twitter_title %}The $299 family calendar still needs you to type.{% endblock %}
@@ -40,7 +40,7 @@
 {% if not session.user_id %}
 <div class="adlp-nav">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start free trial</a>
 </div>
 {% endif %}
 {% endblock %}
@@ -82,7 +82,7 @@
     <section class="adlp-cta">
         <h2>Start in <em>about 3 minutes.</em></h2>
         <p>Read-only Gmail. We never send from your account.</p>
-        <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day free trial</a>
+        <a href="{{ signup_cta_url }}" class="cta-btn">Start free trial</a>
         <p class="micro"><a href="{{ url_for('pricing') }}">See pricing</a></p>
     </section>
 

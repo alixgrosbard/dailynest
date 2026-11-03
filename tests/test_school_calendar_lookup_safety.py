@@ -75,7 +75,7 @@ def test_email_calendar_requires_link_specific_school_association(tmp_path, monk
                                 execute=True, http_get=fetch, scan_pdfs=False)
     assert result['stored'] is allowed
     assert bool(requested) is allowed
-    assert bool(db.get_school_calendar_by_key('maple-hollow')) is allowed
+    assert bool(db.get_school_calendar_by_key('maple-hollow', 1)) is allowed
 
 
 @pytest.mark.parametrize('call', ['http_get', 'claude_call'])
@@ -133,7 +133,7 @@ def test_live_lookup_worker_preserves_all_dates_and_parent_stores_them(tmp_path,
         as_of='2026-09-11', budget_seconds=5, notify=lambda *args: notes.append(args))
     assert result['stored'] == 1
     assert result['budget_hit'] is False
-    cal = db.get_school_calendar_by_key('maple-hollow')
+    cal = db.get_school_calendar_by_key('maple-hollow', uid)
     events = db.get_school_calendar_events(cal['id'])
     assert len(events) == 12
     assert {row['date'] for row in events} == {'2026-09-%02d' % d for d in range(12, 24)}
@@ -156,7 +156,7 @@ def test_late_feed_is_never_stored_or_notified(tmp_path, monkeypatch):
         as_of='2026-09-11', budget_seconds=1, clock=lambda: ticks[0],
         http_get=fetch, claude_call=lambda _: '', notify=lambda *args: notes.append(args))
     assert result['stored'] == 0 and result['budget_hit'] is True
-    cal = db.get_school_calendar_by_key('dalton')
+    cal = db.get_school_calendar_by_key('dalton', uid)
     assert cal['status'] == 'error'
     assert db.get_school_calendar_events(cal['id']) == []
     assert notes == []
@@ -170,7 +170,7 @@ def test_same_day_closures_keep_both_schools_and_sources(tmp_path):
         db.add_child(uid, child, school=school)
         sc.apply_dates(db, school, school,
                        [{'date': '2026-09-21', 'title': 'Professional development - no school',
-                         'kind': 'pd_day'}], source='web', feed_url=url)
+                         'kind': 'pd_day'}], source='web', feed_url=url, user_id=uid)
     result = sc.merge_stored_school_days(db, uid, {'events': []}, db.get_user_children(uid), '2026-09-11')
     assert {(e['child'], e['source_url']) for e in result['events']} == {
         ('Alice', 'https://north.example/calendar'), ('Bob', 'https://south.example/calendar')}
@@ -187,7 +187,7 @@ def test_grade_specific_school_day_excludes_kindergarten_sibling(tmp_path):
                    [{'date': '2026-09-15', 'title': 'First day of school (grades 1-12)',
                      'kind': 'first_last_day'},
                     {'date': '2026-09-16', 'title': 'First day of school (kindergarten)',
-                     'kind': 'first_last_day'}], source='web')
+                     'kind': 'first_last_day'}], source='web', user_id=uid)
     result = sc.merge_stored_school_days(db, uid, {'events': []}, children, '2026-09-11')
     assert [(e['date'], e['child']) for e in result['events']] == [
         ('2026-09-15', 'Alice'), ('2026-09-16', 'Bob')]
@@ -242,20 +242,32 @@ def test_shared_school_closure_is_not_reinserted_for_subset_of_family(tmp_path):
     for name, school in [('Alice', 'North Academy'), ('Ann', 'North Academy'), ('Bob', 'South Academy')]:
         db.add_child(uid, name, school=school)
     sc.apply_dates(db, 'North Academy', 'North Academy',
-                   [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school'}], source='web')
+                   [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school'}], source='web', user_id=uid)
     children = db.get_user_children(uid)
     first = sc.merge_stored_school_days(db, uid, {'events': []}, children, '2026-09-11')
     twice = sc.merge_stored_school_days(db, uid, first, children, '2026-09-11')
     assert len(twice['events']) == 1
 
 
-def test_mps_first_days_use_each_childs_grade():
+def test_mps_first_days_use_each_childs_grade(tmp_path):
     children = [{'name': 'Alice', 'school': 'Keewaydin Elementary', 'current_grade': '2'},
                 {'name': 'Bob', 'school': 'Keewaydin Elementary', 'current_grade': 'K'}]
-    result = sc.merge_published_school_days(
-        {'events': []}, children, '2026-09-01',
-        {'timezone': 'America/Chicago', 'sender_domains': {'mpls.k12.mn.us'}})
-    first_days = [e for e in result['events'] if e['_school_calendar_kind'] == 'first_last_day']
+    db = Database(db_path=str(tmp_path / 'grades.db'))
+    uid = db.create_user('grades@example.com', 'grades', 'Parent')
+    db.update_user(uid, timezone='America/Chicago')
+    db.add_child(uid, 'Alice', school='Keewaydin Elementary')
+    db.add_child(uid, 'Bob', school='Keewaydin Elementary')
+    sc.apply_dates(
+        db, 'Minneapolis Public Schools', 'Minneapolis Public Schools',
+        [row for row in sc.PRESETS['mps-2026-27']['dates']
+         if row.get('kind') == 'first_last_day'],
+        source='web',
+        feed_url=sc.PRESETS['mps-2026-27']['source_url'],
+        user_id=uid)
+    result = sc.merge_stored_school_days(
+        db, uid, {'events': []}, children, '2026-09-01')
+    first_days = [e for e in result['events']
+                  if e.get('_school_calendar_kind') == 'first_last_day']
     assert {(e['date'], e['child']) for e in first_days} == {
         ('2026-09-08', 'Alice'), ('2026-09-10', 'Bob')}
 
@@ -280,7 +292,7 @@ def test_persisted_calendar_row_uses_its_exact_published_source(tmp_path, monkey
     db.add_child(uid, 'Sam', school='North Academy')
     sc.apply_dates(db, 'North Academy', 'North Academy',
                    [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school'}],
-                   source='web', feed_url='https://north.example/calendar')
+                   source='web', feed_url='https://north.example/calendar', user_id=uid)
     letter = sc.merge_stored_school_days(
         db, uid, {'events': []}, db.get_user_children(uid), '2026-09-11')
     persisted = od.persist_one_brain_letter(db, uid, letter, 'https://dailynest.example')
@@ -328,7 +340,7 @@ def test_verified_ecfs_preset_resolves_real_prefixed_family_row(tmp_path):
     db.add_child(uid, 'Morgan', school='Ethical Culture Fieldston School')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
     row = {
         'title': 'Ethical Culture Fieldston School: Yom Kippur — school closed',
@@ -396,9 +408,8 @@ def test_verified_preset_source_resolves_from_stored_row_and_renders_exact_href(
         preset['school_key'],
         preset['school_name'],
         list(preset['dates']),
-        source='preset',
-    )
-    stored_calendar = db.get_school_calendar_by_key(preset['school_key'])
+        source='preset', user_id=uid)
+    stored_calendar = db.get_school_calendar_by_key(preset['school_key'], uid)
     assert all(
         sc.published_source_url(stored_calendar, published) == expected_url
         for published in preset['dates']
@@ -446,7 +457,7 @@ def test_mea_closure_equivalence_resolves_source_but_rejects_scope_changes(tmp_p
     db.update_user(uid, timezone=preset['timezone'])
     db.add_child(uid, 'Casey', school='Eisenhower Elementary Hopkins')
     sc.apply_dates(db, preset['school_key'], preset['school_name'],
-                   list(preset['dates']), source='preset')
+                   list(preset['dates']), source='preset', user_id=uid)
     item = {
         'title': 'MEA - school closed', 'date': '2026-10-15',
         'end_date': '2026-10-16', 'child': 'Casey',
@@ -478,7 +489,7 @@ def test_calendar_source_allows_contained_day_but_rejects_extended_range(tmp_pat
     sc.apply_dates(db, 'North Academy', 'North Academy', [{
         'date': span_start.isoformat(), 'end_date': span_end.isoformat(),
         'title': 'Winter break, no school', 'kind': 'no_school',
-    }], source='web', feed_url='https://north.example/calendar?view=family&term=fall')
+    }], source='web', feed_url='https://north.example/calendar?view=family&term=fall', user_id=uid)
     row = {
         'title': 'North Academy: Winter break, school closed',
         'date': contained_day.isoformat(), 'child': 'Sam',
@@ -546,9 +557,9 @@ def test_same_day_title_does_not_cross_school_or_audience(tmp_path):
     published = [{'date': '2026-09-21', 'title': 'School closed',
                   'kind': 'no_school'}]
     sc.apply_dates(db, 'North Academy', 'North Academy', published,
-                   source='web', feed_url='https://north.example/calendar')
+                   source='web', feed_url='https://north.example/calendar', user_id=uid)
     sc.apply_dates(db, 'South Academy', 'South Academy', published,
-                   source='web', feed_url='https://south.example/calendar')
+                   source='web', feed_url='https://south.example/calendar', user_id=uid)
     sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
     north = {
         'title': 'North Academy: School closed', 'date': '2026-09-21',
@@ -579,7 +590,7 @@ def test_unsafe_stored_calendar_url_never_renders(tmp_path, unsafe):
     db.add_child(uid, 'Casey', school='North Academy')
     sc.apply_dates(db, 'North Academy', 'North Academy', [{
         'date': '2026-09-21', 'title': 'School closed', 'kind': 'no_school',
-    }], source='web', feed_url=unsafe)
+    }], source='web', feed_url=unsafe, user_id=uid)
     sender = DigestSender(None, 'https://dailynest.example', db, user_id=uid)
     row = {
         'title': 'North Academy: School closed', 'date': '2026-09-21',
@@ -602,13 +613,13 @@ def test_verified_source_url_renders_when_refresh_feed_is_blank(tmp_path):
     sc.apply_dates(
         db, 'walnut-acres', 'Walnut Acres Elementary', [{
             'date': '2026-11-11', 'title': 'Veterans Day', 'kind': 'no_school',
-        }], source='web', feed_url='')
+        }], source='web', feed_url='', user_id=uid)
     source_url = 'https://www.mdusd.org/fs/resource-manager/view/calendar.pdf'
     db.upsert_school_calendar(
         'walnut-acres', 'Walnut Acres Elementary', source='web',
-        source_url=source_url)
+        source_url=source_url, user_id=uid)
 
-    calendar = db.get_school_calendar_by_key('walnut-acres')
+    calendar = db.get_school_calendar_by_key('walnut-acres', uid)
     row = {
         'title': 'Walnut Acres Elementary: Veterans Day',
         'date': '2026-11-11', 'child': 'Casey',
@@ -644,10 +655,11 @@ def test_verified_source_url_renders_when_refresh_feed_is_blank(tmp_path):
 ])
 def test_unsafe_source_url_is_rejected_at_calendar_write(tmp_path, unsafe):
     db = Database(db_path=str(tmp_path / 'unsafe-source-url.db'))
+    uid = db.create_user('unsafe@example.com', 'unsafe', 'Parent')
     db.upsert_school_calendar(
         'untrusted-school', 'Untrusted School', source='web',
-        source_url=unsafe)
-    calendar = db.get_school_calendar_by_key('untrusted-school')
+        source_url=unsafe, user_id=uid)
+    calendar = db.get_school_calendar_by_key('untrusted-school', uid)
     assert calendar['source_url'] == ''
 
 
@@ -658,11 +670,11 @@ def test_blank_feed_source_url_does_not_trigger_refresh(tmp_path):
     sc.apply_dates(
         db, 'North Academy', 'North Academy', [{
             'date': '2026-11-11', 'title': 'School closed', 'kind': 'no_school',
-        }], source='web', feed_url='')
+        }], source='web', feed_url='', user_id=uid)
     db.upsert_school_calendar(
         'north-academy', 'North Academy',
         source='web',
-        source_url='https://north.example/calendar.pdf')
+        source_url='https://north.example/calendar.pdf', user_id=uid)
     calls = []
 
     def fake_get(url):
@@ -675,6 +687,7 @@ def test_blank_feed_source_url_does_not_trigger_refresh(tmp_path):
     assert calls == []
 
 
+@pytest.mark.sqlite_only("checks the SQLite boot migration (PRAGMA table_info); Alembic owns the Postgres schema")
 def test_source_url_migration_preserves_existing_calendar_events(tmp_path):
     import sqlite3
 
@@ -726,14 +739,15 @@ def test_source_url_migration_preserves_existing_calendar_events(tmp_path):
 
 def test_feed_change_clears_stale_source_url(tmp_path):
     db = Database(db_path=str(tmp_path / 'source-url-invalidation.db'))
+    uid = db.create_user('invalidation@example.com', 'invalidation', 'Parent')
     db.upsert_school_calendar(
         'north-academy', 'North Academy', source='web',
         feed_url='https://north.example/old.ics',
-        source_url='https://north.example/old-calendar.pdf')
+        source_url='https://north.example/old-calendar.pdf', user_id=uid)
     db.upsert_school_calendar(
         'north-academy', 'North Academy', source='web',
-        feed_url='https://north.example/new.ics')
-    calendar = db.get_school_calendar_by_key('north-academy')
+        feed_url='https://north.example/new.ics', user_id=uid)
+    calendar = db.get_school_calendar_by_key('north-academy', uid)
     assert calendar['feed_url'] == 'https://north.example/new.ics'
     assert calendar['source_url'] == ''
 
@@ -741,14 +755,15 @@ def test_feed_change_clears_stale_source_url(tmp_path):
 def test_same_feed_preserves_source_url_and_invalid_new_url_does_not_replace_it(
         tmp_path):
     db = Database(db_path=str(tmp_path / 'source-url-preserve.db'))
+    uid = db.create_user('preserve@example.com', 'g-preserve', 'Parent')
     feed = 'https://north.example/calendar.ics'
     source = 'https://north.example/calendar.pdf'
     db.upsert_school_calendar(
         'north-academy', 'North Academy', source='web', feed_url=feed,
-        source_url=source)
+        source_url=source, user_id=uid)
     db.upsert_school_calendar(
         'north-academy', 'North Academy', source='web', feed_url=feed,
-        source_url='javascript:alert(1)')
-    calendar = db.get_school_calendar_by_key('north-academy')
+        source_url='javascript:alert(1)', user_id=uid)
+    calendar = db.get_school_calendar_by_key('north-academy', uid)
     assert calendar['feed_url'] == feed
     assert calendar['source_url'] == source

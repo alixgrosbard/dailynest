@@ -24,6 +24,8 @@ stop -> skip -> resume -> sends-again loop with no login anywhere.
 """
 
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
+from tests.neutral_db import table_columns as neutral_table_columns
 from datetime import datetime, time, timedelta
 
 import pytest
@@ -74,10 +76,9 @@ class TestMigration:
         from database import Database
         path = os.path.join(temp_dir, 'twice.db')
         Database(db_path=path)
-        Database(db_path=path)     # second _init_db must not raise
-        conn = sqlite3.connect(path)
-        cols = [r[1] for r in conn.execute('PRAGMA table_info(users)')]
-        conn.close()
+        db2 = Database(db_path=path)     # second _init_db must not raise
+        with db2._connection() as conn:
+            cols = neutral_table_columns(conn, 'users')
         assert cols.count('digests_stopped_at') == 1
 
 
@@ -332,7 +333,7 @@ def _mk_household(db, email, digest_time='07:00', tz='America/New_York'):
     # these households as not_onboarded and every assertion below reads the
     # wrong skip reason.
     db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute("UPDATE users SET trial_ends_at = ?, onboarding_complete = 1 "
                  "WHERE id = ?",
                  ((datetime.now() + timedelta(days=30)).isoformat(), uid))
@@ -455,7 +456,7 @@ class TestSettingsPauseButton:
 
     def test_flag_off_is_todays_is_active_flip(self, app, temp_db,
                                                monkeypatch):
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         uid = self._make_user(temp_db, 'sp4@example.com', 'g-sp4')
         self._toggle(app, uid)
         assert temp_db.get_user(uid)['is_active'] == 0
@@ -468,7 +469,7 @@ class TestSettingsPauseButton:
         """A marker can only exist if the fix was ever on. If the flag is
         then rolled back, Resume must still honor the undo instead of
         flipping is_active to 0 and trapping them."""
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         uid = self._make_user(temp_db, 'sp5@example.com', 'g-sp5')
         temp_db.set_digests_stopped(uid, True)   # stopped while flag was on
         self._toggle(app, uid)                   # pressed with flag now OFF

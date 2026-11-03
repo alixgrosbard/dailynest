@@ -194,21 +194,34 @@ def run_backup() -> dict:
     summary = {'ok': False, 'key': key, 'bytes': 0, 'duration_s': 0.0,
                'deleted_old': [], 'error': None}
 
+    # With the Postgres backend the SQLite file is a stale copy of the
+    # pre-cutover data, so it is never what gets backed up. Postgres is
+    # exported into a SQLite file with the app's own schema instead
+    # (pg_export.py): same object name, same encryption, same restore drill.
+    import db_backend
+    from_postgres = db_backend.is_postgres()
+    summary['source'] = 'postgres' if from_postgres else 'sqlite'
+
     missing = missing_config()
     if missing:
         summary['error'] = 'missing config: ' + ', '.join(missing)
         summary['duration_s'] = round(time.time() - started, 3)
         return summary
 
-    src_path = _db_path()
-    if not os.path.exists(src_path):
-        summary['error'] = f'db not found at {src_path}'
-        summary['duration_s'] = round(time.time() - started, 3)
-        return summary
-
-    # Temp files live in the same disk dir as the DB so the snapshot never
-    # crosses a filesystem boundary and always has room next to the source.
-    work_dir = os.path.dirname(os.path.abspath(src_path)) or '.'
+    src_path = None
+    if from_postgres:
+        # No disk once Postgres is live: work in the temp directory.
+        work_dir = tempfile.gettempdir()
+    else:
+        src_path = _db_path()
+        if not os.path.exists(src_path):
+            summary['error'] = f'db not found at {src_path}'
+            summary['duration_s'] = round(time.time() - started, 3)
+            return summary
+        # Temp files live in the same disk dir as the DB so the snapshot
+        # never crosses a filesystem boundary and always has room next to
+        # the source.
+        work_dir = os.path.dirname(os.path.abspath(src_path)) or '.'
     snap_path = gz_path = enc_path = None
     try:
         fd, snap_path = tempfile.mkstemp(suffix='.db', dir=work_dir,
@@ -221,7 +234,14 @@ def run_backup() -> dict:
                                         prefix='.backup-enc-')
         os.close(fd)
 
-        _snapshot(src_path, snap_path)
+        if from_postgres:
+            import pg_export
+            os.remove(snap_path)  # the export refuses to write over a file
+            exported = pg_export.export_to_sqlite(snap_path)
+            summary['tables'] = exported['tables']
+            summary['rows'] = exported['rows']
+        else:
+            _snapshot(src_path, snap_path)
         _gzip_file(snap_path, gz_path)
         _encrypt_file(gz_path, enc_path,
                       os.environ['BACKUP_ENCRYPTION_KEY'].strip())

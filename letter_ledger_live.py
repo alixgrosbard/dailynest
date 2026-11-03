@@ -11,11 +11,11 @@ never widen the built-in scope.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -94,13 +94,18 @@ def state_path(user_email):
 
 
 def _load_live_state(user_email, path):
-    """Read durable live memory without treating corruption as day one."""
-    if not os.path.exists(path):
+    """Read durable live memory without treating corruption as day one.
+
+    The ledger is an `app_state` row (an old file is carried across once by
+    `engine.read_state_text`). A value that is stored but cannot be read is
+    an error, never a blank ledger; a database that cannot be read raises
+    too."""
+    raw = engine.read_state_text(path, user_email)
+    if raw is None:
         return engine.blank_state(user_email)
     try:
-        with open(path, encoding='utf-8') as handle:
-            state = json.load(handle)
-    except (OSError, ValueError, TypeError) as err:
+        state = json.loads(raw)
+    except (TypeError, ValueError) as err:
         raise RuntimeError('live ledger state is unreadable') from err
     if not isinstance(state, dict) or not isinstance(state.get('rows'), dict):
         raise RuntimeError('live ledger state is unreadable')
@@ -113,37 +118,99 @@ class LedgerBusyError(RuntimeError):
     """Another process owns this family's writer lock."""
 
 
+class ActionQueueLockTimeout(RuntimeError):
+    """The parent action queue lease stayed with another holder."""
+
+
+# A build is minutes of Gmail and model calls; the lease only matters when a
+# holder died without releasing it, and is refreshed at the build's natural
+# checkpoints so a slow honest build never loses it.
+BUILD_LOCK_TTL_SECONDS = 3600
+# The queue lock guards a read-modify-write of one small JSON row: a few
+# database round trips, no network.
+QUEUE_LOCK_TTL_SECONDS = 60
+QUEUE_LOCK_WAIT_SECONDS = 15
+QUEUE_LOCK_POLL_SECONDS = 0.05
+
+
 def parent_action_path(user_email, path=None):
+    """The parent action queue's NAME (the ledger's name plus `.actions`);
+    `_queue_key` turns it into the `app_state` row that holds the queue."""
     return (path or state_path(user_email)) + '.actions'
+
+
+def _queue_key(path):
+    return engine.path_key(path, 'ledger_actions')
 
 
 @contextlib.contextmanager
 def _action_queue_lock(path):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    handle = open(path + '.lock', 'a+', encoding='utf-8')
+    """Take the queue's database lease, waiting a bounded time for another
+    holder. Raises ActionQueueLockTimeout if it never frees up; a database
+    error propagates (running the read-modify-write unguarded would lose
+    clicks)."""
+    import app_state
+    key = 'lock:' + _queue_key(path)
+    owner = uuid.uuid4().hex
+    deadline = time.monotonic() + QUEUE_LOCK_WAIT_SECONDS
+    while not app_state.acquire_lease(key, owner, QUEUE_LOCK_TTL_SECONDS):
+        if time.monotonic() >= deadline:
+            raise ActionQueueLockTimeout(
+                'parent action queue held by another caller for over '
+                f'{QUEUE_LOCK_WAIT_SECONDS}s')
+        time.sleep(QUEUE_LOCK_POLL_SECONDS)
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         yield
     finally:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
+            app_state.release_lease(key, owner)
+        except Exception as err:  # noqa: BLE001 - it expires on its own
+            print(f'[letter-ledger] could not release the action queue '
+                  f'lease (it expires in {QUEUE_LOCK_TTL_SECONDS}s): {err}')
+
+
+def _legacy_read_parent_actions(path):
+    """The old `.actions` JSON-lines file, read once to carry it across."""
+    out = []
+    try:
+        with open(path, encoding='utf-8') as handle:
+            for line in handle:
+                try:
+                    item = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(item, dict) and item.get('id'):
+                    out.append(item)
+    except OSError:
+        pass
+    return out
 
 
 def _read_parent_actions(path):
-    if not os.path.exists(path):
+    """The queued actions in click order. Call under `_action_queue_lock`."""
+    import app_state
+    raw = app_state.get(_queue_key(path))
+    if raw is None:
+        marker = engine.path_key(path, 'ledger_actions_migrated')
+        if app_state.get(marker) is None:
+            legacy = _legacy_read_parent_actions(path)
+            if legacy:
+                app_state.set(_queue_key(path),
+                              json.dumps(legacy, sort_keys=True))
+            app_state.set(marker, '1')
+            return legacy
         return []
-    out = []
-    with open(path, encoding='utf-8') as handle:
-        for line in handle:
-            try:
-                item = json.loads(line)
-            except (TypeError, ValueError):
-                continue
-            if isinstance(item, dict) and item.get('id'):
-                out.append(item)
-    return out
+    try:
+        items = json.loads(raw)
+    except (TypeError, ValueError):
+        items = []
+    return [item for item in items
+            if isinstance(item, dict) and item.get('id')]
+
+
+def _write_parent_actions(path, items):
+    import app_state
+    app_state.set(_queue_key(path), json.dumps(items, sort_keys=True))
 
 
 def _queue_parent_action(user_email, row_id, action, day, path):
@@ -156,10 +223,9 @@ def _queue_parent_action(user_email, row_id, action, day, path):
         'queued_at': datetime.now(timezone.utc).isoformat(),
     }
     with _action_queue_lock(queue_path):
-        with open(queue_path, 'a', encoding='utf-8') as handle:
-            handle.write(json.dumps(item, sort_keys=True) + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
+        items = _read_parent_actions(queue_path)
+        items.append(item)
+        _write_parent_actions(queue_path, items)
     return item
 
 
@@ -171,11 +237,7 @@ def _ack_parent_actions(user_email, action_ids, path):
     with _action_queue_lock(queue_path):
         keep = [item for item in _read_parent_actions(queue_path)
                 if str(item.get('id')) not in ids]
-        with open(queue_path, 'w', encoding='utf-8') as handle:
-            for item in keep:
-                handle.write(json.dumps(item, sort_keys=True) + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
+        _write_parent_actions(queue_path, keep)
 
 
 def _apply_parent_action_to_state(state, row_id, action, day):
@@ -263,24 +325,42 @@ def undismiss_row(user_email, row_id, day=None, path=None):
         user_email, row_id, 'undismiss', day=day, path=path)
 
 
+class _BuildLease:
+    """What `_build_lock` yields. `.refresh()` pushes the lease's expiry out
+    again; call it at a build's natural checkpoints."""
+
+    def __init__(self, key, owner):
+        self.key = key
+        self.owner = owner
+
+    def refresh(self):
+        import app_state
+        try:
+            if not app_state.acquire_lease(
+                    self.key, self.owner, BUILD_LOCK_TTL_SECONDS):
+                print('[letter-ledger] build lease was taken over')
+        except Exception as err:  # noqa: BLE001 - the build is already past
+            print(f'[letter-ledger] could not refresh the build lease: {err}')
+
+
 @contextlib.contextmanager
 def _build_lock(user_email):
-    """One live writer per family across gunicorn processes."""
-    os.makedirs(live_dir(), exist_ok=True)
-    path = os.path.join(live_dir(), _local(user_email) + '.lock')
-    handle = open(path, 'a+', encoding='utf-8')
+    """One live writer per family across processes and boxes: a database
+    lease, taken without waiting. Raises LedgerBusyError when another holder
+    has it; a database error propagates (never an unguarded build)."""
+    import app_state
+    key = 'lock:ledger_build:' + _local(user_email)
+    owner = uuid.uuid4().hex
+    if not app_state.acquire_lease(key, owner, BUILD_LOCK_TTL_SECONDS):
+        raise LedgerBusyError('another letter ledger build is running')
     try:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as err:
-            raise LedgerBusyError(
-                'another letter ledger build is running') from err
-        yield
+        yield _BuildLease(key, owner)
     finally:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
+            app_state.release_lease(key, owner)
+        except Exception as err:  # noqa: BLE001 - it expires on its own
+            print(f'[letter-ledger] could not release the build lease '
+                  f'(it expires in {BUILD_LOCK_TTL_SECONDS}s): {err}')
 
 
 def _default_fetch(user_id, days, user_email=''):
@@ -310,7 +390,7 @@ def _scheduled_letter_day(db, user_id, now=None):
     user = db.get_user(user_id) or {}
     slot = digest_recovery.scheduled_send_local(user, now)
     if slot <= now.astimezone(slot.tzinfo):
-        slot = slot + timedelta(days=1)
+        slot = digest_recovery.next_day_slot_local(user, slot)
     return slot.strftime('%Y-%m-%d')
 
 
@@ -420,7 +500,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
 
     target = path or state_path(user_email)
     try:
-        with _build_lock(user_email):
+        with _build_lock(user_email) as lease:
             state = _load_live_state(user_email, target)
             first = not state.get('initialized_at')
             engine.advance_and_age_rows(state, day)
@@ -443,11 +523,13 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                         user_id, _incremental_fetch_days(state, day, days),
                         user_email=user_email)
                 emails = fetch()
+            lease.refresh()
             emails = list(emails or [])
             if children is None:
                 children = engine._children(db, user_id)
             _refresh_published_sources(
                 db, user_id, day, children=children)
+            lease.refresh()
             school_candidates = engine.published_school_candidates(
                 db, user_id, day, strict=True)
             source_mail = engine.source_evidence_emails(
@@ -481,6 +563,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                         base_url, may1_first=(opening == 'may1'))
                 else:
                     parsed = full_brief() or {}
+                lease.refresh()
                 if parsed.get('error'):
                     return {'error': str(parsed.get('error'))}
                 engine.validate_seed_evidence_coverage(
@@ -506,6 +589,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                         children, engine.open_entries(state), model_mail, day,
                         client=client, model=model, user_id=user_id,
                         parent_first=engine._first_name(db, user_id))
+                    lease.refresh()
                     ops = engine.validate_ops_structure(ops)
                     engine.validate_evidence_coverage(ops, model_mail)
                     engine.validate_direct_source_coverage(ops, model_mail)
@@ -527,6 +611,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                             state['rows'][row_id]['repair_tried'] = day
                     mode = 'ops'
 
+            lease.refresh()
             state, calendar_added, calendar_consumed = (
                 engine.inject_calendar_alert_rows(
                     state, calendar_mail, children, day,

@@ -9,6 +9,11 @@ from business_report_data import (
 
 
 class ReadDB:
+    # An in-memory SQLite fake. `db_path` is how db_portable.is_postgres tells a
+    # SQLite database from a Postgres one; without it the dialect would follow
+    # DATABASE_BACKEND, which the Postgres suite forces to postgres.
+    db_path = ":memory:"
+
     def __init__(self):
         self.conn = sqlite3.connect(":memory:")
         self.conn.executescript(

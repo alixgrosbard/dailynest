@@ -20,6 +20,42 @@ import complimentary
 import job_liveness as _job_liveness
 
 
+def sqlite_column_names(conn, table):
+    """Column names on one SQLite table, or an empty set when it is missing.
+
+    Lives here because reading table_info is SQLite-only. Callers that
+    must work on both databases ask this instead of embedding that SQL.
+    """
+    try:
+        return {row[1] for row in conn.execute(
+            'PRAGMA table_info(%s)' % table).fetchall()}
+    except Exception:
+        return set()
+
+
+def sqlite_table_create_sql(conn, table):
+    """CREATE statement for one SQLite table, or '' when it is missing.
+
+    Lives here because reading sqlite_master is SQLite-only. The calendar
+    ownership copy calls this instead of embedding that SQL itself.
+    """
+    try:
+        cur = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,))
+        row = cur.fetchone()
+    except Exception:
+        return ''
+    if not row:
+        return ''
+    return row[0] or ''
+
+
+def sqlite_set_foreign_keys(conn, enabled):
+    """Toggle SQLite foreign keys for the calendar-table rebuild."""
+    conn.execute('PRAGMA foreign_keys=' + ('ON' if enabled else 'OFF'))
+
+
 def _normalize_digest_history_sent_at(value):
     """Store provider instants in the UTC format used by CURRENT_TIMESTAMP."""
     if not value:
@@ -478,7 +514,17 @@ _GRADE_LABEL_BY_INT = {
 
 def grade_label_for(n) -> str:
     """Display label for a grade int (empty string when unknown)."""
-    return _GRADE_LABEL_BY_INT.get(n, '') if n is not None else ''
+    if n is None:
+        return ''
+    try:
+        from grade_utils import coerce_stored_grade
+        n = coerce_stored_grade(n)
+    except Exception:
+        pass
+    try:
+        return _GRADE_LABEL_BY_INT.get(n, '')
+    except TypeError:
+        return ''
 
 
 def _named_kid_hide_floor_enabled() -> bool:
@@ -1190,6 +1236,22 @@ def stale_job_minutes() -> int:
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
+    def __new__(cls, *args, **kwargs):
+        # Postgres cutover (docs/postgres/CUTOVER_PLAN.md item 3): with
+        # DATABASE_BACKEND=postgres every `Database(...)` call site gets the
+        # Postgres backend (DSN from DATABASE_URL; any db_path argument is
+        # ignored) with no call-site change. Returning an object that is not
+        # an instance of `cls` makes Python skip __init__, so no SQLite file
+        # is touched. Only the base class switches: a subclass of Database
+        # stays SQLite. Unset / 'sqlite' falls through to the normal path,
+        # byte for byte. An unknown value raises here, loudly.
+        if cls is Database:
+            import db_backend
+            if db_backend.is_postgres():
+                from database_pg import PostgresDatabase
+                return PostgresDatabase()
+        return super().__new__(cls)
+
     def __init__(self, db_path: str = None):
         if db_path is None:
             # Use DATABASE_PATH env var for production (Render persistent disk),
@@ -1285,9 +1347,24 @@ class Database:
                     refresh_token TEXT,
                     token_expiry TIMESTAMP,
                     scopes TEXT,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    gmail_grant_expires_in_seconds INTEGER,
+                    gmail_grant_status TEXT,
+                    gmail_consent_completed_at TIMESTAMP
                 )
             """)
+
+            # Grant metadata is learned only from verified initial connection
+            # or account-specific renewal consent. Keep this additive for existing SQLite files.
+            cursor.execute("PRAGMA table_info(user_tokens)")
+            _token_columns = {row[1] for row in cursor.fetchall()}
+            for _name, _type in (
+                ('gmail_grant_expires_in_seconds', 'INTEGER'),
+                ('gmail_grant_status', 'TEXT'),
+                ('gmail_consent_completed_at', 'TIMESTAMP'),
+            ):
+                if _name not in _token_columns:
+                    cursor.execute(f'ALTER TABLE user_tokens ADD COLUMN {_name} {_type}')
 
             # Migration: make refresh_token nullable on existing databases
             try:
@@ -1302,11 +1379,21 @@ class Database:
                             refresh_token TEXT,
                             token_expiry TIMESTAMP,
                             scopes TEXT,
-                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                            gmail_grant_expires_in_seconds INTEGER,
+                            gmail_grant_status TEXT,
+                            gmail_consent_completed_at TIMESTAMP
                         )
                     """)
                     cursor.execute("""
-                        INSERT INTO user_tokens SELECT * FROM user_tokens_old
+                        INSERT INTO user_tokens
+                            (user_id, access_token, refresh_token, token_expiry,
+                             scopes, updated_at, gmail_grant_expires_in_seconds,
+                             gmail_grant_status, gmail_consent_completed_at)
+                        SELECT user_id, access_token, refresh_token, token_expiry,
+                               scopes, updated_at, gmail_grant_expires_in_seconds,
+                               gmail_grant_status, gmail_consent_completed_at
+                          FROM user_tokens_old
                     """)
                     cursor.execute("DROP TABLE user_tokens_old")
                     conn.commit()
@@ -1320,8 +1407,12 @@ class Database:
                 # be tracked without external analytics. utm_content was
                 # already in use via signup_cohort + session for the
                 # Mother's Day campaign; the rest are new 2026-05-06.
+                # utm_term, fbclid and gclid added 2026-10-09 (tracking
+                # card): the search keyword and the Meta / Google click ids,
+                # so a signup can be tied back to the exact ad click.
                 for _col in ('utm_source', 'utm_medium', 'utm_campaign',
-                             'utm_content', 'landing_path', 'referer_url'):
+                             'utm_content', 'landing_path', 'referer_url',
+                             'utm_term', 'fbclid', 'gclid'):
                     try:
                         cursor.execute(f"SELECT {_col} FROM users LIMIT 1")
                     except sqlite3.OperationalError:
@@ -1803,6 +1894,57 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # A household PARTNER who stops THEIR OWN copy of the household
+            # letter (2026-10-07). digests_stopped_at lives on the household
+            # primary and stops the whole letter; this one lives on the
+            # partner's own row and the send path honours it for that address
+            # only. NULL = still receiving.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN digest_copy_stopped_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # Addresses that opted out of mail we send to people who have no
+            # account (household-invite and partner-invite targets, the
+            # waitlist, Mother's Day sample leads). Written by the signed,
+            # address-specific /unsubscribe/address link and its one-click
+            # POST; the invite / waitlist / sample send paths skip an address
+            # found here. Never consulted for an account holder's own mail.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS email_suppressions (
+                    email TEXT PRIMARY KEY,
+                    source TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # ONE PERMANENT ID PER ITEM (2026-10-10, item_identity.py). When a
+            # letter proves two stored rows are the same real-world item
+            # (an exact twin, the same source email, our own rewrite of a
+            # saved row, the AI repeat-spotter's verified verdict, or a copy
+            # of the published school calendar), the extra row is linked to
+            # the one that stays: alias_id -> canonical_id. The alias row is
+            # stored hidden (reason `same_item`, Hidden footer, one tap back);
+            # undone_at records an Undo, and an undone pair is never linked
+            # again. Mirrored in migrations/sql/0064_item_identity_links.sql.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS item_identity_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    alias_id TEXT NOT NULL,
+                    canonical_id TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    evidence TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    undone_at TIMESTAMP,
+                    UNIQUE(user_id, kind, alias_id, canonical_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_item_identity_links_user "
+                "ON item_identity_links(user_id, kind)")
+
             # PREVIEW MODE (2026-07-25, founder-ordered). A family in preview
             # mode has their digest built exactly as normal, but DELIVERED to
             # the review address instead of to them — so we find errors in
@@ -1961,6 +2103,20 @@ class Database:
                 "INSERT OR IGNORE INTO trial_experiment_meta "
                 "(experiment, force_remaining, force_applied_value) "
                 "VALUES ('trial_card_required', 0, '')")
+
+            # app_state: one key, one small text value. Run-now tokens and
+            # once-a-day claims used to live in dot-files beside this
+            # database on the Render disk, which pins the web service to
+            # that disk (docs/postgres/DISK_FILES_INVENTORY.md). Same shape
+            # in Postgres (migration 0057). Not per-user, so it is not on
+            # USER_ID_CLEANUP_TABLES.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
 
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
@@ -2272,16 +2428,14 @@ class Database:
                 "ON learned_senders(user_id, domain)"
             )
 
-            # Learned marketing senders — base-wide, auto-discovered replacement
-            # for the hand-edited attribution_rules._MARKETING_DOMAINS list. The
-            # nightly learner aggregates per-sender stats across all users, applies
-            # the enrolled-program interlock, an AI double-check, and writes the
-            # confirmed senders here. is_marketing_sender() unions ACTIVE rows.
+            # Learned marketing senders — one row per account. Another
+            # family's mail must not decide what this family suppresses.
             # status: 'active' (suppressed) | 'cleared' (exonerated; sticky, never
-            # re-flagged). See the 2026-06-05 spec.
+            # re-flagged) | 'shadow'. See the 2026-06-05 spec.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS learned_marketing_senders (
-                    domain TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    domain TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'active',
                     score INTEGER DEFAULT 0,
                     reason TEXT,
@@ -2289,13 +2443,56 @@ class Database:
                     user_count INTEGER DEFAULT 0,
                     family_events INTEGER DEFAULT 0,
                     first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, domain)
                 )
             """)
+            marketing_cols = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(learned_marketing_senders)").fetchall()
+            }
+            if 'user_id' not in marketing_cols:
+                cursor.execute("""
+                    CREATE TABLE learned_marketing_senders_owned (
+                        user_id TEXT NOT NULL,
+                        domain TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        score INTEGER DEFAULT 0,
+                        reason TEXT,
+                        sample_subjects TEXT,
+                        user_count INTEGER DEFAULT 0,
+                        family_events INTEGER DEFAULT 0,
+                        first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (user_id, domain)
+                    )
+                """)
+                cursor.execute("""
+                    INSERT INTO learned_marketing_senders_owned
+                        (user_id, domain, status, score, reason, sample_subjects,
+                         user_count, family_events, first_flagged_at, last_evaluated_at)
+                    SELECT '__quarantine__', domain, status, score, reason, '',
+                           user_count, family_events, first_flagged_at, last_evaluated_at
+                      FROM learned_marketing_senders
+                """)
+                cursor.execute("DROP TABLE learned_marketing_senders")
+                cursor.execute(
+                    "ALTER TABLE learned_marketing_senders_owned "
+                    "RENAME TO learned_marketing_senders")
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_learned_marketing_status "
-                "ON learned_marketing_senders(status)"
+                "ON learned_marketing_senders(user_id, status)"
             )
+            # Subject lines from a family's mail are not stored.
+            try:
+                cursor.execute(
+                    "UPDATE learned_marketing_senders SET sample_subjects = '' "
+                    "WHERE COALESCE(sample_subjects, '') != ''")
+            except Exception:
+                pass
+            cursor.execute(
+                "DELETE FROM learned_marketing_senders WHERE user_id IS NULL "
+                "OR TRIM(user_id) = '' OR user_id = '__quarantine__'")
 
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
@@ -2711,6 +2908,38 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_email_events_user "
                 "ON email_events(user_id, event_type, occurred_at)"
             )
+
+            # One verified Google renewal notice per account and deadline.
+            # Store only notice metadata, never its body or links.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS gmail_renewal_cycles (
+                    user_id TEXT NOT NULL,
+                    expiry_date TEXT NOT NULL,
+                    notice_message_id TEXT NOT NULL,
+                    notice_received_at TEXT NOT NULL,
+                    detected_at TEXT NOT NULL,
+                    link_opened_at TEXT,
+                    consent_completed_at TEXT,
+                    deadline_verified_at TEXT,
+                    PRIMARY KEY (user_id, expiry_date)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_gmail_renewal_cycles_due "
+                "ON gmail_renewal_cycles(expiry_date, consent_completed_at)"
+            )
+
+            # A projected first check-in is not a verified Google notice.
+            # Keep its callback proof separate from gmail_renewal_cycles.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS gmail_renewal_outreach (
+                    user_id TEXT NOT NULL,
+                    expiry_date TEXT NOT NULL,
+                    link_opened_at TEXT,
+                    consent_completed_at TEXT,
+                    PRIMARY KEY (user_id, expiry_date)
+                )
+            """)
 
             # Money-protection / CRM lifecycle send log (2026-08-13). Unique
             # on (user_id, campaign, step, episode_id) so a re-run of the
@@ -4604,9 +4833,23 @@ class Database:
                     payload TEXT NOT NULL,
                     checksum TEXT NOT NULL,
                     completed_at TEXT NOT NULL,
+                    owner_id TEXT,
                     PRIMARY KEY (build_id, stage_key, input_digest, schema_version)
                 )
             """)
+            try:
+                cursor.execute(
+                    "ALTER TABLE briefing_checkpoints ADD COLUMN owner_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute(
+                "UPDATE briefing_checkpoints SET owner_id = ("
+                "SELECT b.owner_id FROM briefing_builds b "
+                "WHERE b.build_id = briefing_checkpoints.build_id) "
+                "WHERE owner_id IS NULL OR TRIM(owner_id) = ''")
+            cursor.execute(
+                "DELETE FROM briefing_checkpoints "
+                "WHERE owner_id IS NULL OR TRIM(owner_id) = ''")
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_briefing_builds_lease "
                 "ON briefing_builds(status, lease_expires_at)"
@@ -5012,14 +5255,52 @@ class Database:
             # existing changes nothing on its own.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS judge_verdict_cache (
-                    input_hash     TEXT PRIMARY KEY,
+                    user_id        TEXT NOT NULL,
+                    input_hash     TEXT NOT NULL,
                     model          TEXT NOT NULL DEFAULT '',
                     prompt_version TEXT NOT NULL DEFAULT '',
                     raw_response   TEXT NOT NULL,
                     verdict_json   TEXT,
-                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, input_hash)
                 )
             """)
+            try:
+                cursor.execute(
+                    "ALTER TABLE judge_verdict_cache ADD COLUMN user_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            _jvc_pk = [r[1] for r in sorted(
+                cursor.execute(
+                    "PRAGMA table_info(judge_verdict_cache)").fetchall(),
+                key=lambda r: r[5]) if r[5]]
+            if _jvc_pk != ['user_id', 'input_hash']:
+                cursor.execute("DROP TABLE IF EXISTS judge_verdict_cache_owned")
+                cursor.execute("""
+                    CREATE TABLE judge_verdict_cache_owned (
+                        user_id        TEXT NOT NULL,
+                        input_hash     TEXT NOT NULL,
+                        model          TEXT NOT NULL DEFAULT '',
+                        prompt_version TEXT NOT NULL DEFAULT '',
+                        raw_response   TEXT NOT NULL,
+                        verdict_json   TEXT,
+                        created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (user_id, input_hash)
+                    )
+                """)
+                cursor.execute("""
+                    INSERT OR REPLACE INTO judge_verdict_cache_owned
+                        (user_id, input_hash, model, prompt_version,
+                         raw_response, verdict_json, created_at)
+                    SELECT user_id, input_hash, model, prompt_version,
+                           raw_response, verdict_json, created_at
+                      FROM judge_verdict_cache
+                     WHERE user_id IS NOT NULL AND TRIM(user_id) != ''
+                """)
+                cursor.execute("DROP TABLE judge_verdict_cache")
+                cursor.execute(
+                    "ALTER TABLE judge_verdict_cache_owned "
+                    "RENAME TO judge_verdict_cache")
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
                 "ON judge_verdict_cache(created_at)"
@@ -5076,21 +5357,25 @@ class Database:
                 "ON connect_tokens(user_id, created_at)"
             )
 
-            # School calendar spine (2026-08-15). School-scoped, shared
-            # across every family at that school. SQLite source of truth;
-            # Alembic 0032 mirrors this into Postgres.
+            # School calendar spine. Each account has its own copy.
+            # A school name is only a label. Alembic 0032 created the
+            # shared shape; 0065 (and migrate_sqlite below) gives every
+            # row an owner. SQLite source of truth for this process.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendars (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    school_key TEXT NOT NULL UNIQUE,
+                    user_id TEXT NOT NULL,
+                    school_key TEXT NOT NULL,
                     school_name TEXT,
                     feed_url TEXT,
                     source_url TEXT,
+                    registry_version INTEGER,
                     source TEXT,
                     status TEXT,
                     last_fetched_at TIMESTAMP,
                     last_error TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, school_key)
                 )
             """)
             # A verified public source must be independent from the refresh
@@ -5103,15 +5388,22 @@ class Database:
             if 'source_url' not in calendar_columns:
                 cursor.execute(
                     "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
+            if 'registry_version' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars "
+                    "ADD COLUMN registry_version INTEGER")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
                     calendar_id INTEGER NOT NULL,
                     date TEXT NOT NULL,
                     end_date TEXT,
                     title TEXT NOT NULL,
                     kind TEXT,
                     raw_uid TEXT,
+                    event_origin TEXT,
+                    own_fetch INTEGER,
                     UNIQUE(calendar_id, date, title)
                 )
             """)
@@ -5133,6 +5425,7 @@ class Database:
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_changes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
                     calendar_id INTEGER NOT NULL,
                     date TEXT,
                     old_date TEXT,
@@ -5146,6 +5439,54 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_school_cal_changes_cal "
                 "ON school_calendar_changes(calendar_id, reported_at)"
             )
+            # Existing databases still have the shared calendar shape.
+            # Shared days are quarantined; each account fetches its own.
+            try:
+                import school_calendar_ownership as _own
+                _own.migrate_sqlite(conn)
+            except Exception as _own_err:
+                print('[school-calendar] ownership migration failed: %s'
+                      % _own_err)
+                raise
+            # The ownership rebuild used to drop registry_version after
+            # startup had just added it. Put both columns back if the
+            # rebuilt table does not have them.
+            calendar_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendars)").fetchall()
+            }
+            if 'source_url' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
+            if 'registry_version' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars "
+                    "ADD COLUMN registry_version INTEGER")
+            event_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendar_events)").fetchall()
+            }
+            if 'event_origin' not in event_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendar_events "
+                    "ADD COLUMN event_origin TEXT")
+            own_fetch_added = 'own_fetch' not in event_columns
+            if own_fetch_added:
+                # No default. Rows from before this column stay empty
+                # (NULL) so they can be told apart from a day this code
+                # saved as not fetched (0).
+                cursor.execute(
+                    "ALTER TABLE school_calendar_events "
+                    "ADD COLUMN own_fetch INTEGER")
+            try:
+                import school_calendar as _sc
+                if own_fetch_added:
+                    _sc.recover_historical_own_fetches(conn)
+                _sc.purge_copied_shared_dates_sqlite(conn)
+            except Exception as _purge_err:
+                print('[school-calendar] copied-day cleanup failed: %s'
+                      % _purge_err)
+                raise
 
             conn.commit()
 
@@ -5178,7 +5519,9 @@ class Database:
                     signup_cohort: str = None,
                     utm_source: str = None, utm_medium: str = None,
                     utm_campaign: str = None, utm_content: str = None,
-                    landing_path: str = None, referer_url: str = None) -> str:
+                    landing_path: str = None, referer_url: str = None,
+                    utm_term: str = None, fbclid: str = None,
+                    gclid: str = None) -> str:
         """Create a new user and return their ID.
 
         Acquisition attribution params (utm_*, landing_path, referer_url)
@@ -5193,11 +5536,11 @@ class Database:
                 """INSERT INTO users
                    (id, email, google_id, display_name, signup_cohort,
                     utm_source, utm_medium, utm_campaign, utm_content,
-                    landing_path, referer_url)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    landing_path, referer_url, utm_term, fbclid, gclid)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, email, google_id, display_name, signup_cohort,
                  utm_source, utm_medium, utm_campaign, utm_content,
-                 landing_path, referer_url)
+                 landing_path, referer_url, utm_term, fbclid, gclid)
             )
 
         # Auto-create a 1-person household so the post-deploy signup path
@@ -5531,6 +5874,7 @@ class Database:
 
     USER_ID_CLEANUP_TABLES = [
         'watched_senders',
+        'item_identity_links',
         'digest_recipients',
         'children',
         'digest_jobs',
@@ -5590,10 +5934,14 @@ class Database:
         # persist title/child/source_email_id per row; scan_dispositions
         # persists sender/subject) ---
         'render_manifests',
-        # School-calendar assurance stamps (0033). The CALENDAR itself is
-        # school-scoped and shared, so it must survive — only this
-        # per-user "already announced" row belongs to the deleted user.
+        # School-calendar assurance stamps (0033). The calendar, its
+        # days, and its change notes belong to the account too.
         'school_calendar_announcements',
+        'school_calendar_events',
+        'school_calendar_changes',
+        'school_calendars',
+        'judge_verdict_cache',
+        'learned_marketing_senders',
         'scan_dispositions',
         # --- added 2026-08-07 B1 phase 2a. census_bodies stores the parser-
         # ready BODY of captured mail, which is the most sensitive thing this
@@ -5612,6 +5960,8 @@ class Database:
         # Stored picture transcriptions (0051). Text of a family's own
         # attachments, encrypted; leaves with the account.
         'attachment_transcripts',
+        'gmail_renewal_cycles',
+        'gmail_renewal_outreach',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -5721,6 +6071,33 @@ class Database:
                     "DELETE FROM parent_decision_targets WHERE decision_id IN "
                     "(SELECT decision_id FROM parent_item_decisions WHERE user_id = ?)",
                     (user_id,))
+
+            # Rows that point at this user's rows through a reference with no
+            # user_id of their own. SQLite does not enforce them, but they
+            # would be left dangling, and database_pg.delete_user has to clear
+            # them (Postgres enforces the foreign keys), so both backends end
+            # in the same state.
+            if {'item_assignments', 'digest_parents'} <= existing:
+                cursor.execute(
+                    "DELETE FROM item_assignments WHERE user_id = ?", (user_id,))
+                cursor.execute(
+                    "UPDATE item_assignments SET parent_id = NULL WHERE parent_id IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = ?)",
+                    (user_id,))
+                cursor.execute(
+                    "UPDATE item_assignments SET assigned_by = NULL WHERE assigned_by IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = ?)",
+                    (user_id,))
+                cursor.execute(
+                    "UPDATE digest_parents SET user_account_id = NULL "
+                    "WHERE user_account_id = ? AND user_id <> ?",
+                    (user_id, user_id))
+            if {'obs_links', 'observations', 'radar_items'} <= existing:
+                cursor.execute(
+                    "DELETE FROM obs_links WHERE obs_id IN "
+                    "(SELECT obs_id FROM observations WHERE user_id = ?) "
+                    "OR item_id IN (SELECT item_id FROM radar_items WHERE user_id = ?)",
+                    (user_id, user_id))
 
             for table in user_id_tables:
                 if table not in existing:
@@ -6310,6 +6687,113 @@ class Database:
                 (n, applied_value, current),
             )
 
+    # ------------------------------------------------------------------
+    # app_state: small key/value memory (run-now tokens, once-a-day claims)
+    # ------------------------------------------------------------------
+
+    def get_app_state(self, key: str) -> Optional[str]:
+        """The stored value for `key`, or None when there is none."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT value FROM app_state WHERE key = ?", (key,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def set_app_state(self, key: str, value: str) -> None:
+        """Upsert `key` and bump updated_at."""
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at",
+                (key, value),
+            )
+
+    def claim_app_state(self, key: str, value: str) -> bool:
+        """Atomically store `value`; True only if it was absent or different.
+
+        One statement, so two sweeps racing for the same day's claim cannot
+        both win: the second one's WHERE finds the value already equal and
+        changes nothing (rowcount 0).
+        """
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at "
+                "WHERE app_state.value IS NOT excluded.value",
+                (key, value),
+            )
+            return cursor.rowcount == 1
+
+    def delete_app_state(self, key: str) -> None:
+        with self._connection() as conn:
+            conn.execute("DELETE FROM app_state WHERE key = ?", (key,))
+
+    def prune_app_state(self, prefix: str, older_than_days: float) -> int:
+        """Delete rows whose key starts with `prefix` and whose updated_at is
+        more than `older_than_days` old. Returns how many were deleted.
+
+        The prefix is matched literally: `_`, `%` and `\\` in it (keys are
+        full of `_` and `:`) are escaped for LIKE, and an exact substr check
+        backs that up because SQLite's LIKE ignores ASCII case. An empty
+        prefix is refused, since it would mean "every old row".
+        """
+        if not prefix:
+            raise ValueError('prune_app_state needs a non-empty prefix')
+        escaped = (prefix.replace('\\', '\\\\').replace('%', '\\%')
+                   .replace('_', '\\_'))
+        cutoff = (datetime.utcnow() - timedelta(days=older_than_days)
+                  ).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM app_state WHERE key LIKE ? ESCAPE '\\' "
+                "AND substr(key, 1, ?) = ? AND updated_at < ?",
+                (escaped + '%', len(prefix), prefix, cutoff),
+            )
+            return cursor.rowcount or 0
+
+    def acquire_app_state_lease(self, key: str, owner: str,
+                                ttl_seconds: float) -> bool:
+        """Take the lease row `key` for `owner`. True only if this call now
+        holds it.
+
+        One statement. The row is taken when it is absent, when `owner`
+        already holds it (which refreshes updated_at, so a holder that keeps
+        asking stays alive), or when its updated_at is older than
+        `ttl_seconds` (a holder that died without releasing). Anyone else
+        changes nothing and gets rowcount 0. updated_at is written by
+        CURRENT_TIMESTAMP and compared with datetime('now', ...): both are
+        'YYYY-MM-DD HH:MM:SS' in UTC, so the TEXT comparison is a time
+        comparison.
+        """
+        ttl = float(ttl_seconds)
+        if not ttl > 0:
+            raise ValueError('acquire_app_state_lease needs ttl_seconds > 0')
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at "
+                "WHERE app_state.value = excluded.value "
+                "OR app_state.updated_at < datetime('now', ?)",
+                (key, owner, '-%s seconds' % ttl),
+            )
+            return cursor.rowcount == 1
+
+    def release_app_state_lease(self, key: str, owner: str) -> None:
+        """Give the lease back. Deletes the row only if `owner` still holds
+        it, so a holder that was taken over never releases the new holder."""
+        with self._connection() as conn:
+            conn.execute(
+                "DELETE FROM app_state WHERE key = ? AND value = ?",
+                (key, owner),
+            )
+
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -6557,6 +7041,279 @@ class Database:
         from native_sources import get_native_source
         return get_native_source(self, user_id, source_id, mailbox_user_id)
 
+    def upsert_gmail_renewal_notice(
+            self, user_id: str, expiry_date: str, notice_message_id: str,
+            notice_received_at: str, detected_at: str = None,
+            deadline_verified_at: str = None) -> bool:
+        """Save a verified Google notice without reopening a completed cycle.
+
+        The caller must verify the notice before calling this method. No
+        message body, link, or OAuth credential is stored here.
+        """
+        # Empty text explicitly means the authenticated notice's receipt
+        # time was unavailable. Do not fabricate an arrival timestamp.
+        if not all((user_id, expiry_date, notice_message_id)) or notice_received_at is None:
+            return False
+        try:
+            if datetime.strptime(expiry_date, '%Y-%m-%d').strftime(
+                    '%Y-%m-%d') != expiry_date:
+                return False
+        except (TypeError, ValueError):
+            return False
+        detected_at = detected_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO gmail_renewal_cycles (
+                    user_id, expiry_date, notice_message_id,
+                    notice_received_at, detected_at, deadline_verified_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, expiry_date) DO UPDATE SET
+                    notice_message_id = excluded.notice_message_id,
+                    notice_received_at = excluded.notice_received_at,
+                    deadline_verified_at = COALESCE(
+                        excluded.deadline_verified_at,
+                        gmail_renewal_cycles.deadline_verified_at)
+            """, (user_id, expiry_date, notice_message_id,
+                  notice_received_at, detected_at, deadline_verified_at))
+            conn.commit()
+            return True
+
+    def list_gmail_renewal_scan_candidates(
+            self, *, limit: int = 100,
+            after_user_id: str = '') -> List[Dict]:
+        """Page through established active Gmail accounts, without tokens."""
+        limit = max(1, min(int(limit), 500))
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT u.id, u.email, u.display_name, u.timezone, u.created_at
+                FROM users u
+                WHERE u.id > ? AND u.is_active = 1
+                  AND u.google_id IS NOT NULL AND u.google_id != ''
+                  AND u.google_id NOT LIKE 'pending:%'
+                  AND u.reauth_required_at IS NULL
+                  AND u.digests_stopped_at IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM user_tokens t
+                      WHERE t.user_id = u.id
+                        AND t.refresh_token IS NOT NULL
+                        AND t.refresh_token != '')
+                ORDER BY u.id LIMIT ?
+            """, (after_user_id, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_gmail_renewal_cycle(self, user_id: str,
+                                expiry_date: str) -> Optional[Dict]:
+        """Return one account-bound renewal cycle, if recorded."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM gmail_renewal_cycles "
+                "WHERE user_id = ? AND expiry_date = ?",
+                (user_id, expiry_date)).fetchone()
+            return dict(row) if row else None
+
+    def list_gmail_renewal_cycles(self, *, due_before: str = None,
+                                  open_only: bool = False) -> List[Dict]:
+        """List renewal cycles; optional deadline and incomplete filters."""
+        clauses = []
+        params = []
+        if due_before is not None:
+            clauses.append('expiry_date <= ?')
+            params.append(due_before)
+        if open_only:
+            clauses.append('consent_completed_at IS NULL')
+        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                'SELECT * FROM gmail_renewal_cycles' + where +
+                ' ORDER BY expiry_date, user_id', params).fetchall()
+            return [dict(row) for row in rows]
+
+    def mark_gmail_renewal_completed(
+            self, user_id: str, expiry_date: str,
+            completed_at: str = None) -> bool:
+        """Close one account's verified cycle after its OAuth callback."""
+        if not user_id or not expiry_date:
+            return False
+        completed_at = completed_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_cycles "
+                "SET consent_completed_at = ? "
+                "WHERE user_id = ? AND expiry_date = ? "
+                "AND consent_completed_at IS NULL",
+                (completed_at, user_id, expiry_date))
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def mark_gmail_renewal_link_opened(
+            self, user_id: str, expiry_date: str,
+            opened_at: str = None) -> bool:
+        """Record first link click. A click does not prove Google consent."""
+        if not user_id or not expiry_date:
+            return False
+        opened_at = opened_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_cycles "
+                "SET link_opened_at = COALESCE(link_opened_at, ?) "
+                "WHERE user_id = ? AND expiry_date = ?",
+                (opened_at, user_id, expiry_date))
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def get_gmail_renewal_outreach(self, user_id: str, expiry_date: str) -> Optional[Dict]:
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM gmail_renewal_outreach WHERE user_id = ? AND expiry_date = ?",
+                (user_id, expiry_date)).fetchone()
+            return dict(row) if row else None
+
+    def list_open_gmail_renewal_outreach(self, user_id: str) -> List[Dict]:
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM gmail_renewal_outreach "
+                "WHERE user_id = ? AND consent_completed_at IS NULL",
+                (user_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def has_continuing_service_for_outreach(self, user_id: str) -> bool:
+        """Strict read for optional outreach. Database errors must stop the send."""
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""SELECT CASE WHEN ({_entitled_sql('u', 'sqlite')}
+                     OR EXISTS (SELECT 1 FROM households h
+                                WHERE h.id = u.household_id
+                                  AND h.stripe_subscription_id IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM users m
+                                WHERE m.household_id = u.household_id
+                                  AND m.is_active = 1
+                                  AND {_entitled_sql('m', 'sqlite')}))
+                     THEN 1 ELSE 0 END
+                     FROM users u WHERE u.id = ? AND u.is_active = 1""",
+                (user_id,)).fetchone()
+        if row is None:
+            return False
+        if bool(row[0]):
+            return True
+        user = self.get_user(user_id)
+        if user and complimentary.is_complimentary(user.get('email')):
+            return True
+        from outreach_service import read_current_reader_service
+        return read_current_reader_service(self, user)
+
+    def has_recent_ordinary_briefing(self, user_id: str, days: int = 14) -> bool:
+        """We handed the email provider an ordinary briefing for this family
+        inside the window. That is what being served looks like from here,
+        whatever the billing row says (Alix 2026-11-01: warn every family we
+        actually serve; eleven families getting letters daily were held as
+        "service is not active"). The provider's delivered event is NOT
+        required: a webhook that lags or mismatches must not hide a
+        customer from the warning. Hand-built, preview and shadow rows
+        carry a non-ordinary digest_state and do not count."""
+        from outreach_service import ORDINARY_DIGEST_STATES
+        since = (datetime.utcnow() - timedelta(days=max(1, int(days)))).isoformat()
+        states = tuple(sorted(ORDINARY_DIGEST_STATES))
+        marks = ','.join('?' * len(states))
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""SELECT 1 FROM digest_history
+                     WHERE user_id = ? AND resend_message_id IS NOT NULL
+                       AND datetime(sent_at) >= datetime(?)
+                       AND datetime(sent_at) <= datetime('now', '+1 day')
+                       AND (digest_state IS NULL OR digest_state IN ({marks}))
+                     LIMIT 1""", (user_id, since, *states)).fetchone()
+        return row is not None
+
+    def find_gmail_renewal_send(self, user_id: str, step: str,
+                              expiry_date: str) -> Optional[Dict]:
+        """Reuse the current receipt if Google's notice corrects an estimate."""
+        exact = self.get_lifecycle_send(user_id, 'gmail_renewal', step, expiry_date)
+        if exact:
+            return exact
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM lifecycle_sends WHERE user_id = ? "
+                "AND campaign = 'gmail_renewal' AND step = ? "
+                "AND datetime(created_at) >= datetime(?, '-60 days') "
+                "AND datetime(created_at) >= COALESCE((SELECT datetime(gmail_consent_completed_at) "
+                "FROM user_tokens WHERE user_id = ?), '1900-01-01') "
+                "ORDER BY datetime(created_at) DESC LIMIT 1",
+                (user_id, step, expiry_date, user_id)).fetchone()
+            return dict(row) if row else None
+
+    def get_latest_reconnect_send(self, user_id: str) -> Optional[Dict]:
+        """Latest recovery attempt across episodes; uncertain receipts hold outreach."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT created_at, send_status, provider_message_id FROM lifecycle_sends "
+                "WHERE user_id = ? AND campaign = 'reconnect' "
+                "AND send_status IN ('sent', 'claimed', 'unknown', 'suppressed') "
+                "ORDER BY created_at DESC LIMIT 1", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def gmail_renewal_engagement(self, user_id: str, expiry_date: str, *,
+                               campaign: str = 'gmail_renewal', episode_id: str = None) -> Dict:
+        """Provider open for one exact campaign/episode, plus attributable button visits.
+
+        Recovery receipts use the full reauth timestamp as their episode key.
+        Date-only signed visit markers cannot prove a recovery episode, so their
+        recovery value is unknown rather than an inferred button visit.
+        """
+        with self._connection() as conn:
+            row = conn.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM lifecycle_sends s JOIN email_events e
+                      ON e.resend_message_id = s.provider_message_id
+                    WHERE s.user_id = ? AND s.campaign = ?
+                      AND s.episode_id = ? AND e.event_type = 'email.opened'
+                )
+            """, (user_id, campaign, episode_id if episode_id is not None else expiry_date)).fetchone()
+        if campaign != 'gmail_renewal':
+            return {'opened': bool(row[0]), 'clicked': None}
+        outreach = self.get_gmail_renewal_outreach(user_id, expiry_date)
+        notice = self.get_gmail_renewal_cycle(user_id, expiry_date)
+        return {'opened': bool(row[0]),
+                'clicked': bool((outreach or {}).get('link_opened_at') or
+                                (notice or {}).get('link_opened_at'))}
+
+    def create_gmail_renewal_outreach(self, user_id: str, expiry_date: str) -> bool:
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO gmail_renewal_outreach (user_id, expiry_date) VALUES (?, ?)",
+                (user_id, expiry_date))
+            conn.commit()
+        return bool(self.get_gmail_renewal_outreach(user_id, expiry_date))
+
+    def mark_gmail_renewal_outreach_link_opened(self, user_id: str,
+                                                expiry_date: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE gmail_renewal_outreach SET link_opened_at = "
+                "COALESCE(link_opened_at, ?) WHERE user_id = ? AND expiry_date = ?",
+                (datetime.utcnow().isoformat(), user_id, expiry_date))
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def mark_gmail_renewal_outreach_completed(self, user_id: str,
+                                               expiry_date: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE gmail_renewal_outreach SET consent_completed_at = "
+                "COALESCE(consent_completed_at, ?) WHERE user_id = ? AND expiry_date = ?",
+                (datetime.utcnow().isoformat(), user_id, expiry_date))
+            conn.commit()
+            return cursor.rowcount == 1
+
     def upsert_user_tokens(self, user_id: str, access_token: str, refresh_token: str,
                           token_expiry: datetime = None, scopes: str = None):
         """Store or update OAuth tokens for a user."""
@@ -6583,6 +7340,40 @@ class Database:
             cursor.execute("SELECT * FROM user_tokens WHERE user_id = ?", (user_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def record_gmail_grant_metadata(self, user_id: str, google_id: str,
+                                    expires_in_seconds: Optional[int],
+                                    status: str, consent_completed_at) -> bool:
+        """Record grant metadata only if the account still owns this Google identity."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_tokens
+                      SET gmail_grant_expires_in_seconds = ?,
+                          gmail_grant_status = ?,
+                          gmail_consent_completed_at = ?
+                    WHERE user_id = ?
+                      AND EXISTS (SELECT 1 FROM users u
+                                   WHERE u.id = user_tokens.user_id
+                                     AND u.google_id = ?)""",
+                (expires_in_seconds, status, consent_completed_at, user_id, google_id))
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def list_gmail_grant_metadata(self) -> List[Dict]:
+        """Read-only renewal results without exposing token values."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT u.id AS user_id, u.email,
+                       t.gmail_consent_completed_at,
+                       t.gmail_grant_status,
+                       t.gmail_grant_expires_in_seconds
+                  FROM user_tokens t JOIN users u ON u.id = t.user_id
+                 WHERE t.gmail_grant_status IS NOT NULL
+              ORDER BY t.gmail_consent_completed_at DESC
+            """).fetchall()
+            return [dict(row) for row in rows]
 
     @staticmethod
     def _token_snapshot_values(snapshot):
@@ -8034,22 +8825,35 @@ class Database:
             conn.commit()
             return count
 
-    # -------- Learned marketing senders (base-wide auto-suppression) --------
+    # -------- Learned marketing senders (per account) --------
 
-    def get_active_marketing_domains(self) -> set:
-        """Set of domains the learner has confirmed as marketing (suppressed).
-        Unioned with the hardcoded list by is_marketing_sender()."""
+    def get_active_marketing_domains(self, user_id: str = None) -> set:
+        """Domains this account's learner has confirmed as marketing.
+
+        No account means no learned domains. A quarantined row from the
+        old shared table is not returned for any family.
+        """
+        uid = str(user_id or '').strip()
+        if not uid or uid == '__quarantine__':
+            return set()
         with self._connection() as conn:
             rows = conn.execute(
-                "SELECT domain FROM learned_marketing_senders WHERE status = 'active'"
+                "SELECT domain FROM learned_marketing_senders "
+                "WHERE status = 'active' AND user_id = ?",
+                (uid,),
             ).fetchall()
             return {r[0] for r in rows}
 
-    def get_cleared_marketing_domains(self) -> set:
-        """Domains manually/AI exonerated — sticky, never re-flag."""
+    def get_cleared_marketing_domains(self, user_id: str = None) -> set:
+        """Domains this account has exonerated — sticky, never re-flag."""
+        uid = str(user_id or '').strip()
+        if not uid or uid == '__quarantine__':
+            return set()
         with self._connection() as conn:
             rows = conn.execute(
-                "SELECT domain FROM learned_marketing_senders WHERE status = 'cleared'"
+                "SELECT domain FROM learned_marketing_senders "
+                "WHERE status = 'cleared' AND user_id = ?",
+                (uid,),
             ).fetchall()
             return {r[0] for r in rows}
 
@@ -8057,20 +8861,25 @@ class Database:
                                         score: int = 0, reason: str = '',
                                         sample_subjects: str = '',
                                         user_count: int = 0,
-                                        family_events: int = 0) -> None:
-        """Insert/update a learned marketing sender. A 'cleared' row is sticky —
-        never downgrade it back to 'active' here (the caller filters cleared out
-        before the AI step, so this only writes new verdicts)."""
+                                        family_events: int = 0,
+                                        user_id: str = None) -> None:
+        """Insert/update one account's learned marketing sender.
+
+        A 'cleared' row is sticky — never downgrade it back to 'active'
+        here (the caller filters cleared out before the AI step). Subject
+        lines are not stored. No account means nothing is written.
+        """
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return
         with self._connection() as conn:
             conn.execute(
                 """INSERT INTO learned_marketing_senders
-                       (domain, status, score, reason, sample_subjects,
+                       (user_id, domain, status, score, reason, sample_subjects,
                         user_count, family_events, first_flagged_at, last_evaluated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                   ON CONFLICT(domain) DO UPDATE SET
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                   ON CONFLICT(user_id, domain) DO UPDATE SET
                        status = excluded.status,
                        score = excluded.score,
                        reason = excluded.reason,
@@ -8078,39 +8887,43 @@ class Database:
                        user_count = excluded.user_count,
                        family_events = excluded.family_events,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, status, score, reason, sample_subjects,
+                (uid, domain, status, score, reason, '',
                  user_count, family_events),
             )
             conn.commit()
 
-    def clear_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
-        """Exonerate a domain (set status='cleared', sticky). Returns rows touched."""
+    def clear_marketing_sender(self, domain: str, reason: str = 'manual',
+                               user_id: str = None) -> int:
+        """Exonerate a domain for this account. Returns rows touched."""
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return 0
         with self._connection() as conn:
             cur = conn.cursor()
             cur.execute(
-                """INSERT INTO learned_marketing_senders (domain, status, reason)
-                   VALUES (?, 'cleared', ?)
-                   ON CONFLICT(domain) DO UPDATE SET
+                """INSERT INTO learned_marketing_senders
+                       (user_id, domain, status, reason)
+                   VALUES (?, ?, 'cleared', ?)
+                   ON CONFLICT(user_id, domain) DO UPDATE SET
                        status = 'cleared', reason = excluded.reason,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, f'cleared: {reason}'[:80]),
+                (uid, domain, f'cleared: {reason}'[:80]),
             )
             n = cur.rowcount
             conn.commit()
             return n
 
-    def activate_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
-        """Promote a reviewed SHADOW suspect to enforced status='active' WITHOUT
-        clobbering its accrued stats (score/samples/counts). Returns rows touched.
-        Only updates an existing NON-cleared row — a domain must have been surfaced
-        (shadow) first; never invents an active row from nothing, and NEVER
-        resurrects a 'cleared' (exonerated, sticky) sender — a stray activate link
-        or typo must not un-clear a deliberately-kept school/foundation sender."""
+    def activate_marketing_sender(self, domain: str, reason: str = 'manual',
+                                  user_id: str = None) -> int:
+        """Promote this account's reviewed SHADOW suspect to 'active'.
+
+        Does not clobber accrued stats. Never invents a row, and never
+        resurrects a cleared sender.
+        """
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return 0
         with self._connection() as conn:
             cur = conn.cursor()
@@ -8118,21 +8931,29 @@ class Database:
                 """UPDATE learned_marketing_senders
                        SET status = 'active', reason = ?,
                            last_evaluated_at = CURRENT_TIMESTAMP
-                   WHERE domain = ? AND status != 'cleared'""",
-                (f'activated: {reason}'[:80], domain),
+                   WHERE user_id = ? AND domain = ? AND status != 'cleared'""",
+                (f'activated: {reason}'[:80], uid, domain),
             )
             n = cur.rowcount
             conn.commit()
             return n
 
-    def list_learned_marketing_senders(self) -> List[Dict]:
-        """All rows for the audit endpoint."""
+    def list_learned_marketing_senders(self, user_id: str = None) -> List[Dict]:
+        """Rows for the audit endpoint. One account when an id is given."""
+        uid = str(user_id or '').strip()
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT * FROM learned_marketing_senders "
-                "ORDER BY status, score DESC"
-            ).fetchall()
+            if uid:
+                rows = conn.execute(
+                    "SELECT * FROM learned_marketing_senders WHERE user_id = ? "
+                    "ORDER BY status, score DESC",
+                    (uid,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM learned_marketing_senders "
+                    "ORDER BY status, score DESC"
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def purge_old_discovery_telemetry(self, days: int = 90) -> int:
@@ -11406,19 +12227,23 @@ class Database:
 
     # ==== JUDGE VERDICT CACHE + HAIKU SHADOW (2026-07-30 cost levers) ====
 
-    def get_judge_cached_verdict(self, input_hash: str) -> Optional[Dict]:
-        """Return the cached judge row for an exact input hash, or None.
+    def get_judge_cached_verdict(self, input_hash: str,
+                                 user_id: str = None) -> Optional[Dict]:
+        """Return the cached judge row for this account's exact input, or None.
+
+        A row saved without an account, or for a different account, is a miss.
         Fail-soft: any error reads as a miss (the caller then makes the
         real model call)."""
-        if not input_hash:
+        if not input_hash or not str(user_id or '').strip():
             return None
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT input_hash, model, prompt_version, raw_response, "
-                    "verdict_json, created_at FROM judge_verdict_cache "
-                    "WHERE input_hash = ?", (input_hash,))
+                    "verdict_json, created_at, user_id FROM judge_verdict_cache "
+                    "WHERE input_hash = ? AND user_id = ?",
+                    (input_hash, str(user_id).strip()))
                 row = cursor.fetchone()
                 if not row:
                     return None
@@ -11430,11 +12255,14 @@ class Database:
 
     def put_judge_cached_verdict(self, input_hash: str, model: str,
                                  prompt_version: str, raw_response: str,
-                                 verdict_json: str = None) -> bool:
+                                 verdict_json: str = None,
+                                 user_id: str = None) -> bool:
         """Store (or refresh) one judge response under its input hash.
         Fail-soft: a store failure only means the next identical input pays
         for a real call again."""
         if not input_hash or not (raw_response or '').strip():
+            return False
+        if not str(user_id or '').strip():
             return False
         try:
             with self._connection() as conn:
@@ -11442,9 +12270,9 @@ class Database:
                 cursor.execute(
                     "INSERT OR REPLACE INTO judge_verdict_cache "
                     "(input_hash, model, prompt_version, raw_response, "
-                    "verdict_json) VALUES (?, ?, ?, ?, ?)",
+                    "verdict_json, user_id) VALUES (?, ?, ?, ?, ?, ?)",
                     (input_hash, model or '', prompt_version or '',
-                     raw_response, verdict_json))
+                     raw_response, verdict_json, str(user_id or '').strip()))
                 conn.commit()
                 return True
         except Exception as e:
@@ -11516,11 +12344,14 @@ class Database:
         opens_count incremented. Lookup is by resend_message_id when
         present, else by recipient_email + sent_at within 7 days.
 
-        Returns {'inserted': bool, 'matched_digest_history_id': str|None}.
+        Valid events return saved=True only after durable save or confirmed
+        duplicate. A failed save returns saved=False and must be retried.
+        The event and first-open counter update commit together.
         """
         out = {'inserted': False, 'matched_digest_history_id': None}
         if not resend_event_id or not event_type:
             return out
+        out['saved'] = False
 
         # Match to digest_history row, prefer message_id then email window.
         digest_history_id = None
@@ -11555,31 +12386,32 @@ class Database:
                     if row:
                         digest_history_id = row['id']
                         user_id = row['user_id']
-        except Exception as e:
-            print(f"[email_event] match failed: {e}")
+        except Exception:
+            # Database exceptions may contain bound recipient/payload values.
+            print("[email_event] digest lookup failed; event not saved")
+            return out
 
         try:
             with self._connection() as conn:
                 cur = conn.cursor()
                 cur.execute(
-                    """INSERT OR IGNORE INTO email_events
+                    """INSERT INTO email_events
                        (resend_event_id, resend_message_id, event_type,
                         recipient_email, digest_history_id, user_id,
                         user_agent, occurred_at, raw_payload)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(resend_event_id) DO NOTHING""",
                     (resend_event_id, resend_message_id, event_type,
                      (recipient_email or '').lower() or None,
                      digest_history_id, user_id,
                      (user_agent or '')[:500] or None,
                      occurred_at, (raw_payload or '')[:4000] or None),
                 )
-                if cur.rowcount > 0:
-                    out['inserted'] = True
-                conn.commit()
+                inserted = cur.rowcount > 0
 
                 # Denormalize first-open onto digest_history for fast
                 # per-customer reads on /admin without join.
-                if out['inserted'] and event_type == 'email.opened' and digest_history_id:
+                if inserted and event_type == 'email.opened' and digest_history_id:
                     cur.execute(
                         """UPDATE digest_history
                            SET opens_count = COALESCE(opens_count, 0) + 1,
@@ -11587,9 +12419,10 @@ class Database:
                            WHERE id = ?""",
                         (occurred_at, digest_history_id),
                     )
-                    conn.commit()
-        except Exception as e:
-            print(f"[email_event] insert failed: {e}")
+            out['inserted'] = inserted
+            out['saved'] = True
+        except Exception:
+            print("[email_event] save failed; event not saved")
 
         out['matched_digest_history_id'] = digest_history_id
         return out
@@ -16603,6 +17436,24 @@ class Database:
             print(f"[DB] count_digest_history failed: {e}")
             return None
 
+    def count_digest_history_since(self, days: int):
+        """{user_id: delivered letters} over the last `days` days, for users
+        with at least one. Built 2026-11-01 for the verified reader's pick of
+        the busiest families. digest_history rows are letters that were
+        delivered (held letters live in held_digests). Fail-soft: None on any
+        error."""
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))
+                      ).strftime('%Y-%m-%d %H:%M:%S')
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT user_id, COUNT(*) FROM digest_history "
+                    "WHERE sent_at >= ? GROUP BY user_id", (cutoff,)).fetchall()
+            return {str(r[0]): int(r[1]) for r in rows if r[0] is not None}
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[DB] count_digest_history_since failed: {e}")
+            return None
+
     def has_digest_history_for_any(self, user_ids) -> bool:
         """True iff ANY of these user_ids has ever had a digest_history row.
         Household version of has_digest_history -- built 2026-09-09 for
@@ -18649,7 +19500,185 @@ class Database:
             return False
         return self.get_digests_stopped_at(user_id) is not None
 
+    # -------- A PARTNER'S OWN COPY (per-user, not the household) ---------- #
+
+    def set_digest_copy_stopped(self, user_id: str, stopped: bool) -> bool:
+        """Set (True) or clear (False) users.digest_copy_stopped_at on THIS
+        user's own row. The send path skips this address and no other; the
+        household primary's letter and every other recipient are untouched.
+        Returns True if a row was updated."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if stopped:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = "
+                        "COALESCE(digest_copy_stopped_at, CURRENT_TIMESTAMP) "
+                        "WHERE id = ?", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = NULL "
+                        "WHERE id = ?", (user_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped(self, user_id: str) -> bool:
+        """True iff this user stopped their own copy. Fail-OPEN to False."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT digest_copy_stopped_at FROM users WHERE id = ?",
+                    (user_id,))
+                row = cursor.fetchone()
+                return bool(row and row[0])
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped_for_email(self, email: str) -> bool:
+        """True iff an account with this address stopped its own copy.
+        Fail-OPEN to False so a read error never drops a letter."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM users WHERE LOWER(email) = ? "
+                    "AND digest_copy_stopped_at IS NOT NULL LIMIT 1",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped_for_email failed: {e}")
+            return False
+
+    # -------- ADDRESS-LEVEL SUPPRESSION (people with no account) ---------- #
+
+    def suppress_email(self, email: str, source: str = None) -> bool:
+        """Record that this ADDRESS opted out of invite / waitlist / sample
+        mail. Idempotent; the first source and time are kept."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT OR IGNORE INTO email_suppressions "
+                    "(email, source) VALUES (?, ?)", (addr, source))
+                return True
+        except Exception as e:
+            print(f"[DB] suppress_email failed: {e}")
+            return False
+
+    def is_email_suppressed(self, email: str) -> bool:
+        """True iff the address opted out. Fail-OPEN would SEND to someone who
+        opted out, so this fails CLOSED: a read error reads as suppressed."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM email_suppressions WHERE email = ?",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] is_email_suppressed failed (treating as suppressed): {e}")
+            return True
+
+    def unsuppress_email(self, email: str) -> bool:
+        """Lift an address-level opt-out (admin / the person asking again)."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM email_suppressions WHERE email = ?", (addr,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] unsuppress_email failed: {e}")
+            return False
+
     # -------- REPORT A MISTAKE (/report-mistake) -------------------------- #
+
+
+    # ---- One permanent ID per item (item_identity.py, 2026-10-10) ----
+
+    def add_item_identity_link(self, user_id: str, kind: str, alias_id: str,
+                               canonical_id: str, reason: str,
+                               evidence: str = None) -> bool:
+        """Record that stored row `alias_id` is the same item as
+        `canonical_id`. True only for a NEW link. A pair that exists
+        already (active or undone) is left exactly as it is, so a parent's
+        Undo is never overwritten by the next letter."""
+        if (not user_id or kind not in ('event', 'action') or not alias_id
+                or not canonical_id or alias_id == canonical_id):
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT OR IGNORE INTO item_identity_links "
+                    "(user_id, kind, alias_id, canonical_id, reason, evidence) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (user_id, kind, str(alias_id), str(canonical_id),
+                     reason, (evidence or '')[:500]))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] add_item_identity_link failed: {e}")
+            return False
+
+    def get_item_identity_links(self, user_id: str,
+                                include_undone: bool = False) -> List[Dict]:
+        """Every identity link for one family, oldest first."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT kind, alias_id, canonical_id, reason, evidence, "
+                    "created_at, undone_at FROM item_identity_links "
+                    "WHERE user_id = ?"
+                    + ("" if include_undone else " AND undone_at IS NULL")
+                    + " ORDER BY id",
+                    (user_id,))
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_item_identity_links failed: {e}")
+            return []
+
+    def undo_item_identity_links(self, user_id: str, kind: str,
+                                 alias_id: str) -> int:
+        """A parent took the extra copy back: every active link that hid
+        `alias_id` is undone, and stays undone."""
+        if not user_id or not alias_id:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE item_identity_links SET undone_at = ? "
+                    "WHERE user_id = ? AND kind = ? AND alias_id = ? "
+                    "AND undone_at IS NULL",
+                    (datetime.now(), user_id, kind, str(alias_id)))
+                conn.commit()
+                return cursor.rowcount or 0
+        except Exception as e:
+            print(f"[DB] undo_item_identity_links failed: {e}")
+            return 0
 
     def count_user_reports_today(self, user_id: str) -> int:
         """Number of kind='user_reported' quality events this user logged
@@ -18855,15 +19884,17 @@ class Database:
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per
-        episode). Eligible: active, reauth_required_at set, reauth_email_sent_at
-        NULL. Fail-safe -> []."""
+        episode). Eligible: active, service not stopped, reauth_required_at set,
+        reauth_email_sent_at NULL. Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone, google_id FROM users
+                    SELECT id, email, display_name, timezone, google_id,
+                           digests_stopped_at FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
                 """)
@@ -18873,8 +19904,8 @@ class Database:
             return []
 
     def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user, including those who already
-        received reconnect email 1. Used by the 3-email money-protection
+        """Paused active users whose service is not stopped, including those
+        who already received reconnect email 1. Used by the money-protection
         sequence to send emails 2 and 3. Fail-safe -> []."""
         try:
             with self._connection() as conn:
@@ -18884,9 +19915,10 @@ class Database:
                     SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
-                           reauth_email_sent_at
+                           reauth_email_sent_at, digests_stopped_at
                     FROM users
                     WHERE is_active = 1
+                      AND NULLIF(CAST(digests_stopped_at AS TEXT), '') IS NULL
                       AND reauth_required_at IS NOT NULL
                 """)
                 return [dict(row) for row in cursor.fetchall()]
@@ -22237,16 +23269,27 @@ class Database:
 
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
-                               status: str = 'active', source_url: str = '') -> int:
-        """Insert or update one school-scoped calendar. Returns id."""
+                               status: str = 'active', source_url: str = '',
+                               user_id: str = None,
+                               registry_version=None) -> int:
+        """Insert or update one account's calendar. Returns id."""
         import school_calendar as _sc
+        user_id = str(user_id or '').strip()
+        if not user_id:
+            raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
+        try:
+            stored_version = (None if registry_version in (None, '')
+                              else int(registry_version))
+        except (TypeError, ValueError):
+            stored_version = None
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                "SELECT id, feed_url FROM school_calendars WHERE school_key = ?",
-                (school_key,))
+                "SELECT id, feed_url FROM school_calendars "
+                "WHERE user_id = ? AND school_key = ?",
+                (user_id, school_key,))
             row = cur.fetchone()
             if row:
                 cal_id = int(row['id'])
@@ -22266,28 +23309,35 @@ class Database:
                                   ELSE source_url
                               END,
                               source = COALESCE(NULLIF(?, ''), source),
-                              status = COALESCE(NULLIF(?, ''), status)
+                              status = COALESCE(NULLIF(?, ''), status),
+                              registry_version = COALESCE(?, registry_version)
                         WHERE id = ?""",
                     (school_name or '', incoming_feed_url, incoming_feed_url,
                      verified_source_url, verified_source_url,
                      int(clear_stale_source_url),
-                     source or '', status or '', cal_id))
+                     source or '', status or '', stored_version, cal_id))
                 return cal_id
             cur.execute(
                 """INSERT INTO school_calendars
-                       (school_key, school_name, feed_url, source_url,
-                        source, status)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (school_key, school_name or school_key, feed_url or '',
-                 verified_source_url, source or 'manual', status or 'active'))
+                       (user_id, school_key, school_name, feed_url, source_url,
+                        source, status, registry_version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, school_key, school_name or school_key, feed_url or '',
+                 verified_source_url, source or 'manual', status or 'active',
+                 stored_version))
             return int(cur.lastrowid)
 
-    def get_school_calendar_by_key(self, school_key: str):
+    def get_school_calendar_by_key(self, school_key: str, user_id: str = None):
+        """One account's calendar. No user id means no row, never a shared one."""
+        user_id = str(user_id or '').strip()
+        if not user_id or not (school_key or '').strip():
+            return None
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                "SELECT * FROM school_calendars WHERE school_key = ?",
-                (school_key,)).fetchone()
+                "SELECT * FROM school_calendars "
+                "WHERE user_id = ? AND school_key = ?",
+                (user_id, school_key)).fetchone()
             return dict(row) if row else None
 
     def get_school_calendar(self, calendar_id: int):
@@ -22298,31 +23348,66 @@ class Database:
                 (calendar_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_school_calendars(self):
+    def list_school_calendars(self, user_id: str = None):
+        """Calendars for one account. Without an account, return nothing."""
+        user_id = str(user_id or '').strip()
+        if not user_id:
+            return []
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM school_calendars ORDER BY school_name"
+                "SELECT * FROM school_calendars WHERE user_id = ? "
+                "ORDER BY school_name",
+                (user_id,),
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
-        """Rename school_key. False if new_key already belongs to another row."""
+    def list_user_ids(self):
+        with self._connection() as conn:
+            rows = conn.execute("SELECT id FROM users ORDER BY id").fetchall()
+            return [row[0] for row in rows]
+
+    def user_ids_for_exact_school(self, school: str):
+        school = (school or '').strip()
+        if not school:
+            return []
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT c.user_id
+                     FROM children c
+                     JOIN users u ON u.id = c.user_id
+                    WHERE TRIM(c.school) = ?
+                      AND u.is_active = 1
+                    ORDER BY c.user_id""",
+                (school,)).fetchall()
+            return [row[0] for row in rows]
+
+    def rekey_school_calendar(self, calendar_id: int, new_key: str,
+                              user_id: str = None) -> bool:
+        """Rename school_key inside one account. False if that account already has it."""
         new_key = (new_key or '').strip()
-        if not new_key or not calendar_id:
+        user_id = str(user_id or '').strip()
+        if not new_key or not calendar_id or not user_id:
             return False
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                "SELECT id FROM school_calendars WHERE school_key = ?",
-                (new_key,))
+                "SELECT id, user_id FROM school_calendars WHERE id = ?",
+                (calendar_id,))
+            current = cur.fetchone()
+            if not current or str(current['user_id'] or '') != user_id:
+                return False
+            cur.execute(
+                "SELECT id FROM school_calendars WHERE user_id = ? AND school_key = ?",
+                (user_id, new_key))
             row = cur.fetchone()
             if row and int(row['id']) != int(calendar_id):
                 return False
             cur.execute(
-                "UPDATE school_calendars SET school_key = ? WHERE id = ?",
-                (new_key, calendar_id))
+                "UPDATE school_calendars SET school_key = ? "
+                "WHERE id = ? AND user_id = ?",
+                (new_key, calendar_id, user_id))
             return cur.rowcount > 0
 
     def touch_school_calendar(self, calendar_id: int, status: str = None,
@@ -22352,27 +23437,66 @@ class Database:
         deletes rows for this calendar first."""
         events = list(events or [])
         with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
             cur = conn.cursor()
+            owner = cur.execute(
+                "SELECT user_id FROM school_calendars WHERE id = ?",
+                (calendar_id,)).fetchone()
+            owner_id = str(owner['user_id'] or '').strip() if owner else ''
+            if not owner_id:
+                return 0
             if not merge:
                 cur.execute(
-                    "DELETE FROM school_calendar_events WHERE calendar_id = ?",
-                    (calendar_id,))
+                    "DELETE FROM school_calendar_events WHERE calendar_id = ? "
+                    "AND user_id = ?",
+                    (calendar_id, owner_id))
             n = 0
             for ev in events:
                 date = (ev.get('date') or '')[:10]
                 title = (ev.get('title') or '').strip()
                 if not date or not title:
                     continue
+                origin = (ev.get('event_origin') or '').strip().lower()[:40]
+                own_fetch = 1 if origin == 'fetched' else 0
                 cur.execute(
                     """INSERT INTO school_calendar_events
-                           (calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (?, ?, ?, ?, ?, ?)
+                           (user_id, calendar_id, date, end_date, title, kind,
+                            raw_uid, event_origin, own_fetch)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(calendar_id, date, title) DO UPDATE SET
                            end_date = excluded.end_date,
                            kind = excluded.kind,
-                           raw_uid = excluded.raw_uid""",
-                    (calendar_id, date, ev.get('end_date') or None, title,
-                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
+                           raw_uid = CASE
+                               WHEN excluded.raw_uid != '' THEN excluded.raw_uid
+                               ELSE school_calendar_events.raw_uid
+                           END,
+                           event_origin = CASE
+                               WHEN excluded.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 'fetched'
+                               WHEN excluded.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN excluded.event_origin
+                               WHEN school_calendar_events.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN school_calendar_events.event_origin
+                               WHEN excluded.event_origin != ''
+                                 THEN excluded.event_origin
+                               ELSE school_calendar_events.event_origin
+                           END,
+                           own_fetch = CASE
+                               WHEN excluded.event_origin = 'copied' THEN 0
+                               WHEN excluded.own_fetch = 1
+                                 OR school_calendar_events.own_fetch = 1
+                                 OR excluded.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 1
+                               ELSE COALESCE(school_calendar_events.own_fetch, 0)
+                           END,
+                           user_id = excluded.user_id""",
+                    (owner_id, calendar_id, date, ev.get('end_date') or None, title,
+                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
+                     origin, own_fetch))
                 n += 1
             return n
 
@@ -22409,7 +23533,7 @@ class Database:
         stored = None
         if _sc:
             try:
-                stored = self.list_school_calendars() or []
+                stored = self.list_school_calendars(user_id) or []
             except Exception:
                 stored = []
         for c in children:
@@ -22441,6 +23565,8 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
+                r['calendar_source'] = cal.get('source') or ''
                 r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
@@ -22523,11 +23649,17 @@ class Database:
                     (calendar_id, kind, date, old_date, title))
                 if cur.fetchone():
                     continue
+                owner = cur.execute(
+                    "SELECT user_id FROM school_calendars WHERE id = ?",
+                    (calendar_id,)).fetchone()
+                owner_id = (owner[0] if owner else '') or ''
+                if not str(owner_id).strip():
+                    continue
                 cur.execute(
                     """INSERT INTO school_calendar_changes
-                           (calendar_id, date, old_date, title, change)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (calendar_id, date, old_date, title, kind))
+                           (user_id, calendar_id, date, old_date, title, change)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (owner_id, calendar_id, date, old_date, title, kind))
                 n += 1
         return n
 
@@ -23444,7 +24576,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     "SELECT event_id, title, child_name, start_time, "
-                    "created_at, source_email_id, thread_id "
+                    "created_at, source_email_id, thread_id, source_sender "
                     "FROM pending_events WHERE user_id = ? "
                     "AND date(start_time) = ? "
                     "AND dismissed_at IS NULL AND hidden_at IS NULL "
@@ -23457,17 +24589,24 @@ class Database:
 
     def get_moment_candidate_actions(self, user_id: str,
                                      date_str: str) -> List[Dict]:
-        """Live (not done/dismissed/hidden) action items due date_str."""
+        """Live (not done/dismissed/hidden) action items due date_str.
+        action_items has no sender column, so the sender (used to name the
+        school or program on a text with no kid) comes from processed_emails."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
-                    "SELECT item_id, task, child_name, item_type, deadline, "
-                    "created_at, source_email_id, thread_id "
-                    "FROM action_items WHERE user_id = ? "
-                    "AND date(deadline) = ? AND done = 0 "
-                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
-                    "ORDER BY created_at, item_id",
+                    "SELECT a.item_id, a.task, a.child_name, a.item_type, "
+                    "a.deadline, a.created_at, a.source_email_id, "
+                    "a.thread_id, pe.sender AS source_sender "
+                    "FROM action_items a "
+                    "LEFT JOIN processed_emails pe "
+                    "ON pe.email_id = a.source_email_id "
+                    "AND pe.user_id = a.user_id "
+                    "WHERE a.user_id = ? "
+                    "AND date(a.deadline) = ? AND a.done = 0 "
+                    "AND a.dismissed_at IS NULL AND a.hidden_at IS NULL "
+                    "ORDER BY a.created_at, a.item_id",
                     (user_id, date_str)).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:                        # noqa: BLE001

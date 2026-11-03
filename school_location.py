@@ -32,13 +32,15 @@ morning. One typed ZIP corrects it forever.
 
 Adding a school is one line in `SCHOOL_ZIPS` plus its aliases in
 `school_aliases.py`, or, without a deploy, the admin route
-`/admin/weather/set-school-zip`, which writes to a small JSON overlay on
-the persistent disk that this module reads first.
+`/admin/weather/set-school-zip`, which writes to a small JSON overlay (one
+`app_state` row, `state:school_zip_overlay`) that this module reads first.
+The overlay used to be `weather_school_zips.json` on the Render disk; that
+file is read once, only to carry an existing overlay across, and is never
+written again.
 
 SUNSET: this dies when a real address or ZIP is part of onboarding. It
 is a bridge to a location we should simply be asking for.
 """
-import json
 import os
 import re
 import threading
@@ -93,14 +95,61 @@ def _fold(name):
     return ' '.join(w for w in words if w not in ('the', 'a', 'an'))
 
 
-def _overlay_path():
-    """The admin-added schools, beside the ZIP point cache."""
+OVERLAY_KEY = 'state:school_zip_overlay'
+
+
+def _legacy_overlay_path():
+    """Where the admin-added schools used to live, beside the ZIP point
+    cache. Read once to carry an old file into the database; never written."""
     base = os.environ.get('DATABASE_PATH') or ''
     folder = os.path.dirname(base) if base else ''
     if not folder or not os.path.isdir(folder):
         import tempfile
         folder = tempfile.gettempdir()
     return os.path.join(folder, 'weather_school_zips.json')
+
+
+def _read_overlay_strict():
+    """The stored overlay, straight from the database, normalized. RAISES
+    when the database cannot be read: a writer must never mistake an
+    unreadable overlay for an empty one and save a single school over every
+    other placement."""
+    import app_state
+    raw = app_state.get_json(OVERLAY_KEY, None)
+    if raw is None:
+        app_state.migrate_legacy_json_file(OVERLAY_KEY, _legacy_overlay_path())
+        raw = app_state.get_json(OVERLAY_KEY, None)
+    data = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            key = _fold(k)
+            if not key:
+                continue
+            if isinstance(v, dict):
+                zip_code = str(v.get('zip') or '').strip()
+                if _ZIP_RE.match(zip_code):
+                    data[key] = {
+                        'zip': zip_code,
+                        'city': str(v.get('city') or '').strip(),
+                        'state': str(v.get('state') or '').strip(),
+                        'source': (str(v.get('source') or '').strip()
+                                   or 'admin'),
+                        'school': str(v.get('school') or k).strip(),
+                    }
+            elif _ZIP_RE.match(str(v or '')):
+                data[key] = str(v).strip()
+    return data
+
+
+def _fresh_overlay_for_write():
+    """The overlay a writer builds on: read fresh (never the in-process
+    memo, which another box may have made stale), or None when it cannot
+    be read, in which case the writer saves nothing."""
+    try:
+        return dict(_read_overlay_strict())
+    except Exception as e:                              # noqa: BLE001
+        print(f'[weather] school ZIP overlay unreadable; not saving: {e}')
+        return None
 
 
 def _load_overlay():
@@ -114,30 +163,14 @@ def _load_overlay():
     with _OVERLAY_LOCK:
         if _OVERLAY_MEMO['loaded']:
             return _OVERLAY_MEMO['data']
-    data = {}
     try:
-        with open(_overlay_path(), 'r') as fh:
-            raw = json.load(fh)
-        if isinstance(raw, dict):
-            for k, v in raw.items():
-                key = _fold(k)
-                if not key:
-                    continue
-                if isinstance(v, dict):
-                    zip_code = str(v.get('zip') or '').strip()
-                    if _ZIP_RE.match(zip_code):
-                        data[key] = {
-                            'zip': zip_code,
-                            'city': str(v.get('city') or '').strip(),
-                            'state': str(v.get('state') or '').strip(),
-                            'source': (str(v.get('source') or '').strip()
-                                       or 'admin'),
-                            'school': str(v.get('school') or k).strip(),
-                        }
-                elif _ZIP_RE.match(str(v or '')):
-                    data[key] = str(v).strip()
-    except Exception:                                   # noqa: BLE001
-        data = {}
+        data = _read_overlay_strict()
+    except Exception as e:                              # noqa: BLE001
+        # A database that cannot be read is an empty overlay for THIS call
+        # only: it is not remembered, so the next call asks again instead
+        # of pinning an empty answer for the life of the process.
+        print(f'[weather] school ZIP overlay unreadable (non-fatal): {e}')
+        return {}
     with _OVERLAY_LOCK:
         _OVERLAY_MEMO['loaded'] = True
         _OVERLAY_MEMO['data'] = data
@@ -164,13 +197,10 @@ def _entry_source(value):
 
 
 def _write_overlay(overlay):
-    """Persist the overlay to disk and refresh the memo. True on success."""
+    """Persist the overlay and refresh the memo. True on success."""
     try:
-        path = _overlay_path()
-        tmp = path + '.tmp'
-        with open(tmp, 'w') as fh:
-            json.dump(overlay, fh)
-        os.replace(tmp, path)
+        import app_state
+        app_state.set_json(OVERLAY_KEY, overlay)
     except Exception as e:                              # noqa: BLE001
         print(f'[weather] school ZIP not saved (non-fatal): {e}')
         return False
@@ -191,7 +221,9 @@ def remember_school_zip(school_name, zip_code):
     if not key or not _ZIP_RE.match(zip_code):
         return None
     canonical = canonical_name(school_name)
-    overlay = dict(_load_overlay())
+    overlay = _fresh_overlay_for_write()
+    if overlay is None:
+        return None
     overlay[key] = {'zip': zip_code, 'city': '', 'state': '',
                      'source': 'admin', 'school': canonical}
     if not _write_overlay(overlay):
@@ -219,7 +251,9 @@ def remember_school_location(school_name, zip_code, city='', state='',
         print(f'[weather] school "{canonical}" is too generic to place '
               'from a search; refusing')
         return False
-    overlay = dict(_load_overlay())
+    overlay = _fresh_overlay_for_write()
+    if overlay is None:
+        return False
     existing = overlay.get(key)
     if existing is not None and _entry_source(existing) == 'admin':
         print(f'[weather] school "{canonical}" was placed by an admin; '

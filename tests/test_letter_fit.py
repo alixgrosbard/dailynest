@@ -22,6 +22,16 @@ from digest_qa_checks import (FINAL_BYTE_BUDGET, GMAIL_CLIP_HTML_BYTES,  # noqa:
                               HARD_FIT_CEILING)
 from digest_sender import DigestSender  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
+
 TODAY = date(2026, 9, 20)
 KIDS = ['Eddie', 'Louie', 'Charlie']
 
@@ -162,6 +172,9 @@ def test_near_rows_are_full_and_far_rows_compact_unless_they_need_the_parent():
 
 def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypatch):
     monkeypatch.delenv('ONE_BRAIN_FIT_LETTER', raising=False)
+    # Every row present is the fit ladder's promise; the five-to-do cap
+    # (todo_cap.py) is a separate rule with its own tests.
+    monkeypatch.setenv('TODO_CAP', '0')
     parsed = _meg_shaped_letter()
     sender = _sender()
     html = sender._generate_html_v2(dict(parsed), 67)
@@ -174,7 +187,9 @@ def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypa
         assert body.count(row['task']) == 1
     assert 'Further out' in html
     assert html.count('data-dn-compact="1"') > 0
-    assert len(html.encode('utf-8')) <= FINAL_BYTE_BUDGET
+    # The bytes Resend gets (origin tags stripped by mailed_html) are
+    # exactly what they were before the tags existed.
+    assert letter_fit.mailed_bytes(html) <= FINAL_BYTE_BUDGET
     assert lint_digest_html(html, {'oneshot': True}) == []
     assert sender._one_brain_fit_deferred == 0
     assert 'more thing' not in html
@@ -185,6 +200,7 @@ def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypa
 
 def test_kill_switch_renders_the_pre_fit_letter(monkeypatch):
     monkeypatch.setenv('ONE_BRAIN_FIT_LETTER', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
     html = _sender()._generate_html_v2(_meg_shaped_letter(), 67)
     assert html.count('data-dn-one-brain-row="1"') == 60
     assert 'data-dn-compact' not in html

@@ -593,10 +593,14 @@ def build_repair_queue(db, lookback_days=14):
             'message': r.get('message') or '',
             'severity': r.get('severity'),
             'nights': set(),
-            'first_seen': str(r.get('created_at') or ''),
-            'last_seen': str(r.get('created_at') or ''),
+            'first_seen': str(r.get('created_at') or '')[:19],
+            'last_seen': str(r.get('created_at') or '')[:19],
         })
-        ts = str(r.get('created_at') or '')
+        # Second precision on both engines: SQLite stores 'YYYY-MM-DD HH:MM:SS'
+        # text, Postgres returns a datetime whose text carries microseconds,
+        # and the repair stamp it is compared with below has none (a repair
+        # logged inside the same second must still close the finding).
+        ts = str(r.get('created_at') or '')[:19]
         if ts and ts < g['first_seen']:
             g['first_seen'] = ts
         if ts and ts > g['last_seen']:
@@ -756,7 +760,7 @@ def digest_health_section(db, today_iso=None):
             with db._connection() as conn:
                 return conn.execute(
                     "SELECT COUNT(*) FROM digest_history "
-                    "WHERE date(sent_at) >= ? AND date(sent_at) < ?",
+                    "WHERE sent_at >= ? AND sent_at < ?",
                     (s, e)).fetchone()[0]
         except Exception:
             return 0
@@ -1861,6 +1865,21 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     priority_kinds = {'catastrophic', 'never_onboarded'}
     should_send = any(item.get('kind') in priority_kinds
                       for item in founder_items)
+    # The morning note (founder 2026-10-15: one email, not two) carries the
+    # families who never got a letter and last night's flags, so the nightly
+    # email only goes out for a catastrophic finding.
+    try:
+        import morning_note
+        if morning_note.enabled():
+            import app_state
+            app_state.set_json(
+                'qa:never_received:%s' % today_iso,
+                [s.get('user') for s in (stale_users or [])
+                 if not s.get('last_sent') and not s.get('quiet_start')])
+            should_send = any(item.get('kind') == 'catastrophic'
+                              for item in founder_items)
+    except Exception as e:                               # noqa: BLE001
+        print(f"[digest_qa] morning-note handoff skipped (fail-open): {e}")
     sent = False
     if should_send:
         try:

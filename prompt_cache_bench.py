@@ -359,7 +359,7 @@ def run(execute=False, runs=1, model=None):
 
 def spawn(runs=1, model=None):
     """Background daemon thread: run(execute=True, ...), then save one
-    JSON artifact to the shadow folder on disk. Fire-and-forget."""
+    JSON artifact to the report store (R2, or the shadow folder locally). Fire-and-forget."""
 
     def _run():
         print(f'[prompt-cache-bench] starting runs={runs} model={model or "config"}')

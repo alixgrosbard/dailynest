@@ -9,7 +9,7 @@ underlying school_calendar helpers would otherwise make.
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -23,14 +23,17 @@ TODAY = '2026-09-27'
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(monkeypatch, tmp_path):
+    # Run-now tokens and the day claim live in app_state, in DATABASE_PATH.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     for k in ('SCHOOL_CALENDAR_SPINE', 'SCHOOL_CALENDAR_FLEET',
               'SCHOOL_CALENDAR_LOOKUP', 'SCHOOL_CALENDAR_ACCOUNTS',
               'SCHOOL_CALENDAR_WEB_SEARCH', 'SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE',
               'SCHOOL_CALENDAR_WEB_SEARCH_RUN_NOW',
               'SCHOOL_CALENDAR_SEARCH_MAX_SCHOOLS',
               'SCHOOL_CALENDAR_SEARCH_MAX_SECONDS',
-              'SCHOOL_CALENDAR_SEARCH_MODEL', 'ANTHROPIC_API_KEY'):
+              'SCHOOL_CALENDAR_SEARCH_MODEL', 'ANTHROPIC_API_KEY',
+              'SCHOOL_CALENDAR_SEARCH_VENDOR', 'OPENAI_API_KEY'):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -74,24 +77,27 @@ class TestThinness:
 
     def test_past_only_calendar_is_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Old School')
         sc.apply_dates(db, 'oldschool', 'Old School', [
             {'date': '2026-01-05', 'title': 'Winter break - school closed',
              'kind': 'no_school'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('oldschool')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('oldschool', uid)
         assert scs.school_needs_search(db, cal, TODAY) is True
 
     def test_one_upcoming_closure_in_60_days_is_not_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Nearby School')
         sc.apply_dates(db, 'nearby', 'Nearby School', [
             {'date': '2026-10-20', 'title': 'Conference day - no classes',
              'kind': 'conference'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('nearby')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('nearby', uid)
         assert scs.school_needs_search(db, cal, TODAY) is False
 
     def test_three_later_this_year_is_not_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Far Out School')
         sc.apply_dates(db, 'farout', 'Far Out School', [
             {'date': '2026-12-15', 'title': 'Winter recess - school closed',
              'kind': 'no_school'},
@@ -99,20 +105,33 @@ class TestThinness:
              'kind': 'no_school'},
             {'date': '2027-02-15', 'title': 'Presidents Day - school closed',
              'kind': 'no_school'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('farout')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('farout', uid)
         assert scs.school_needs_search(db, cal, TODAY) is False
 
     def test_two_later_this_year_and_nothing_near_is_still_thin(self, tmp):
         db = _db(tmp)
+        uid = _family(db, 'Thin Two School')
         sc.apply_dates(db, 'thin2', 'Thin Two School', [
             {'date': '2026-12-15', 'title': 'Winter recess - school closed',
              'kind': 'no_school'},
             {'date': '2027-01-18', 'title': 'MLK Day - school closed',
              'kind': 'no_school'},
-        ], source='web')
-        cal = db.get_school_calendar_by_key('thin2')
+        ], source='web', user_id=uid)
+        cal = db.get_school_calendar_by_key('thin2', uid)
         assert scs.school_needs_search(db, cal, TODAY) is True
+
+
+def test_switches_on_unless_set_off(monkeypatch):
+    # Unset = ON since 2026-10-10 (Render's env list is full).
+    assert scs.web_search_enabled()
+    assert scs.web_search_execute_enabled()
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'off')
+    assert not scs.web_search_enabled()
+    assert not scs.web_search_execute_enabled()
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '1')
+    assert scs.web_search_enabled()
 
 
 def test_in_season():
@@ -165,11 +184,11 @@ class TestSearchTargets:
 
     def test_not_thin_school_is_excluded(self, tmp):
         db = _db(tmp)
-        _family(db, 'Covered School', tz='America/New_York')
+        uid = _family(db, 'Covered School', tz='America/New_York')
         sc.apply_dates(db, 'covered-school', 'Covered School', [
             {'date': '2026-10-20', 'title': 'Conference day',
              'kind': 'conference'},
-        ], source='web')
+        ], source='web', user_id=uid)
         targets = scs.search_targets(db, TODAY)
         assert targets == []
 
@@ -415,12 +434,14 @@ class TestFetchAndStore:
             {'date': '2026-11-25', 'end_date': '2026-11-27',
              'title': 'Thanksgiving recess - school closed', 'kind': 'no_school'},
         ])
+        uid = _family(db, 'Riverside Elementary')
         result = scs.fetch_and_store(
             db, 'Riverside Elementary', _good_verified(), execute=True,
-            as_of=TODAY, http_get=_no_ics_anywhere, claude_call=claude_call)
+            as_of=TODAY, http_get=_no_ics_anywhere, claude_call=claude_call,
+            user_id=uid)
         assert result['outcome'] == 'saved'
         assert result['n_structure'] == 3
-        cal = db.get_school_calendar_by_key('riverside')
+        cal = db.get_school_calendar_by_key('riverside', uid)
         assert cal['status'] == 'active'
         events = db.get_school_calendar_events(cal['id'])
         assert len(events) == 3
@@ -480,17 +501,18 @@ class TestFetchAndStore:
     def test_existing_calendar_with_upcoming_dates_is_never_overwritten(
             self, tmp, monkeypatch):
         db = _db(tmp)
+        uid = _family(db, 'Riverside Elementary')
         sc.apply_dates(db, 'riverside', 'Riverside Elementary', [
             {'date': '2026-10-20', 'title': 'Conference day',
              'kind': 'conference'},
-        ], source='web')
+        ], source='web', user_id=uid)
         monkeypatch.setattr(
             sc, 'fetch_document_text',
             lambda *a, **k: (_ for _ in ()).throw(
                 AssertionError('should never fetch — the school is not thin')))
         result = scs.fetch_and_store(
             db, 'Riverside Elementary', _good_verified(), execute=True,
-            as_of=TODAY, http_get=_no_ics_anywhere)
+            as_of=TODAY, http_get=_no_ics_anywhere, user_id=uid)
         assert result['outcome'] == 'skipped_no_longer_thin'
         assert result['stored'] is False
 
@@ -535,7 +557,7 @@ class TestRunNightly:
         built = scs.report_email(summary)
         assert built is not None
         subject, body = built
-        assert 'DRY RUN' in body
+        assert '(practice run)' in subject
         assert 'Search is not working' in body
         assert 'API key is missing' in body
 
@@ -572,7 +594,7 @@ class TestRunNightly:
 
     def test_saved_school_end_to_end_through_run_nightly(self, tmp, monkeypatch):
         db = _db(tmp)
-        _family(db, 'Riverside Elementary')
+        uid = _family(db, 'Riverside Elementary')
         parsed = {'candidates': [{
             'name': 'Riverside Elementary',
             'official_website': 'https://riverside.org',
@@ -598,12 +620,60 @@ class TestRunNightly:
         summary = scs.run_nightly(
             db, now_utc=datetime(2026, 9, 27), execute=True,
             http_get=_no_ics_anywhere, claude_call=claude_call)
-        assert summary['saved'] == 1
-        cal = db.get_school_calendar_by_key('riverside')
-        assert cal is not None and cal['status'] == 'active'
+        # Alix confirms every calendar: the night itself saves nothing.
+        assert summary['saved'] == 0
+        assert summary['to_confirm'] == 1
+        cal = db.get_school_calendar_by_key('riverside', uid)
+        assert cal is None or cal.get('status') != 'active'
         subject, body = scs.report_email(summary)
-        assert 'Saved' in body
+        assert '1 to confirm' in subject
         assert '1 famil' in body
+        assert 'Calendar: https://riverside.org/calendar' in body
+        assert '/school-calendar/review/' in body
+
+        import school_calendar_review as review
+        [proposal] = review.list_all()
+        assert proposal['kind'] == 'calendar'
+        assert len(proposal['families']) == 1
+        assert proposal['source_url'] == 'https://riverside.org/calendar'
+        assert [d['date'] for d in proposal['days_off']][:2] == [
+            '2026-09-21', '2026-10-12']
+        assert review.verify_token(
+            proposal['id'], review.review_url(proposal['id']).split('t=')[1])
+
+        # Right school fetches the public link again for this family.
+        # The dates already on the review page are not what gets saved.
+        fetches = []
+
+        def _no_ics(url, http_get=None):
+            fetches.append(url)
+            return sc.FetchResult(False, error='not_ics', body='',
+                                   content_type='text/html')
+
+        fresh = [
+            {'date': '2026-12-01', 'title': 'Fetched closure - school closed',
+             'kind': 'no_school'},
+        ]
+        monkeypatch.setattr(sc, 'fetch_ics', _no_ics)
+        monkeypatch.setattr(
+            sc, 'fetch_document_text',
+            lambda url, http_get=None: (GOOD_PAGE_TEXT, 'ok'))
+        monkeypatch.setattr(
+            sc, 'extract_dates_from_text', lambda *a, **k: list(fresh))
+        ok, msg = review.approve(db, proposal['id'], as_of=date(2026, 9, 27))
+        assert ok, msg
+        assert fetches
+        stored_titles = {
+            row['title'] for row in db.get_school_calendar_events_for_user(uid)}
+        assert 'Fetched closure - school closed' in stored_titles
+        assert 'Yom Kippur - school closed' not in stored_titles
+        cal = db.get_school_calendar_by_key('riverside', uid)
+        assert cal is not None and cal['status'] == 'active'
+        assert review.load(proposal['id'])['status'] == 'approved'
+
+        # Answered: tomorrow night leaves this school alone.
+        assert scs._review_block('riverside', date(2026, 9, 28)) == \
+            'answered_by_alix'
 
     def test_ambiguous_end_to_end_reports_needs_you(self, tmp, monkeypatch):
         db = _db(tmp)
@@ -632,7 +702,39 @@ class TestRunNightly:
                                   execute=False)
         assert summary['ambiguous'] == 1
         subject, body = scs.report_email(summary)
-        assert 'Needs you' in body
+        assert 'Which school is it?' in body
+        assert 'Pick one: ' in body
+        assert '1 to pick' in subject
+
+        import school_calendar_review as review
+        [proposal] = review.list_all()
+        assert proposal['kind'] == 'pick'
+        assert [c['domain'] for c in proposal['choices']] == [
+            'riverside-a.k12.ny.us', 'riverside-b.k12.ny.us']
+        # Waiting on her: the next night does not search it again.
+        assert scs._review_block('riverside', date(2026, 9, 28)) == \
+            'waiting_on_alix'
+
+        ok, _ = review.pick(proposal['id'], 1)
+        assert ok
+        assert scs._review_block('riverside', date(2026, 9, 28)) == ''
+
+        # The next night starts from her pick and never calls the search.
+        calls = []
+        monkeypatch.setattr(scs, 'web_search',
+                            lambda *a, **k: calls.append(1) or (None, [], None))
+        seen = {}
+
+        def _fetch(db_, school, verified, execute, as_of, **k):
+            seen.update(verified)
+            seen['execute'] = execute
+            return {'outcome': 'nothing', 'stored': False}
+        monkeypatch.setattr(scs, 'fetch_and_store', _fetch)
+        scs.run_nightly(db, now_utc=datetime(2026, 9, 28), execute=False)
+        assert calls == []
+        assert seen['domain'] == 'riverside-b.k12.ny.us'
+        assert seen['execute'] is False
+        assert review.load(proposal['id'])['status'] == 'used'
 
     def test_execute_writes_per_school_memory_but_dry_run_does_not(
             self, tmp, monkeypatch):
@@ -651,6 +753,100 @@ class TestRunNightly:
         scs.run_nightly(db, now_utc=datetime(2026, 9, 27), execute=True)
         assert 'riverside' not in scs._load_memory()
         assert scs._load_memory().get('_failures', 0) >= 1
+
+
+# ---------------------------------------------------------------------------
+# the search memory and the last-run report live in app_state
+# ---------------------------------------------------------------------------
+
+class TestMemoryInAppState:
+    def test_memory_round_trips_through_the_table_not_a_file(self, tmp):
+        import app_state
+        scs._save_memory({'riverside': {'outcome': 'saved'}, '_failures': 1})
+        assert scs._load_memory() == {'riverside': {'outcome': 'saved'},
+                                      '_failures': 1}
+        assert json.loads(app_state.get('memory:school_calendar_search')
+                          )['_failures'] == 1
+        assert not (tmp / 'school_calendar_searches.json').exists()
+
+    def test_a_memory_left_on_disk_before_the_move_is_carried_across(self, tmp):
+        (tmp / 'school_calendar_searches.json').write_text(json.dumps(
+            {'riverside': {'searched_at': '2026-09-20T02:00:00',
+                           'outcome': 'nothing'}, '_failures': 0}))
+        assert scs._load_memory()['riverside']['outcome'] == 'nothing'
+        # Read once: the table wins from then on.
+        scs._save_memory({'_failures': 5})
+        assert scs._load_memory() == {'_failures': 5}
+
+    def test_a_broken_or_unreachable_memory_reads_as_empty(self, tmp, monkeypatch):
+        import app_state
+        app_state.set('memory:school_calendar_search', '{ nope')
+        assert scs._load_memory() == {}
+        app_state.set('memory:school_calendar_search', '[1]')
+        assert scs._load_memory() == {}
+
+        def boom(*a, **k):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(app_state, 'get', boom)
+        assert scs._load_memory() == {}
+
+    def test_a_memory_that_cannot_be_saved_is_not_fatal(self, tmp, monkeypatch):
+        import app_state
+
+        def boom(*a, **k):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(app_state, 'set_json', boom)
+        scs._save_memory({'_failures': 1})            # must not raise
+
+    def test_a_dry_rehearsal_still_writes_no_per_school_memory(
+            self, tmp, monkeypatch):
+        """Only the consecutive-error counter is saved on a dry run."""
+        import app_state
+        db = _db(tmp)
+        _family(db, 'Riverside Elementary')
+        monkeypatch.setattr(scs, 'web_search',
+                            lambda *a, **k: (None, [], 'timeout'))
+        scs.run_nightly(db, now_utc=datetime(2026, 9, 27), execute=False)
+        saved = json.loads(app_state.get('memory:school_calendar_search'))
+        assert set(saved) == {'_failures'}
+
+    def test_the_memory_stays_small_enough_for_one_row(self, tmp):
+        """A few hundred schools at ~0.5 KB each is still one small value."""
+        big = {'school-%d' % i: {
+            'searched_at': '2026-09-27T02:00:00', 'outcome': 'saved',
+            'detail': '', 'domain': 'example-school-%d.k12.ny.us' % i,
+            'city': 'Riverside', 'state': 'NY', 'zip': '10001',
+            'source_url': 'https://example-school-%d.k12.ny.us/calendar' % i,
+            'season': '2026-27'} for i in range(500)}
+        scs._save_memory(big)
+        assert len(scs._load_memory()) == 500
+        import app_state
+        assert len(app_state.get('memory:school_calendar_search')) < 300_000
+
+
+class TestLastRunInAppState:
+    def test_round_trip_and_none_when_never_run(self, tmp):
+        assert scs.load_last_run() is None
+        scs.save_last_run({'saved': 2, 'day': date(2026, 9, 27)})
+        assert scs.load_last_run() == {'saved': 2, 'day': '2026-09-27'}
+        assert not (tmp / 'school_calendar_search_last.json').exists()
+
+    def test_a_report_left_on_disk_before_the_move_is_carried_across(self, tmp):
+        (tmp / 'school_calendar_search_last.json').write_text(
+            json.dumps({'saved': 7}))
+        assert scs.load_last_run() == {'saved': 7}
+        scs.save_last_run({'saved': 1})
+        assert scs.load_last_run() == {'saved': 1}
+
+    def test_unreachable_or_unwritable_is_not_fatal(self, tmp, monkeypatch):
+        import app_state
+
+        def boom(*a, **k):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(app_state, 'set', boom)
+        scs.save_last_run({'saved': 1})                # must not raise
+        monkeypatch.setattr(app_state, 'get', boom)
+        assert scs.load_last_run() is None
 
 
 # ---------------------------------------------------------------------------
@@ -722,3 +918,120 @@ def test_report_puts_wrong_state_under_failed_check():
     assert 'failed a check' in body
     assert 'different state' in body
     assert 'Kid Zone -- no calendar on the school website' in body
+
+
+# ---------------------------------------------------------------------------
+# ChatGPT search (2026-09-29: the Anthropic account was switched off)
+# ---------------------------------------------------------------------------
+
+class _NS:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def _openai_resp(text, sources=(), cited=()):
+    return _NS(
+        model='gpt-test', usage=None, output_text=text,
+        output=[
+            _NS(type='web_search_call',
+                action=_NS(type='search', url=None,
+                           sources=[_NS(type='url', url=u) for u in sources])),
+            _NS(type='message', content=[_NS(
+                type='output_text', text=text,
+                annotations=[_NS(type='url_citation', url=u) for u in cited])]),
+        ])
+
+
+class _FakeResponses:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        r = self.results.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def _fake_openai(*results):
+    return _NS(responses=_FakeResponses(results))
+
+
+_FOUND = ('{"candidates": [{"name": "Riverside Elementary", '
+          '"official_website": "https://riverside.org", "state": "NY", '
+          '"calendar_urls": ["https://riverside.org/calendar"]}], "notes": ""}')
+
+
+class TestChatGPTSearch:
+    def test_chatgpt_is_the_default(self):
+        assert scs.search_vendor() == 'openai'
+
+    def test_anthropic_is_the_rollback(self, monkeypatch):
+        monkeypatch.setenv('SCHOOL_CALENDAR_SEARCH_VENDOR', 'anthropic')
+        assert scs.search_vendor() == 'anthropic'
+        assert scs.search_model() == 'claude-sonnet-4-6'
+
+    def test_default_model_is_the_checker_model(self):
+        import llm_client
+        assert scs.search_model() == llm_client.check_openai_model()
+
+    def test_parses_answer_and_collects_only_search_urls(self):
+        client = _fake_openai(_openai_resp(
+            _FOUND, sources=['https://riverside.org/'],
+            cited=['https://riverside.org/calendar']))
+        parsed, seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err is None
+        assert parsed['candidates'][0]['official_website'] == 'https://riverside.org'
+        assert seen == ['https://riverside.org/',
+                        'https://riverside.org/calendar']
+        call = client.responses.calls[0]
+        assert call['tools'] == [{'type': 'web_search'}]
+        assert call['model'] == 'gpt-test'
+
+    def test_a_site_the_search_never_returned_is_not_seen(self):
+        client = _fake_openai(_openai_resp(_FOUND))
+        _parsed, seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err is None and seen == []
+
+    def test_include_rejected_retries_without_it(self):
+        client = _fake_openai(
+            _FakeExc("400 Unknown parameter: 'include'", status_code=400),
+            _openai_resp(_FOUND, sources=['https://riverside.org/']))
+        parsed, seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err is None and parsed and seen
+        assert 'include' in client.responses.calls[0]
+        assert 'include' not in client.responses.calls[1]
+
+    def test_missing_key_reads_plainly(self):
+        parsed, seen, err = scs.web_search('Riverside Elementary', {})
+        assert (parsed, seen, err) == (None, [], 'missing_api_key')
+
+    def test_switched_off_account_reads_plainly(self):
+        client = _fake_openai(_FakeExc(
+            "Error code: 400 - This organization has been disabled.",
+            status_code=400))
+        _parsed, _seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err == 'account_disabled'
+
+    def test_report_says_the_account_is_switched_off(self, tmp, monkeypatch):
+        db = _db(tmp)
+        _family(db, 'Riverside Elementary')
+        monkeypatch.setattr(scs, 'web_search',
+                            lambda *a, **k: (None, [], 'account_disabled'))
+        summary = scs.run_nightly(db, now_utc=datetime(2026, 9, 27),
+                                  execute=False)
+        _subject, body = scs.report_email(summary)
+        assert 'Search is not working' in body
+        assert 'the AI account is switched off' in body
+
+    def test_no_json_is_not_a_provider_error(self):
+        client = _fake_openai(_openai_resp('I could not find it.'))
+        parsed, _seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert parsed is None and err is None

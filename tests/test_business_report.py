@@ -38,10 +38,10 @@ def test_report_keeps_partial_evidence_unmeasured_and_escapes_content():
             "title": "Choose <scope>", "request_text": "Pick A & B",
             "url": "https://example.com/decision?x=1&y=2"}]},
     )
-    assert subject == "DailyNest business report for 2026-09-17"
-    assert "1 of 3 delivered Digests" in text
-    assert "Some accounts couldn't be checked" in text
-    assert "Repair tracking could not be checked" in html
+    assert subject == "DailyNest report, Thu Sep 17: decision needed"
+    # No graded letters means no quality number, never a zero.
+    assert "couldn't grade yesterday's letters" in text
+    assert "Opens: we couldn't measure them" in text
     assert "Wrong &lt;location&gt;" not in html
     assert "Choose &lt;scope&gt;" in html
     assert "Pick A &amp; B" in html
@@ -62,7 +62,7 @@ def test_report_does_not_turn_unavailable_sections_into_zero_or_all_clear():
     )
     assert "couldn't check" in text
     assert "0 delivered" not in text
-    assert "couldn't confirm any decisions" in text
+    assert "couldn't read the work list" in text
     assert 'href="https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d"' in html
 
 
@@ -124,7 +124,8 @@ def test_sender_freezes_payload_and_duplicate_guard():
             raise RuntimeError("temporary")
         return {"id": "provider-1"}
 
-    now = datetime(2026, 9, 18, 11, tzinfo=timezone.utc)
+    # 15:00 UTC = 11:00am ET, inside the 9:30-11:45am ET send window.
+    now = datetime(2026, 9, 18, 15, tzinfo=timezone.utc)
     first = send_business_report(db, now=now, data=_data(), quality={"status": "unavailable", "findings": []},
                                  decisions={"status": "needs_review"}, sender=fail_once,
                                  recipient="founder@example.com")
@@ -220,3 +221,26 @@ def test_real_database_fresh_claim_allows_one_sender(temp_db):
     first.join(3)
     assert len(calls) == 1
     assert {result["status"] for result in results} == {"sent", "not_claimed"}
+
+
+def test_report_carries_the_editors_read_and_never_calls_it_fine_when_it_did_not_run():
+    editor = {"status": "complete", "headline": "Dozens of dates vanished yesterday.",
+              "systemic": True, "jumps": ["rows with no date: 31% yesterday vs 4.0% the week before (19 letters)"],
+              "concerns": [{"severity": "high", "what": "Real school days lost their dates.",
+                            "evidence": "Breck fall break Date to confirm", "letter": 1}],
+              "sampled": ["fam1"], "notes": []}
+    subject, html, text = build_business_report(
+        None, notion_client=None, now=datetime(2026, 10, 5, 13, 30, tzinfo=timezone.utc),
+        data=_data(), quality={"status": "unavailable", "findings": [], "reviewed": 0, "total": 0},
+        decisions=[], trends={"status": "unavailable"}, work={"status": "unavailable"},
+        fix_check={"status": "unavailable"}, editor=editor)
+    assert "What an editor would notice" in text
+    assert "Dozens of dates vanished yesterday." in text
+    assert "[high] Real school days lost their dates." in text
+    assert "systemic" in text
+    _s, _h, text2 = build_business_report(
+        None, notion_client=None, now=datetime(2026, 10, 5, 13, 30, tzinfo=timezone.utc),
+        data=_data(), quality={"status": "unavailable", "findings": [], "reviewed": 0, "total": 0},
+        decisions=[], trends={"status": "unavailable"}, work={"status": "unavailable"},
+        fix_check={"status": "unavailable"}, editor={"status": "unavailable", "notes": ["model down"]})
+    assert "Not a clean bill" in text2

@@ -117,7 +117,7 @@ def _account(tmp, email, school=SCHOOL, dbname='fleet.db', store=True,
     for name, grade in kids:
         db.add_child(uid, name, school=school, grade=grade)
     if store:
-        sc.apply_dates(db, school, school, list(STORED), source='web')
+        sc.apply_dates(db, school, school, list(STORED), source='web', user_id=uid)
     return db, uid
 
 
@@ -385,7 +385,7 @@ def test_assurance_stays_gated_and_unstamped_for_a_fleet_family():
         _fleet_on()
         os.environ.pop(ASSURANCE, None)
         db, uid = _account(d, FAMILY)
-        cal = db.get_school_calendar_by_key(sc.school_key(SCHOOL))
+        cal = db.get_school_calendar_by_key(sc.school_key(SCHOOL), uid)
         assert sc.assurance_lines(db, uid, '2026-09-22', stamp=True) == []
         assert db.school_calendar_announced(uid, cal['id']) is False
         s = DigestSender(gmail_client=MagicMock(),
@@ -453,12 +453,12 @@ def _whale_events():
     return events, far
 
 
-def _whale_calendar(db):
+def _whale_calendar(db, uid):
     sc.apply_dates(
         db, SCHOOL, SCHOOL,
         [{'date': PROTECTED_DAY, 'title': 'Yom Kippur - school closed',
           'kind': 'no_school'}],
-        source='web')
+        source='web', user_id=uid)
 
 
 def test_fleet_on_makes_a_real_familys_closure_days_visible_to_the_trim():
@@ -468,7 +468,7 @@ def test_fleet_on_makes_a_real_familys_closure_days_visible_to_the_trim():
     d = tempfile.mkdtemp()
     try:
         db, uid = _account(d, FAMILY, store=False)
-        _whale_calendar(db)
+        _whale_calendar(db, uid)
         s = _whale_sender(db, uid, FAMILY)
         _spine_on()
         assert s._v2_school_calendar_protected_dates() == set()
@@ -491,7 +491,7 @@ def test_a_stored_closure_day_survives_the_whale_trim_in_a_real_render():
     try:
         _fleet_on()
         db, uid = _account(d, FOUNDER, dbname='whale.db', store=False)
-        _whale_calendar(db)
+        _whale_calendar(db, uid)
         s = _whale_sender(db, uid, FOUNDER)
         assert s._v2_school_calendar_protected_dates() == {PROTECTED_DAY}
         events, far = _whale_events()
@@ -535,7 +535,7 @@ def test_a_division_scoped_day_reaches_the_letter_in_its_own_words():
             [{'date': '2026-09-18',
               'title': 'Middle School only - 12:30pm dismissal',
               'kind': 'half_day'}],
-            source='web')
+            source='web', user_id=uid)
         block = oneshot_digest.build_remember_block(db, uid, FAMILY, TODAY)
         assert 'Middle School only' in block
         # MEMORY hands over the school's words and no kid claim of its own.
@@ -644,7 +644,7 @@ def test_the_engine_stamps_a_bare_holiday_closure_off_the_stored_calendar():
                  'kind': 'no_school'}]
         _fleet_on()
         db, uid = _account(d, FAMILY, store=False, dbname='bare.db')
-        sc.apply_dates(db, SCHOOL, SCHOOL, list(bare), source='web')
+        sc.apply_dates(db, SCHOOL, SCHOOL, list(bare), source='web', user_id=uid)
         parsed, html, _text, _subj = _letter(db, uid)
         assert 'Yom Kippur' in html
         row = [e for e in parsed['events']
@@ -757,11 +757,9 @@ def test_fleet_on_adds_no_network_fetch_for_a_set_dates_school():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_a_shared_feed_is_fetched_once_for_the_school_not_once_per_family():
-    """When a school DOES have an ICS feed, the calendar row is shared, so
-    the first family's refresh stamps `last_fetched_at` and every other
-    family at that school skips. Bounded per school per refresh window,
-    not multiplied by the roster."""
+def test_each_family_refreshes_its_own_feed():
+    """Two families at the same school each have their own calendar.
+    Refreshing one does not fetch or update the other."""
     d = tempfile.mkdtemp()
     try:
         _fleet_on()
@@ -770,12 +768,15 @@ def test_a_shared_feed_is_fetched_once_for_the_school_not_once_per_family():
                            dbname='shared.db')
         uid2 = db.create_user(SECOND_FAMILY, 'g-second', 'Other Parent')
         db.add_child(uid2, 'Noa', school=feed_school, grade='1st')
-        # A feed-backed calendar that has never been fetched: upsert alone
-        # does not stamp last_fetched_at, so the staleness gate is open.
+        key = sc.school_key(feed_school)
         db.upsert_school_calendar(
-            school_key=sc.school_key(feed_school), school_name=feed_school,
+            school_key=key, school_name=feed_school,
             feed_url='https://riverbend.example/calendar.ics',
-            source='email_link', status='active')
+            source='email_link', status='active', user_id=uid)
+        db.upsert_school_calendar(
+            school_key=key, school_name=feed_school,
+            feed_url='https://riverbend.example/other.ics',
+            source='email_link', status='active', user_id=uid2)
 
         result = MagicMock()
         result.ok = True
@@ -783,8 +784,9 @@ def test_a_shared_feed_is_fetched_once_for_the_school_not_once_per_family():
         result.error = ''
         with patch.object(sc, 'fetch_ics', return_value=result) as fetched:
             sc.refresh_for_user(db, uid)
-            sc.refresh_for_user(db, uid2)
         assert fetched.call_count == 1
+        other = db.get_school_calendar_by_key(key, uid2)
+        assert not other.get('last_fetched_at')
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -800,21 +802,20 @@ def test_fleet_on_lets_a_non_founder_at_a_preset_school_get_a_stored_year():
                            dbname='preset_off.db')
         _spine_on()
         _letter(db, uid)
-        assert db.get_school_calendar_by_key(key) is None
+        assert db.get_school_calendar_by_key(key, uid) is None
 
         db2, uid2 = _account(d, FAMILY, school='ECFS', store=False,
                              dbname='preset_on.db')
         _fleet_on()
         graded, _html, _text, _subject = _letter(db2, uid2)
-        assert db2.get_school_calendar_by_key(key) is None
+        assert db2.get_school_calendar_by_key(key, uid2) is None
         live = oneshot_digest.run_oneshot_digest(
             db2, uid2, parsed=graded, persist=True,
             model='test-model', check=False, as_of=TODAY)
         assert 'error' not in live
-        cal = db2.get_school_calendar_by_key(key)
-        assert cal is not None
-        rows = db2.get_school_calendar_events(cal['id'])
-        assert any('Yom Kippur' in (r.get('title') or '') for r in rows)
+        cal = db2.get_school_calendar_by_key(key, uid2)
+        rows = db2.get_school_calendar_events(cal['id']) if cal else []
+        assert not any('Yom Kippur' in (r.get('title') or '') for r in rows)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -828,7 +829,9 @@ def test_the_founders_own_stored_ecfs_year_survives_the_engine():
         uid = db.create_user(FOUNDER, 'g-ecfs-fleet', 'Alix')
         db.add_child(uid, 'Jack', school='ECFS', grade='1st')
         sc.apply_dates(db, 'ecfs.org', 'Ethical Culture Fieldston School',
-                       list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+                       list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web',
+                       feed_url='https://www.ecfs.org/ecfs-short-calendar/',
+                       user_id=uid)
         _p, html, _text, _subj = _letter(db, uid)
         assert 'Yom Kippur' in html
         assert 'Indigenous Peoples' in html

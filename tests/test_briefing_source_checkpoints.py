@@ -3,6 +3,8 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -130,7 +132,7 @@ def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_ord
     with pytest.raises(RuntimeError, match="attachment interrupted"):
         fetch(first, ctx)
     assert set(first.detail_calls) == {"new", "old", "oldest"}
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         statuses = {
             row[0].removeprefix("gmail-source-status:"): json.loads(row[1])["status"]
             for row in conn.execute(
@@ -147,7 +149,7 @@ def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_ord
     assert second.list_calls == []
     assert second.detail_calls == ["old"]
     assert [item["gmail_id"] for item in result] == ["new", "old", "oldest"]
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         failed_status = json.loads(conn.execute(
             "SELECT payload FROM briefing_checkpoints "
             "WHERE stage_key = 'gmail-source-status:old'").fetchone()[0])
@@ -212,11 +214,26 @@ def test_pre_ancestry_detail_checkpoint_is_refetched_on_resume(tmp_path):
 
 def test_concurrent_source_completion_reassembles_gmail_order(tmp_path):
     ctx = context(tmp_path)
+    fast_finished = threading.Event()
     gmail = FakeGmail(
         {None: {"messages": [{"id": "slow", "version": "1"},
                               {"id": "fast", "version": "1"}]}},
-        {"slow": details("slow"), "fast": details("fast")},
-        delays={"slow": 0.05})
+        {"slow": details("slow"), "fast": details("fast")})
+    real_details = gmail._get_email_details
+
+    def gated_details(message_id):
+        # A short sleep loses the race when the worker is busy: the slow
+        # call finishes before the other thread has even started. Hold the
+        # slow call until its sibling has finished, which only happens if
+        # the two fetches actually overlap.
+        if message_id == "slow":
+            assert fast_finished.wait(2), "the other fetch never finished"
+        result = real_details(message_id)
+        if message_id == "fast":
+            fast_finished.set()
+        return result
+
+    gmail._get_email_details = gated_details
 
     result = fetch(gmail, ctx)
 
@@ -469,7 +486,7 @@ def test_source_cache_hit_repairs_missing_complete_status(tmp_path):
         {None: {"messages": [{"id": "source", "version": "1"}]}},
         {"source": details("source")})
     fetch(gmail, ctx)
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         conn.execute(
             "DELETE FROM briefing_checkpoints WHERE stage_key = ?",
             ("gmail-source-status:source",))
@@ -478,7 +495,7 @@ def test_source_cache_hit_repairs_missing_complete_status(tmp_path):
     fetch(restarted, reopen(ctx))
 
     assert restarted.detail_calls == []
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         payload = json.loads(conn.execute(
             "SELECT payload FROM briefing_checkpoints WHERE stage_key = ?",
             ("gmail-source-status:source",)).fetchone()[0])

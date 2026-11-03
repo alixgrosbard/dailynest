@@ -171,10 +171,13 @@ def test_allday_dtend_exclusive_when_flag_on(monkeypatch):
     assert 'July 5, 2026' not in out
 
 
-def test_allday_dtend_literal_when_flag_off(monkeypatch):
+def test_allday_dtend_exclusive_even_when_flag_off(monkeypatch):
+    # Reading an exclusive all-day DTEND as the last day adds a day to every
+    # imported camp, so it is a correctness fix, not hardening.
     monkeypatch.delenv('ICS_HARDENING_ENABLED', raising=False)
     out = parse_ics_to_prose(ALLDAY_RANGE_ICS)
-    assert 'July 5, 2026 (all day)' in out
+    assert 'July 3, 2026 (all day) to July 4, 2026 (all day)' in out
+    assert 'July 5, 2026' not in out
 
 
 # ---- fail-open ----

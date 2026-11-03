@@ -266,6 +266,7 @@ class TestInFlightClaimBlocks:
         assert self._claim(db, user, datetime.utcnow().isoformat()) is True
 
 
+@pytest.mark.sqlite_only("the race harness swaps Database._connection for a sqlite3.Connection subclass that pauses threads on a barrier")
 class TestStaleReclaimIsAtomic:
     """Cursor Bugbot review of PR 57 (2026-08-17): the fresh-claim fix above
     only closes the race during the send window. The RECLAIM of a stale
@@ -413,6 +414,8 @@ class TestNeverConnectedCopy:
         for call in rec.calls:
             assert 'no longer access' not in call['html_body']
             assert 'still can' not in call['html_body']
+            assert '\n\nDailyNest\n' in call['text_body']
+            assert '          DailyNest\n        </p>' in call['html_body']
 
     def test_claimed_user_keeps_reconnect_copy(self, db, flag_on):
         rec = Recorder()
@@ -426,6 +429,8 @@ class TestNeverConnectedCopy:
         built = lifecycle.build_reconnect_email(2, 'Sam', 'x@example.com')
         assert built['subject'] == (
             'Your Gmail is still disconnected from DailyNest')
+        assert built['text_body'].endswith('DailyNest\n')
+        assert '          DailyNest\n        </p>' in built['html_body']
 
 
 def test_new_disconnect_after_reconnect_starts_a_new_episode(db, flag_on):

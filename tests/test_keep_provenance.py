@@ -46,8 +46,16 @@ def db(monkeypatch):
         pass
 
 
+def _ensure_user(conn):
+    # Postgres enforces pending_events.user_id -> users; SQLite never did.
+    conn.execute("INSERT INTO users (id, email, google_id) VALUES (?,?,?) "
+                 "ON CONFLICT DO NOTHING",
+                 (UID, 'prov@example.com', 'g-prov'))
+
+
 def _seed_event(db, eid, title, hidden=True):
     with db._connection() as conn:
+        _ensure_user(conn)
         conn.execute(
             """INSERT INTO pending_events
                (event_id, user_id, title, child_name, description, start_time,
@@ -61,6 +69,7 @@ def _seed_event(db, eid, title, hidden=True):
 
 def _seed_action(db, iid, task, hidden=True):
     with db._connection() as conn:
+        _ensure_user(conn)
         conn.execute(
             """INSERT INTO action_items
                (item_id, user_id, task, child_name, deadline, hidden_at,
@@ -88,9 +97,15 @@ def _titles(db):
 
 def test_migration_adds_the_column_to_both_tables(db):
     for table in ('pending_events', 'action_items'):
+        import db_backend
         with db._connection() as conn:
-            cols = {r[1] for r in conn.execute(
-                f"PRAGMA table_info({table})").fetchall()}
+            if db_backend.is_postgres():
+                cols = {r[0] for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = ?", (table,)).fetchall()}
+            else:
+                cols = {r[1] for r in conn.execute(
+                    f"PRAGMA table_info({table})").fetchall()}
         assert 'user_unhidden_source' in cols, table
 
 

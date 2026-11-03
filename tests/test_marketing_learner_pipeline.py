@@ -3,6 +3,8 @@ Confirms the interlock excludes a school sender and a marketing sender is flagge
 and that the AI verdict drives the active/cleared write."""
 import os, tempfile, uuid
 import pytest
+from tests.neutral_db import session as neutral_session
+from tests.neutral_db import ensure_user as neutral_ensure_user
 
 
 @pytest.fixture()
@@ -11,7 +13,8 @@ def db():
     from database import Database
     d = Database()
     uid = str(uuid.uuid4())
-    with d._connection() as c:
+    with neutral_session(d) as c:
+        neutral_ensure_user(c, uid)   # Postgres enforces the users foreign key
         # (no users row needed — aggregate_sender_stats reads pending_events only)
         # Marketing venue: 4 Family events, all from ONE email (newsletter signature).
         for i in range(4):
@@ -85,8 +88,9 @@ def test_ai_verdict_drives_write(db):
 
     # write paths
     db.upsert_learned_marketing_sender('gardenblast.org', status='active',
-                                       reason='garden marketing')
-    assert 'gardenblast.org' in db.get_active_marketing_domains()
+                                       reason='garden marketing', user_id='user-1')
+    assert 'gardenblast.org' in db.get_active_marketing_domains('user-1')
+    assert db.get_active_marketing_domains() == set()
     db.upsert_learned_marketing_sender('enrolled.org', status='cleared',
-                                       reason='looks enrolled')
-    assert 'enrolled.org' in db.get_cleared_marketing_domains()
+                                       reason='looks enrolled', user_id='user-1')
+    assert 'enrolled.org' in db.get_cleared_marketing_domains('user-1')

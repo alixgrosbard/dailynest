@@ -14,9 +14,17 @@ for a school with no lead at all, with a web search instead of a family's
 inbox, and refusing to trust that search past what the identity, state
 and campus checks below can prove.
 
-Default OFF (`SCHOOL_CALENDAR_WEB_SEARCH`). A second switch
-(`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`) has to be on too before anything is
-stored -- with it off the whole run is a dry rehearsal: it searches,
+The search runs on ChatGPT (OpenAI's built-in web search) since
+2026-09-29, when the Anthropic account was switched off and the first
+practice run never searched. `SCHOOL_CALENDAR_SEARCH_VENDOR=anthropic`
+puts it back on Anthropic's web search. Only the finding step changed;
+every check on what gets saved is the same.
+
+Unset = ON since 2026-10-10 (`SCHOOL_CALENDAR_WEB_SEARCH`, `0` stops it;
+Render's env list is full, so the default lives in code). A second switch
+(`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`, also unset = ON) lets the run write
+its search memory; a calendar is still only saved after Alix confirms it.
+With it set to 0 the whole run is a dry rehearsal: it searches,
 verifies, and reports what it WOULD save, and touches no table, no
 location overlay, and no search-memory cooldown, so the real run still
 happens once someone flips it.
@@ -38,7 +46,7 @@ _TRUTHY = ('1', 'true', 'yes', 'on')
 # Words that carry no identity of their own, on top of school_calendar's
 # own generic-word list -- "PS" and "Preschool" name a KIND of school, not
 # a particular one.
-_VAGUE_EXTRA = frozenset({'ps', 'preschool'})
+_VAGUE_EXTRA = frozenset({'ps', 'preschool', 'children', 'childrens', 'kids'})
 
 # Hosts that are never a school's own site, however plausible the search
 # result looks. A bare "google.com" is refused too; only a sites.google.com
@@ -89,7 +97,9 @@ MIN_FEED_STRUCTURE = school_calendar.MIN_TRUSTED_STRUCTURE
 _WEB_SEARCH_TOOL_TYPES = ('web_search_20260209', 'web_search_20250305')
 
 _UNDETERMINED_PROVIDER_MARKERS = (
-    ('missing_api_key', ('anthropic_api_key',)),
+    ('missing_api_key', ('anthropic_api_key', 'openai_api_key')),
+    ('account_disabled', ('organization has been disabled',
+                          'organization_on_hold', 'account_deactivated')),
     ('rate_limited', ('rate limit', '429')),
     ('no_credit', ('credit', 'billing', 'insufficient')),
     ('auth_error', ('authentication', 'invalid x-api-key', '401')),
@@ -98,6 +108,7 @@ _UNDETERMINED_PROVIDER_MARKERS = (
 
 _PLAIN_PROVIDER_ERROR = {
     'missing_api_key': 'the API key is missing',
+    'account_disabled': 'the AI account is switched off',
     'auth_error': 'the AI account could not be reached',
     'no_credit': 'the AI account has no credit',
     'rate_limited': 'the AI is being rate limited',
@@ -121,16 +132,28 @@ def _env_int(name, default, lo, hi):
     return max(lo, min(v, hi))
 
 
+def _on_unless_off(name):
+    """Unset = ON; any non-truthy value (0, off, no) = OFF."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return True
+    return _truthy(raw)
+
+
 def web_search_enabled():
-    """The nightly tick runs at all. Default OFF."""
-    return _truthy(os.environ.get('SCHOOL_CALENDAR_WEB_SEARCH'))
+    """The nightly tick runs at all. Unset = ON since 2026-10-10 (Alix:
+    "turn it on"; Render's web service is at its 300 env-var cap, so the
+    default lives here). Set 0 to stop it."""
+    return _on_unless_off('SCHOOL_CALENDAR_WEB_SEARCH')
 
 
 def web_search_execute_enabled():
-    """The run may actually store a calendar. NOT chained to the flag
-    above on purpose -- the on-demand admin route honours this alone,
-    same idiom as COVERAGE_SWEEP_EXECUTE. Default OFF = dry run."""
-    return _truthy(os.environ.get('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE'))
+    """The run may write its 14-day search memory. It never saves a
+    calendar on its own: every found calendar waits for Alix's Right
+    school tap. NOT chained to the flag above on purpose -- the on-demand
+    admin route honours this alone, same idiom as COVERAGE_SWEEP_EXECUTE.
+    Unset = ON since 2026-10-10; 0 = dry run."""
+    return _on_unless_off('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE')
 
 
 def max_schools():
@@ -141,9 +164,28 @@ def max_seconds():
     return _env_int('SCHOOL_CALENDAR_SEARCH_MAX_SECONDS', 1200, 60, 3000)
 
 
+def search_vendor():
+    """Who runs the search: 'openai' (ChatGPT, the default since
+    2026-09-29, when the Anthropic account was switched off and Alix
+    said "Rebuild it for ChatGPT") or 'anthropic' (the original path,
+    kept as the one-switch rollback)."""
+    raw = (os.environ.get('SCHOOL_CALENDAR_SEARCH_VENDOR') or '').strip().lower()
+    return 'anthropic' if raw == 'anthropic' else 'openai'
+
+
 def search_model():
-    return (os.environ.get('SCHOOL_CALENDAR_SEARCH_MODEL') or '').strip() \
-        or 'claude-sonnet-4-6'
+    raw = (os.environ.get('SCHOOL_CALENDAR_SEARCH_MODEL') or '').strip()
+    if raw:
+        return raw
+    if search_vendor() == 'anthropic':
+        return 'claude-sonnet-4-6'
+    # The model the letter double-check already runs on, so the search
+    # rides an account and model we know answer.
+    try:
+        import llm_client
+        return llm_client.check_openai_model()
+    except Exception:
+        return 'gpt-5.6-sol'
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +262,8 @@ def _name_too_vague(name):
     if not words:
         return True
     distinctive = [w for w in words
-                   if w not in school_calendar._GENERIC_SCHOOL_WORDS
+                   if len(w) > 1
+                   and w not in school_calendar._GENERIC_SCHOOL_WORDS
                    and w not in _VAGUE_EXTRA]
     return not distinctive
 
@@ -304,6 +347,36 @@ def _recently_searched(entry, today_iso):
     return (today_d - last).days < 14
 
 
+def _review_block(school_key, today):
+    """'waiting_on_alix' / 'answered_by_alix' / ''. Never raises."""
+    try:
+        import school_calendar_review as review
+        return review.blocking_reason(school_key, _season_label(today))
+    except Exception:
+        return ''
+
+
+def _has_pick(school_key, today):
+    try:
+        import school_calendar_review as review
+        p, _ = review.chosen_for(school_key, _season_label(today))
+        return bool(p)
+    except Exception:
+        return False
+
+
+def _family_emails(db, user_ids):
+    out = []
+    for uid in user_ids or ():
+        try:
+            email = ((db.get_user(uid) or {}).get('email') or '').strip()
+        except Exception:
+            email = ''
+        if email:
+            out.append(email)
+    return sorted(set(out))
+
+
 def search_targets(db, today, include_skipped=False):
     """Every distinct registered school worth an unattended search
     tonight, most families first. A school that is not thin, was
@@ -323,14 +396,24 @@ def search_targets(db, today, include_skipped=False):
         if len(name) < 2 or _name_too_vague(name):
             reason = 'name_too_vague'
         else:
-            try:
-                cal = school_calendar.find_calendar(
-                    db, name, user_ctx=school_calendar.ANY_FAMILY)
-            except Exception:
-                cal = None
-            if not school_needs_search(db, cal, today_iso):
+            # Thin means this account has no year of its own. One family's
+            # saved days never count as another family's calendar.
+            thin = False
+            for uid in g['user_ids']:
+                try:
+                    cal = school_calendar.find_calendar(
+                        db, name, user_ctx={'user_id': uid})
+                except Exception:
+                    cal = None
+                if school_needs_search(db, cal, today_iso):
+                    thin = True
+                    break
+            if not thin:
                 reason = 'not_thin'
-            elif _recently_searched(memory.get(key), today_iso):
+            elif _review_block(key, today):
+                reason = _review_block(key, today)
+            elif (_recently_searched(memory.get(key), today_iso)
+                  and not _has_pick(key, today)):
                 reason = 'recently_searched'
         row = {
             'school_key': key,
@@ -352,13 +435,14 @@ def search_targets(db, today, include_skipped=False):
 
 
 # ---------------------------------------------------------------------------
-# search memory -- one JSON file, atomic write, never raises
+# search memory -- one JSON value in app_state, never raises
 # ---------------------------------------------------------------------------
 
 def _disk_dir():
     """The persistent disk next to DATABASE_PATH, or the system temp dir
     when there is none (tests, local runs) -- same idiom as
-    weather_line._disk_cache_path and coverage_sweep._marker_dir."""
+    weather_line._legacy_disk_cache_path and coverage_sweep._marker_dir. Only
+    the one-time carry-over reads of the old files use it now."""
     base = os.environ.get('DATABASE_PATH') or ''
     folder = os.path.dirname(base) if base else ''
     if not folder or not os.path.isdir(folder):
@@ -367,14 +451,21 @@ def _disk_dir():
     return folder
 
 
+_MEMORY_KEY = 'memory:school_calendar_search'
+_LAST_RUN_KEY = 'report:school_calendar_search_last'
+
+
 def _memory_path():
+    """The pre-app_state memory file. Read once, only to carry an old
+    memory into the table; nothing writes it any more."""
     return os.path.join(_disk_dir(), 'school_calendar_searches.json')
 
 
 def _load_memory():
     try:
-        with open(_memory_path(), encoding='utf-8') as fh:
-            data = json.load(fh)
+        import app_state
+        app_state.migrate_legacy_json_file(_MEMORY_KEY, _memory_path())
+        data = app_state.get_json(_MEMORY_KEY, {})
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -382,17 +473,20 @@ def _load_memory():
 
 def _save_memory(memory):
     try:
-        path = _memory_path()
-        tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(memory, fh)
-        os.replace(tmp, path)
+        import app_state
+        app_state.set_json(_MEMORY_KEY, memory)
     except Exception as e:
         print('[school-calendar-search] memory not saved (non-fatal): %s' % e)
 
 
 def _run_now_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_disk_dir(), '.school_calendar_search_run_now')
+
+
+_RUN_NOW_KEY = 'run_now:school_calendar_search'
+_DAY_KEY = 'day_claim:school_calendar_search'
 
 
 def pending_run_now_token():
@@ -404,9 +498,10 @@ def pending_run_now_token():
     if not token:
         return ''
     try:
-        with open(_run_now_marker_path(), encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return ''
+        import app_state
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _run_now_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return ''
     except Exception:
         pass
     return token
@@ -416,33 +511,26 @@ def consume_run_now(token):
     if not token:
         return False
     try:
-        with open(_run_now_marker_path(), 'w', encoding='utf-8') as f:
-            f.write(str(token))
-        return True
+        import app_state
+        return bool(app_state.claim(_RUN_NOW_KEY, str(token)))
     except Exception:
         return False
 
 
 def _day_claim_path():
+    """The pre-app_state dot-file for the day claim (migration read only)."""
     return os.path.join(_disk_dir(), '.school_calendar_search_day')
 
 
 def claim_today(now_utc=None):
     """One sweep a night, however often the tick fires."""
     day = (now_utc or datetime.utcnow()).strftime('%Y-%m-%d')
-    path = _day_claim_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == day:
-                return False
+        import app_state
+        app_state.migrate_legacy_file(_DAY_KEY, _day_claim_path())
+        return bool(app_state.claim(_DAY_KEY, day))
     except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(day)
-    except Exception:
-        pass
-    return True
+        return True
 
 
 def _quiet_window(now_utc):
@@ -596,23 +684,134 @@ def _parse_json_object(text):
         return None
 
 
-def web_search(school, hints, client=None, model=None, as_of=None):
-    """One Anthropic call with the server web_search tool.
+_SEARCH_SYSTEM = ('You research K-12 schools using web search. You report '
+                  'only what you actually found, and you never invent a URL.')
+
+
+def web_search(school, hints, client=None, model=None, as_of=None,
+               vendor=None):
+    """One model call with that vendor's own web search tool.
 
     Returns (parsed_dict_or_None, seen_urls, error). `error` is set only
     when the PROVIDER failed (auth, credit, rate limit, timeout, a
-    missing key); a call that succeeds but returns no parseable JSON is
-    not a provider error -- it reads as `not_found` downstream."""
+    missing key, a switched-off account); a call that succeeds but
+    returns no parseable JSON is not a provider error -- it reads as
+    `not_found` downstream. `seen_urls` is only what the search itself
+    returned, so verify() can refuse a site the model made up."""
     hints = hints or {}
+    vendor = vendor or search_vendor()
     model = model or search_model()
+    prompt = _build_prompt(school, hints, as_of=as_of)
+    if vendor == 'anthropic':
+        return _anthropic_web_search(prompt, client, model)
+    return _openai_web_search(prompt, client, model)
+
+
+# ---------------------------------------------------------------------------
+# ChatGPT (OpenAI Responses API, built-in web_search tool)
+# ---------------------------------------------------------------------------
+
+def _openai_client_for_search(client=None):
+    if client is not None:
+        return client
+    import openai
+    key = (os.environ.get('OPENAI_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('OPENAI_API_KEY is missing')
+    # Retries are ours (max_retries=0), same reason as the Anthropic path.
+    return openai.OpenAI(api_key=key, timeout=180.0, max_retries=0)
+
+
+def _openai_rejects_include(exc):
+    """A 400 about the `include` field alone: retry without the sources."""
+    status = getattr(exc, 'status_code', None)
+    msg = str(exc).lower()
+    return (status == 400 or '400' in msg) and 'include' in msg
+
+
+def _openai_seen_urls(resp):
+    """Every URL the search returned or opened, plus every page the
+    answer cites. Never the model's own prose."""
+    urls = []
+    for item in getattr(resp, 'output', None) or []:
+        kind = getattr(item, 'type', None)
+        if kind == 'web_search_call':
+            action = getattr(item, 'action', None)
+            for src in getattr(action, 'sources', None) or []:
+                url = getattr(src, 'url', None)
+                if url:
+                    urls.append(url)
+            url = getattr(action, 'url', None)
+            if url:
+                urls.append(url)
+        elif kind == 'message':
+            for part in getattr(item, 'content', None) or []:
+                for ann in getattr(part, 'annotations', None) or []:
+                    if getattr(ann, 'type', None) == 'url_citation':
+                        url = getattr(ann, 'url', None)
+                        if url:
+                            urls.append(url)
+    return urls
+
+
+def _openai_final_text(resp):
+    text = getattr(resp, 'output_text', None)
+    if isinstance(text, str) and text.strip():
+        return text
+    parts = []
+    for item in getattr(resp, 'output', None) or []:
+        if getattr(item, 'type', None) != 'message':
+            continue
+        for part in getattr(item, 'content', None) or []:
+            if getattr(part, 'type', None) == 'output_text':
+                parts.append(getattr(part, 'text', '') or '')
+    return ''.join(parts)
+
+
+def _openai_web_search(prompt, client, model):
+    import claude_usage
+    try:
+        openai_client = _openai_client_for_search(client)
+    except Exception as e:
+        return None, [], _classify_provider_error(e)
+    kwargs = dict(
+        model=model, instructions=_SEARCH_SYSTEM, input=prompt,
+        tools=[{'type': 'web_search'}],
+        include=['web_search_call.action.sources'],
+        # A reasoning model spends its thinking out of this same budget.
+        max_output_tokens=16000,
+    )
+    resp = None
+    for _ in range(2):
+        started = time.monotonic()
+        try:
+            resp = openai_client.responses.create(**kwargs)
+        except Exception as e:
+            claude_usage.log_failure(e, 'school_calendar_search', model=model,
+                                     provider='openai', started=started)
+            if 'include' in kwargs and _openai_rejects_include(e):
+                kwargs.pop('include')
+                continue
+            return None, [], _classify_provider_error(e)
+        claude_usage.log(resp, 'school_calendar_search', model=model,
+                         provider='openai', started=started)
+        break
+    if resp is None:
+        return None, [], 'error: no response'
+    return _parse_json_object(_openai_final_text(resp)), _openai_seen_urls(resp), None
+
+
+# ---------------------------------------------------------------------------
+# Anthropic (the original path; SCHOOL_CALENDAR_SEARCH_VENDOR=anthropic)
+# ---------------------------------------------------------------------------
+
+def _anthropic_web_search(prompt, client, model):
     try:
         anthropic_client = _client_for_search(client)
     except Exception as e:
         return None, [], _classify_provider_error(e)
 
-    system = ('You research K-12 schools using web search. You report '
-              'only what you actually found, and you never invent a URL.')
-    prompt = _build_prompt(school, hints, as_of=as_of)
+    system = _SEARCH_SYSTEM
     messages = [{'role': 'user', 'content': prompt}]
 
     resp = None
@@ -689,6 +888,40 @@ def _refused_host(url, domain, school):
     return False
 
 
+_LOCATION_TAIL_RE = re.compile(r'\s+(?:of|at|in)\s+.+$', re.I)
+MIN_SPELLED_NAME = 10
+_CONNECTOR_WORDS = frozenset({'of', 'at', 'in', 'and', 'for', 'on'})
+
+
+def _host_spells_school_name(domain, school):
+    """The website's own name is the school's name written as one word:
+    montessoridayschool.org for "Montessori Day School of Brooklyn"
+    (2026-10-13; the stricter test needs "brooklyn" in the host and threw
+    the real site out). The name may drop a trailing "of / at / in
+    <place>", but what is left must be ten letters or more and carry a
+    word that is not school boilerplate, so "Country Day School" or
+    "Day School" never spell a site. Search-only: every result here waits
+    for Alix's Right school tap, and the caller also needs the search
+    itself to have shown a page on this host."""
+    d = (domain or '').lower().strip('.')
+    if d.startswith('www.'):
+        d = d[4:]
+    parts = d.split('.')
+    if len(parts) < 2:
+        return False
+    host = re.sub(r'[^a-z0-9]', '', '.'.join(parts[:-1]))
+    name = (school or '').strip()
+    for variant in (name, _LOCATION_TAIL_RE.sub('', name)):
+        words = re.findall(r'[a-z0-9]+', variant.lower())
+        if not any(w not in school_calendar._GENERIC_SCHOOL_WORDS
+                   and w not in _CONNECTOR_WORDS for w in words):
+            continue
+        compact = ''.join(words)
+        if len(compact) >= MIN_SPELLED_NAME and compact in host:
+            return True
+    return False
+
+
 def _identity_ok(website_url, school, hints, seen_hosts=()):
     """school_calendar.inbox_school_domain([domain], school) recognizes
     it (a curated preset / guessed domain, or the school's own
@@ -701,6 +934,9 @@ def _identity_ok(website_url, school, hints, seen_hosts=()):
     if not domain or _refused_host(website_url, domain, school):
         return False
     if school_calendar.inbox_school_domain([domain], school):
+        return True
+    if (_host_spells_school_name(domain, school)
+            and any(_domain_match(h, domain) for h in (seen_hosts or ()))):
         return True
     sender_domains = hints.get('sender_domains') or ()
     if school_calendar._domain_hit(sender_domains, [domain]):
@@ -755,6 +991,47 @@ def _same_site(host, domain):
     return bool(h) and h.count('.') >= 1 and d.endswith('.' + h)
 
 
+def _same_site_urls(urls, domain):
+    out = []
+    for u in (urls or []):
+        if isinstance(u, str) and u.strip() and _same_site(_hostname(u), domain):
+            out.append(u)
+    return out
+
+
+def _choice(cand, domain, label):
+    """One school Alix can tap when the search found more than one."""
+    zip_raw = str(cand.get('zip') or '')[:5]
+    return {
+        'label': label,
+        'website': cand.get('official_website') or '',
+        'domain': domain,
+        'name': cand.get('name') or label,
+        'street_address': cand.get('street_address') or '',
+        'city': cand.get('city') or '',
+        'state': (cand.get('state') or '').strip().upper(),
+        'zip': zip_raw if re.match(r'^\d{5}$', zip_raw) else '',
+        'calendar_urls': _same_site_urls(cand.get('calendar_urls'), domain),
+    }
+
+
+def verified_from_choice(choice):
+    """The verified dict fetch_and_store reads, built from the school
+    Alix tapped. Her pick is the identity check."""
+    choice = choice or {}
+    return {
+        'outcome': 'verified',
+        'domain': choice.get('domain') or '',
+        'name': choice.get('label') or choice.get('name') or '',
+        'city': choice.get('city') or '',
+        'state': choice.get('state') or '',
+        'zip': choice.get('zip') or '',
+        'calendar_urls': list(choice.get('calendar_urls') or []),
+        'dropped_urls': 0,
+        'street_address': choice.get('street_address') or '',
+    }
+
+
 def verify(school, hints, parsed, seen_urls):
     """Decide whether a web-search reply proves ONE right school.
 
@@ -796,14 +1073,19 @@ def verify(school, hints, parsed, seen_urls):
         campus_pass.append((cand, domain))
 
     if not campus_pass:
-        names = []
+        names, choices = [], []
         for c, d in state_pass:
             for camp in (c.get('campuses') or []):
-                names.append('%s: %s' % (c.get('name') or d, camp))
-        return {'outcome': 'ambiguous', 'candidates': names}
+                label = '%s: %s' % (c.get('name') or d, camp)
+                names.append(label)
+                choices.append(_choice(c, d, label))
+        return {'outcome': 'ambiguous', 'candidates': names,
+                'choices': choices}
     if len(campus_pass) > 1:
         return {'outcome': 'ambiguous',
-                'candidates': [c.get('name') or d for c, d in campus_pass]}
+                'candidates': [c.get('name') or d for c, d in campus_pass],
+                'choices': [_choice(c, d, c.get('name') or d)
+                            for c, d in campus_pass]}
 
     cand, domain = campus_pass[0]
     calendar_urls, dropped = [], 0
@@ -885,8 +1167,64 @@ def _feed_trustworthy(dates, as_of):
     return n >= MIN_FEED_STRUCTURE
 
 
+def _this_school_year(dates, as_of):
+    """Only the rows inside the school year in progress (Aug 1 - Jul 31).
+    A published calendar often opens with the summer program (Montessori
+    Day School of Brooklyn's starts "Monday, July 6"), and the page trust
+    floor fails the WHOLE page over one such row. Dropping it first keeps
+    the floor's real job: a page with fewer than three days off THIS year,
+    or last year's page, still fails."""
+    start = school_calendar.academic_year_start(
+        _as_date(as_of) if as_of else datetime.utcnow().date())
+    lo = start.strftime('%Y-%m-%d')
+    hi = date_cls(start.year + 1, 7, 31).strftime('%Y-%m-%d')
+    out = []
+    for d in dates or []:
+        if not isinstance(d, dict):
+            continue
+        day = str(d.get('date') or '')[:10]
+        if lo <= day <= hi:
+            out.append(d)
+    return out
+
+
+def _days_off(dates, as_of):
+    """The days off Alix sees on the review page: this school year's
+    closures, half days and conferences, in date order."""
+    start = school_calendar.academic_year_start(
+        _as_date(as_of) if as_of else datetime.utcnow().date())
+    lo = start.strftime('%Y-%m-%d')
+    hi = date_cls(start.year + 1, 7, 31).strftime('%Y-%m-%d')
+    out = []
+    for d in dates or []:
+        if not isinstance(d, dict):
+            continue
+        if d.get('kind') not in school_calendar.STRUCTURE_KINDS:
+            continue
+        day = str(d.get('date') or '')[:10]
+        if not (lo <= day <= hi):
+            continue
+        out.append({'date': day,
+                    'end': str(d.get('end_date') or d.get('end') or '')[:10],
+                    'title': str(d.get('title') or d.get('summary') or '')[:120],
+                    'kind': d.get('kind') or ''})
+    out.sort(key=lambda r: r['date'])
+    return out[:80]
+
+
+def _store_for_account(db, result, user_id, as_of):
+    """Save this public find onto one account. No account, no row."""
+    owner = str(user_id or '').strip()
+    if not owner:
+        return False
+    result['user_id'] = owner
+    school_calendar._apply_discovery_candidate(
+        db, result, apply_pages=True, as_of=as_of)
+    return bool(result.get('stored'))
+
+
 def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
-                    pdf_http_get=None, claude_call=None):
+                    pdf_http_get=None, claude_call=None, user_id=None):
     """Follow the verified domain/URLs through discover_school, and
     store only what passes the same trust floor a scraped page already
     has to. Thinness is re-checked BOTH before doing any of this work
@@ -899,9 +1237,12 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
     today_iso = _as_iso(as_of) if as_of else _as_iso(datetime.utcnow().date())
 
     def _still_thin():
+        owner = str(user_id or '').strip()
+        if not owner:
+            return True
         try:
             existing = school_calendar.find_calendar(
-                db, school, user_ctx=school_calendar.ANY_FAMILY)
+                db, school, user_ctx={'user_id': owner})
         except Exception:
             existing = None
         return school_needs_search(db, existing, today_iso)
@@ -914,7 +1255,8 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
     result = school_calendar.discover_school(
         db, school, domain=domain or None, execute=False,
         include_candidate=True, http_get=http_get, pdf_http_get=pdf_http_get,
-        claude_call=claude_call, as_of=as_of, extra_pages=extra_pages)
+        claude_call=claude_call, as_of=as_of, extra_pages=extra_pages,
+        read_images=True)
     outcome = result.get('outcome')
     winner = result.get('_candidate')
 
@@ -940,30 +1282,39 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
                     'reason': 'feed_year_or_count',
                     'source_url': winner.get('url')}
         if execute:
-            school_calendar._apply_discovery_candidate(
-                db, result, apply_pages=True, as_of=as_of)
+            saved = _store_for_account(db, result, user_id, as_of)
+            if not saved:
+                return {'outcome': 'no_account', 'stored': False,
+                        'source_url': winner.get('url')}
             return {'outcome': 'saved', 'stored': True, 'n': len(dates),
                     'n_structure': winner.get('n_structure') or 0,
                     'source_url': winner.get('url')}
         return {'outcome': 'would_save', 'stored': False, 'n': len(dates),
                 'n_structure': winner.get('n_structure') or 0,
-                'source_url': winner.get('url')}
+                'source_url': winner.get('url'),
+                'days_off': _days_off(dates, as_of), 'discovery': result}
 
     if outcome in ('found_pdf', 'found_html') and winner:
-        cleaned = school_calendar.clean_page_dates(winner.get('dates'))
+        cleaned = _this_school_year(
+            school_calendar.clean_page_dates(winner.get('dates')), as_of)
+        winner['dates'] = cleaned
+        winner['n_structure'] = school_calendar._n_structure(cleaned)
         if not school_calendar.page_dates_trustworthy(cleaned, as_of):
             return {'outcome': 'failed_check', 'stored': False,
                     'reason': 'page_year_or_count',
                     'source_url': winner.get('url')}
         if execute:
-            school_calendar._apply_discovery_candidate(
-                db, result, apply_pages=True, as_of=as_of)
+            saved = _store_for_account(db, result, user_id, as_of)
+            if not saved:
+                return {'outcome': 'no_account', 'stored': False,
+                        'source_url': winner.get('url')}
             return {'outcome': 'saved', 'stored': True, 'n': len(cleaned),
                     'n_structure': school_calendar._n_structure(cleaned),
                     'source_url': winner.get('url')}
         return {'outcome': 'would_save', 'stored': False, 'n': len(cleaned),
                 'n_structure': school_calendar._n_structure(cleaned),
-                'source_url': winner.get('url')}
+                'source_url': winner.get('url'),
+                'days_off': _days_off(cleaned, as_of), 'discovery': result}
 
     if outcome in ('found_pdf', 'found_html', 'found_pdf_unparsed'):
         return {'outcome': 'no_dates_on_page', 'stored': False}
@@ -999,7 +1350,8 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
 
     summary = {
         'dry_run': not execute, 'season': _season_label(today),
-        'schools': [], 'saved': 0, 'ambiguous': 0, 'failed_check': 0,
+        'schools': [], 'saved': 0, 'to_confirm': 0, 'ambiguous': 0,
+        'failed_check': 0,
         'no_public_calendar': 0, 'provider_errors': 0, 'stopped_by': '',
     }
 
@@ -1022,8 +1374,18 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
                 'grades': target.get('grades') or (),
                 'sender_domains': target.get('sender_domains') or (),
             }
-            parsed, seen_urls, err = web_search(
-                school, hints, client=client, model=model, as_of=today)
+            pick_proposal, choice = (None, None)
+            try:
+                import school_calendar_review as review
+                pick_proposal, choice = review.chosen_for(
+                    key, summary['season'])
+            except Exception:
+                review = None
+            if choice:
+                parsed, seen_urls, err = None, [], None
+            else:
+                parsed, seen_urls, err = web_search(
+                    school, hints, client=client, model=model, as_of=today)
             if err:
                 row.update(outcome='provider_error', detail=err)
                 failures += 1
@@ -1032,20 +1394,51 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
             else:
                 failures = 0
                 consecutive_errors = 0
-                found = verify(school, hints, parsed, seen_urls)
+                if choice:
+                    found = verified_from_choice(choice)
+                    row['from_pick'] = True
+                    if review and pick_proposal:
+                        review.mark_used(pick_proposal['id'])
+                else:
+                    found = verify(school, hints, parsed, seen_urls)
                 outcome = found.get('outcome')
                 if outcome == 'verified':
+                    # Never saves on its own (Alix, 2026-09-30: "i should
+                    # definitely confirm you get the schools right"). A
+                    # found calendar waits for her Right school tap.
                     stored = fetch_and_store(
-                        db, school, found, execute, today,
+                        db, school, found, False, today,
                         http_get=http_get, pdf_http_get=pdf_http_get,
                         claude_call=claude_call)
+                    discovery = stored.pop('discovery', None)
+                    days_off = stored.pop('days_off', None)
                     row.update(stored)
                     row['domain'] = found.get('domain')
+                    row['found_name'] = found.get('name')
                     row['city'] = found.get('city')
                     row['state'] = found.get('state')
                     row['zip'] = found.get('zip')
-                    if stored.get('outcome') == 'saved':
-                        summary['saved'] += 1
+                    if stored.get('outcome') == 'would_save':
+                        summary['to_confirm'] += 1
+                        if review:
+                            zip_ok = False
+                            if found.get('zip') and found.get('domain'):
+                                try:
+                                    zip_ok = zip_verified(
+                                        found['zip'], found['domain'],
+                                        http_get=http_get)
+                                except Exception:
+                                    zip_ok = False
+                            proposal = review.propose_calendar(
+                                target, found,
+                                dict(stored, days_off=days_off or [],
+                                     discovery=discovery or {}),
+                                _family_emails(db, target.get('user_ids')),
+                                summary['season'], zip_ok=zip_ok)
+                            pid = (proposal or {}).get('id') or \
+                                review.proposal_id(key, 'calendar',
+                                                   summary['season'])
+                            row['review_url'] = review.review_url(pid)
                     elif stored.get('outcome') == 'failed_check':
                         summary['failed_check'] += 1
                     elif stored.get('outcome') in (
@@ -1057,6 +1450,15 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
                                candidates=found.get('candidates') or [])
                     if outcome == 'ambiguous':
                         summary['ambiguous'] += 1
+                        if review and found.get('choices'):
+                            proposal = review.propose_pick(
+                                target, found.get('choices'),
+                                _family_emails(db, target.get('user_ids')),
+                                summary['season'])
+                            pid = (proposal or {}).get('id') or \
+                                review.proposal_id(key, 'pick',
+                                                   summary['season'])
+                            row['review_url'] = review.review_url(pid)
                     elif outcome == 'wrong_state':
                         summary['failed_check'] += 1
                     else:
@@ -1102,8 +1504,8 @@ def report_email(summary):
     schools = summary.get('schools') or []
     dry_run = bool(summary.get('dry_run', True))
 
-    saved = [s for s in schools
-            if s.get('outcome') in ('saved', 'would_save')]
+    saved = [s for s in schools if s.get('outcome') == 'saved']
+    to_confirm = [s for s in schools if s.get('outcome') == 'would_save']
     ambiguous = [s for s in schools if s.get('outcome') == 'ambiguous']
     failed_check = [s for s in schools
                     if s.get('outcome') in ('failed_check', 'wrong_state')]
@@ -1119,28 +1521,46 @@ def report_email(summary):
         return None
 
     lines = []
-    if dry_run:
-        lines.append('DRY RUN: nothing was saved.')
+    if to_confirm or ambiguous:
+        lines.append('Nothing is saved until you tap Right school.')
+        lines.append('')
+
+    if to_confirm:
+        lines.append('Found a calendar. Check it is the right school:')
+        for s in to_confirm:
+            n = s.get('n_structure') or s.get('n') or 0
+            families = s.get('family_count') or 0
+            where = ', '.join(x for x in (s.get('city'), s.get('state')) if x)
+            found = s.get('found_name') or ''
+            lines.append('- %s (%s famil%s) -- found %s%s, %s day%s off' % (
+                s.get('school') or '?', families,
+                'y' if families == 1 else 'ies',
+                found or 'a school', (' in ' + where) if where else '',
+                n, '' if n == 1 else 's'))
+            if s.get('source_url'):
+                lines.append('  Calendar: %s' % s['source_url'])
+            if s.get('review_url'):
+                lines.append('  Right school? %s' % s['review_url'])
         lines.append('')
 
     if saved:
         lines.append('Saved (now in their letters):')
         for s in saved:
             n = s.get('n_structure') or s.get('n') or 0
-            families = s.get('family_count') or 0
-            lines.append('- %s -- %s famil%s, %s day%s off%s' % (
-                s.get('school') or '?', families,
-                'y' if families == 1 else 'ies', n, '' if n == 1 else 's',
+            lines.append('- %s -- %s day%s off%s' % (
+                s.get('school') or '?', n, '' if n == 1 else 's',
                 (' -- ' + s['source_url']) if s.get('source_url') else ''))
         lines.append('')
 
     if ambiguous:
-        lines.append('Needs you: which school is it?')
+        lines.append('Which school is it? Tap to pick:')
         for s in ambiguous:
             names = [str(n) for n in (s.get('candidates') or [])]
             lines.append('- %s -- found more than one%s' % (
                 s.get('school') or '?',
                 (': ' + ', '.join(names)) if names else ''))
+            if s.get('review_url'):
+                lines.append('  Pick one: %s' % s['review_url'])
         lines.append('')
 
     if failed_check:
@@ -1187,33 +1607,44 @@ def report_email(summary):
     if not lines:
         return None
     body = '\n'.join(lines).strip()
-    subject = 'School calendar search: %s saved' % len(saved)
+    parts = []
+    if to_confirm:
+        parts.append('%s to confirm' % len(to_confirm))
     if ambiguous:
-        subject += ', %s needs you' % len(ambiguous)
+        parts.append('%s to pick' % len(ambiguous))
+    if saved:
+        parts.append('%s saved' % len(saved))
+    subject = 'School calendar search: %s' % (
+        ', '.join(parts) if parts else 'nothing new')
+    if dry_run:
+        subject += ' (practice run)'
     return subject, body
 
 
 def _last_run_path():
+    """The pre-app_state last-run file. Read once, only to carry an old
+    report into the table; nothing writes it any more."""
     return os.path.join(_disk_dir(), 'school_calendar_search_last.json')
 
 
 def save_last_run(summary):
-    """Keep the most recent run on disk so the admin page can show it
-    after an on-demand run finished in the background."""
+    """Keep the most recent run so the admin page can show it after an
+    on-demand run finished in the background."""
     try:
-        path = _last_run_path()
-        tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(summary, fh, default=str)
-        os.replace(tmp, path)
+        import app_state
+        # default=str: a summary can carry dates; round-trip them as text
+        # exactly as the old file did.
+        app_state.set(_LAST_RUN_KEY, json.dumps(
+            summary, default=str, sort_keys=True))
     except Exception as e:
         print('[school-calendar-search] last run not saved (non-fatal): %s' % e)
 
 
 def load_last_run():
     try:
-        with open(_last_run_path(), encoding='utf-8') as fh:
-            return json.load(fh)
+        import app_state
+        app_state.migrate_legacy_json_file(_LAST_RUN_KEY, _last_run_path())
+        return app_state.get_json(_LAST_RUN_KEY)
     except Exception:
         return None
 

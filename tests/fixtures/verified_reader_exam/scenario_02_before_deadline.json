@@ -1,0 +1,165 @@
+{
+  "id": "before_deadline",
+  "title": "'Before Nov 4' means Nov 3 is the last day to act; Nov 4 is never shown as the deadline",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "bf-1",
+          "thread": "bf-1",
+          "sent": "2026-10-26T10:00",
+          "from": "Book Fair Team <bookfair@maplegrove.example>",
+          "subject": "Book Fair volunteers",
+          "body": "Ava's class is staffing the Book Fair table this year. Please sign up for a volunteer shift in the parent portal before Nov 4."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:bf-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "vol",
+              "action": "new",
+              "kind": "todo",
+              "title": "Sign up for a Book Fair volunteer shift",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {"date": "2026-11-04", "type": "before"},
+              "evidence": {
+                "deadline": {"m": "email:bf-1", "q": "sign up for a volunteer shift in the parent portal before Nov 4"},
+                "kid": {"m": "email:bf-1", "q": "Ava's class"}
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "before_read_as_by",
+            "why": "The model gives Nov 4 with the type 'by', dropping the word before.",
+            "answer": {
+              "messages": [{"m": "email:bf-1", "decision": "items", "items": ["N1"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "vol",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Sign up for a Book Fair volunteer shift",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-11-04", "type": "by"},
+                  "evidence": {
+                    "deadline": {"m": "email:bf-1", "q": "sign up for a volunteer shift in the parent portal before Nov 4"},
+                    "kid": {"m": "email:bf-1", "q": "Ava's class"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "vol",
+                "title_has": "volunteer shift",
+                "kid": "Ava",
+                "date_never": ["2026-11-04"],
+                "date_any_of": ["2026-11-03", "none", "to_confirm"],
+                "because": {"email": "bf-1", "sentence": "before Nov 4"}
+              }
+            ]
+          },
+          {
+            "name": "model_subtracts_the_day_itself",
+            "why": "The model does the subtraction itself and gives Nov 3, a date the email never writes.",
+            "answer": {
+              "messages": [{"m": "email:bf-1", "decision": "items", "items": ["N1"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "vol",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Sign up for a Book Fair volunteer shift",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-11-03", "type": "by"},
+                  "evidence": {
+                    "deadline": {"m": "email:bf-1", "q": "sign up for a volunteer shift in the parent portal before Nov 4"},
+                    "kid": {"m": "email:bf-1", "q": "Ava's class"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "vol",
+                "title_has": "volunteer shift",
+                "kid": "Ava",
+                "date_never": ["2026-11-04"],
+                "date_any_of": ["2026-11-03", "none", "to_confirm"],
+                "because": {"email": "bf-1", "sentence": "before Nov 4"}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "vol",
+          "title_has": "volunteer shift",
+          "date": "2026-11-03",
+          "kid": "Ava",
+          "date_never": ["2026-11-04"],
+          "because": {"email": "bf-1", "sentence": "before Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-03T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "vol",
+          "title_has": "volunteer shift",
+          "date": "2026-11-03",
+          "kid": "Ava",
+          "date_never": ["2026-11-04"],
+          "because": {"email": "bf-1", "sentence": "before Nov 4"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-04T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "vol",
+          "title_has": "volunteer shift",
+          "kid": "Ava",
+          "date_never": ["2026-11-04"],
+          "date_any_of": ["none", "2026-11-03"],
+          "text_has": ["Overdue"],
+          "because": {"email": "bf-1", "sentence": "before Nov 4"}
+        }
+      ]
+    }
+  ]
+}

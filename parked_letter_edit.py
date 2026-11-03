@@ -7,8 +7,9 @@ the same letter) or to hand-edit the raw HTML. Becky's 12pm letter went
 out with two paragraph-length to-dos because there was no third door.
 
 This is the third door. When a letter parks, the rows the renderer was
-handed are saved next to the parked bytes (one JSON file per hold on the
-persistent disk, same posture as the 2.0 shadow artifacts). The review
+handed are saved next to the parked bytes (one `app_state` row per hold,
+`parked_rows:<hold_id>`, in the database; it used to be a JSON file under
+`parked_rows/` on the Render disk). The review
 email and a signed page then offer real buttons: hide this row, fix this
 title. Each edit re-renders the letter from the SAVED rows with the same
 renderer the build used, pinned to the build's own clock, with no inbox
@@ -34,7 +35,6 @@ import hmac
 import json
 import os
 import re
-import tempfile
 from datetime import datetime, timezone
 
 BASE_URL = 'https://dailynest.io'
@@ -88,15 +88,38 @@ def verify_rows_token(hold_id, user_id, token) -> bool:
 
 # ------------------------------------------------------------- storage --
 
-def rows_dir() -> str:
+ROWS_PREFIX = 'parked_rows:'
+BACKUP_PREFIX = 'parked_rows_backup:'
+# Rows and refold backups older than this are dropped opportunistically by
+# save_rows. A parked letter mails within a day; nothing reads these later.
+PRUNE_AFTER_DAYS = 30
+
+
+def _key(hold_id) -> str:
+    # int() so a hold id can never become part of another key.
+    return f'{ROWS_PREFIX}{int(hold_id)}'
+
+
+def _legacy_path(hold_id) -> str:
+    """Where a letter parked before the rows moved into the database kept
+    them on the persistent disk. Read once, only to carry an old file across;
+    nothing writes it any more."""
     db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
     root = os.path.dirname(db_path) or '/var/data'
-    return os.path.join(root, 'parked_rows')
+    return os.path.join(root, 'parked_rows', f'{int(hold_id)}.json')
 
 
-def _path(hold_id) -> str:
-    # int() so a hold id can never become a path.
-    return os.path.join(rows_dir(), f'{int(hold_id)}.json')
+def _stored_text(hold_id):
+    """The stored rows text for one hold, carrying a legacy file across first
+    when the table has no row yet. None when there is nothing. A database
+    that cannot be reached raises."""
+    import app_state
+    key = _key(hold_id)
+    raw = app_state.get(key)
+    if raw is None:
+        app_state.migrate_legacy_json_file(key, _legacy_path(hold_id))
+        raw = app_state.get(key)
+    return raw
 
 
 def snapshot_parsed(parsed) -> dict:
@@ -109,8 +132,10 @@ def snapshot_parsed(parsed) -> dict:
 
 def save_rows(hold_id, parsed, email_count, recipients, now_local=None,
               edits=None) -> str:
-    """Write the saved rows for one hold. Returns the path."""
-    os.makedirs(rows_dir(), exist_ok=True)
+    """Write the saved rows for one hold. Returns the key. A write failure
+    propagates, exactly as a failed file write did; the park's caller treats
+    it as non-fatal."""
+    import app_state
     payload = {
         'hold_id': int(hold_id),
         'saved_at': datetime.now(timezone.utc).isoformat(),
@@ -120,28 +145,41 @@ def save_rows(hold_id, parsed, email_count, recipients, now_local=None,
         'edits': list(edits or []),
         'parsed': parsed if isinstance(parsed, dict) else {},
     }
-    path = _path(hold_id)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(payload, fh, default=str)
-    os.replace(tmp, path)
-    return path
+    key = _key(hold_id)
+    app_state.set(key, json.dumps(payload, sort_keys=True, default=str))
+    _prune_old()
+    return key
+
+
+def _prune_old():
+    """Drop rows and backups not written for PRUNE_AFTER_DAYS. A prune
+    failure never fails a save."""
+    for prefix in (ROWS_PREFIX, BACKUP_PREFIX):
+        try:
+            import app_state
+            app_state.prune(prefix, PRUNE_AFTER_DAYS)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[parked-edit] prune of {prefix}* skipped (non-fatal): {exc}')
 
 
 def load_rows(hold_id):
     try:
-        with open(_path(hold_id), 'r', encoding='utf-8') as fh:
-            data = json.load(fh)
+        raw = _stored_text(hold_id)
+        if raw is None:
+            return None
+        data = json.loads(raw)
         return data if isinstance(data, dict) and isinstance(
             data.get('parsed'), dict) else None
-    except (OSError, ValueError, TypeError):
+    except Exception as exc:  # noqa: BLE001 - unreadable reads as "no rows"
+        if not isinstance(exc, (ValueError, TypeError)):
+            print(f'[parked-edit] saved rows unreadable for hold {hold_id}: {exc}')
         return None
 
 
 def has_saved_rows(hold_id) -> bool:
     try:
-        return os.path.exists(_path(hold_id))
-    except (TypeError, ValueError):
+        return _stored_text(hold_id) is not None
+    except Exception:  # noqa: BLE001 - bad id or unreachable database
         return False
 
 
@@ -438,9 +476,10 @@ def refold(db, hold_id, execute=False, expected_html_sha256=None,
             raise ValueError('execute requires the preview original_html_sha256 hash')
         if not hmac.compare_digest(original_hash, expected_html_sha256):
             raise RuntimeError('the parked HTML changed; preview it again')
-    with open(_path(hold_id), 'rb') as fh:
-        original_rows_bytes = fh.read()
-    if json.loads(original_rows_bytes) != saved:
+    import app_state
+    key = _key(hold_id)
+    original_rows_text = app_state.get(key)
+    if original_rows_text is None or json.loads(original_rows_text) != saved:
         raise RuntimeError('the saved rows changed; preview it again')
     candidate = copy.deepcopy(saved)
     from oneshot_digest import (_one_brain_fold_paraphrase_twins,
@@ -476,55 +515,47 @@ def refold(db, hold_id, execute=False, expected_html_sha256=None,
         'at': datetime.now(timezone.utc).isoformat(), 'action': 'refold',
         'before': before, 'after': after, 'original_html_sha256': original_hash})
     candidate['saved_at'] = datetime.now(timezone.utc).isoformat()
-    path = _path(hold_id)
-    backup_dir = os.path.join(rows_dir(), 'refold_backups')
-    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
-    # The backup contains the original bytes and snapshot and stays private on
-    # the persistent disk, so both storage surfaces can be recovered together.
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
-            prefix=f'{int(hold_id)}-', suffix='.json', dir=backup_dir,
-            delete=False) as backup:
-        json.dump({'hold': hold, 'saved': saved}, backup, default=str)
-        backup_path = backup.name
-    staged_path = None
-    replaced = False
+    # Audit backup of the original bytes and snapshot, written BEFORE anything
+    # changes and kept in app_state (not a file), so both surfaces can be
+    # recovered together. A backup that cannot be written stops the refold.
+    backup_key = (f"{BACKUP_PREFIX}{int(hold_id)}:"
+                  f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}")
+    app_state.set(backup_key, json.dumps({'hold': hold, 'saved': saved},
+                                         sort_keys=True, default=str))
+    candidate_text = json.dumps(candidate, sort_keys=True, default=str)
+    # Order matters: the held letter is updated first, under a conditional
+    # UPDATE that also re-reads the stored rows, and the rows are written only
+    # after that commits. So the stored rows change only when the re-render and
+    # the held_digests update both succeeded; any earlier failure leaves the
+    # old rows untouched. If the rows write itself then fails, the held letter
+    # is put back (conditionally, only while it still carries our bytes).
+    with db._connection() as conn:
+        cur = conn.execute(
+            "UPDATE held_digests SET html=?, text_body=? WHERE id=? "
+            "AND status='held' AND html=? "
+            "AND COALESCE(subject,'')=? AND COALESCE(reasons,'')=? "
+            "AND COALESCE(recipients,'')=? AND COALESCE(text_body,'')=?",
+            (html, text, int(hold_id), original_html,
+             hold.get('subject') or '', hold.get('reasons') or '',
+             hold.get('recipients') or '', hold.get('text_body') or ''))
+        if cur.rowcount != 1:
+            raise RuntimeError('the letter changed or is no longer parked; preview it again')
+        if app_state.get(key) != original_rows_text:
+            raise RuntimeError('the saved rows changed; preview it again')
     try:
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
-                prefix=f'.{int(hold_id)}-refold-', suffix='.json', dir=rows_dir(),
-                delete=False) as staged:
-            json.dump(candidate, staged, default=str)
-            staged_path = staged.name
-        with db._connection() as conn:
-            cur = conn.execute(
-                "UPDATE held_digests SET html=?, text_body=? WHERE id=? "
-                "AND status='held' AND html=? "
-                "AND COALESCE(subject,'')=? AND COALESCE(reasons,'')=? "
-                "AND COALESCE(recipients,'')=? AND COALESCE(text_body,'')=?",
-                (html, text, int(hold_id), original_html,
-                 hold.get('subject') or '', hold.get('reasons') or '',
-                 hold.get('recipients') or '', hold.get('text_body') or ''))
-            if cur.rowcount != 1:
-                raise RuntimeError('the letter changed or is no longer parked; preview it again')
-            with open(path, 'rb') as fh:
-                if fh.read() != original_rows_bytes:
-                    raise RuntimeError('the saved rows changed; preview it again')
-            os.replace(staged_path, path)
-            replaced = True
-            staged_path = None
+        app_state.set(key, candidate_text)
     except Exception:
-        # An ordinary disk or commit failure must not leave mismatched rows.
-        # The durable backup also covers an interruption between disk and DB.
-        if replaced:
-            with tempfile.NamedTemporaryFile(mode='wb', dir=rows_dir(),
-                    prefix=f'.{int(hold_id)}-restore-', delete=False) as restore:
-                restore.write(original_rows_bytes)
-                restore_path = restore.name
-            os.replace(restore_path, path)
+        try:
+            with db._connection() as conn:
+                conn.execute(
+                    "UPDATE held_digests SET html=?, text_body=? WHERE id=? "
+                    "AND status='held' AND html=?",
+                    (original_html, hold.get('text_body'), int(hold_id), html))
+        except Exception as restore_err:  # noqa: BLE001
+            print(f'[parked-refold] hold_id={int(hold_id)} could not put the '
+                  f'held letter back; backup {backup_key}: {restore_err}')
         raise
-    finally:
-        if staged_path and os.path.exists(staged_path):
-            os.unlink(staged_path)
-    result['backup_path'] = backup_path
+    result['backup_key'] = backup_key
     print(f'[parked-refold] hold_id={int(hold_id)} rows={before}->{after}')
     return result
 

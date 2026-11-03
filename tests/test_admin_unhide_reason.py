@@ -2,6 +2,7 @@
 family, by reason (default 'unproven', the AI-brownout floor)."""
 import os
 import sqlite3
+from tests.neutral_db import connect_path as neutral_connect_path
 import tempfile
 
 import pytest
@@ -77,7 +78,7 @@ def client(seeded_db, admin_key):
 
 
 def _hidden(db_path, table, idcol, idval):
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         r = conn.execute(f"SELECT hidden_at FROM {table} WHERE {idcol}=?",
                          (idval,)).fetchone()
     return r[0]

@@ -25,6 +25,8 @@ from __future__ import annotations
 import sqlite3
 import uuid
 
+import db_portable
+
 # Queue entries: (diag_key, email). diag_key must be globally unique forever
 # (date + sequence letter by convention); it's stored claimed as
 # 'diag:<diag_key>'. Processed entries can be pruned later; leaving them is
@@ -123,10 +125,11 @@ def gather_account_diagnostic(db, email: str) -> dict:
         if hh:
             diag['household'] = hh[0]
 
+    tie = db_portable.insertion_order_column(db)
     diag['jobs'] = _rows(db,
                          "SELECT status, error, trigger_source, created_at, "
                          "completed_at FROM digest_jobs WHERE user_id = ? "
-                         "ORDER BY created_at DESC, rowid DESC LIMIT 10",
+                         f"ORDER BY created_at DESC, {tie} DESC LIMIT 10",
                          (uid,))
     last_hist = _rows(db,
                       "SELECT sent_at FROM digest_history WHERE user_id = ? "
@@ -141,7 +144,8 @@ def gather_account_diagnostic(db, email: str) -> dict:
 
     cnt = _rows(db,
                 "SELECT COUNT(*) AS n FROM processed_emails WHERE user_id = ? "
-                "AND processed_at >= datetime('now', '-30 days')", (uid,))
+                "AND processed_at >= ?",
+                (uid, db_portable.utc_stamp(days=30)))
     diag['processed_30d'] = cnt[0]['n'] if cnt else 0
 
     diag['verdict'] = _verdict(diag)

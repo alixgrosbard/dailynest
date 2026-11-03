@@ -30,6 +30,7 @@ import datetime as _dtmod
 import json
 import os
 import sqlite3
+from tests.neutral_db import connect_path as neutral_connect_path
 import sys
 import tempfile
 
@@ -181,7 +182,7 @@ def _ids(bucket):
 
 def _full_state(db_path):
     """Every column this endpoint could possibly touch, for both tables."""
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         evs = conn.execute(
             "SELECT event_id, hidden_at, hidden_reason, dismissed_at, "
             "user_unhidden_at, resurrected_from, title, child_name, start_time "
@@ -194,7 +195,7 @@ def _full_state(db_path):
 
 
 def _stamps(db_path):
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         out = {}
         for rid, v in conn.execute(
                 "SELECT event_id, user_unhidden_at FROM pending_events"):
@@ -317,6 +318,7 @@ def test_dry_run_writes_nothing(client, admin_key, seeded_db):
     assert _full_state(seeded_db) == before
 
 
+@pytest.mark.sqlite_only("traces or breaks SQL by patching database.sqlite3.connect, which only exists on the SQLite backend")
 def test_dry_run_issues_no_write_sql(client, admin_key, seeded_db, monkeypatch):
     import database as _dbmod
     real_connect = _dbmod.sqlite3.connect
@@ -343,7 +345,7 @@ def test_execute_clears_only_user_unhidden_at(client, admin_key, seeded_db):
     """The load-bearing assertion: hidden_at, hidden_reason, dismissed_at and
     resurrected_from are provably identical before and after."""
     def _others(path):
-        with sqlite3.connect(path) as conn:
+        with neutral_connect_path(path) as conn:
             e = conn.execute(
                 "SELECT event_id, hidden_at, hidden_reason, dismissed_at, "
                 "resurrected_from, title FROM pending_events "
@@ -373,7 +375,7 @@ def test_execute_clears_only_user_unhidden_at(client, admin_key, seeded_db):
 def test_a_dismissed_forged_row_keeps_its_dismissal(client, admin_key,
                                                     seeded_db):
     _get(client, admin_key, '&execute=1')
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         row = conn.execute(
             "SELECT dismissed_at, hidden_at, user_unhidden_at "
             "FROM pending_events WHERE event_id='f-e5'").fetchone()
@@ -399,7 +401,7 @@ def test_cleared_rows_stay_exactly_as_visible_as_before(client, admin_key,
     _ev(db, 'f-visible', 'Already visible, forged stamp', B1, hidden_at=None,
         reason=None)
     _get(client, admin_key, '&execute=1')
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         row = conn.execute(
             "SELECT hidden_at, hidden_reason, user_unhidden_at "
             "FROM pending_events WHERE event_id='f-visible'").fetchone()
@@ -475,7 +477,7 @@ def test_clearing_a_boilerplate_keep_drops_it_from_the_next_send(
 
     after = {r['item_id'] for r in db.get_open_action_items(UID_A)}
     assert 'legal-visible' not in after
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         row = conn.execute(
             "SELECT hidden_at, hidden_reason, dismissed_at, user_unhidden_at "
             "FROM action_items WHERE item_id='legal-visible'").fetchone()
@@ -531,7 +533,7 @@ def test_a_raising_detector_does_not_break_the_dry_run(client, admin_key,
 def test_every_clear_writes_a_reversible_editor_actions_row(client, admin_key,
                                                             seeded_db):
     out = _get(client, admin_key, '&execute=1')
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         rows = conn.execute(
             "SELECT item_kind, item_id, from_value, to_value, reason_class "
             "FROM editor_actions WHERE action='unforge_keep_stamp' "
@@ -545,6 +547,7 @@ def test_every_clear_writes_a_reversible_editor_actions_row(client, admin_key,
     assert out['undo']['audit_table'].endswith("'unforge_keep_stamp'")
 
 
+@pytest.mark.sqlite_only("traces or breaks SQL by patching database.sqlite3.connect, which only exists on the SQLite backend")
 def test_a_failed_audit_write_rolls_the_clear_back_with_it(client, admin_key,
                                                            seeded_db,
                                                            monkeypatch):
@@ -610,7 +613,7 @@ def test_a_failed_audit_write_rolls_the_clear_back_with_it(client, admin_key,
     # The rows are untouched: still forged, still in the population.
     assert _stamps(seeded_db) == before_stamps
     assert _full_state(seeded_db) == before_state
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         n = conn.execute("SELECT count(*) FROM editor_actions "
                          "WHERE action='unforge_keep_stamp'").fetchone()[0]
     assert n == 0
@@ -620,6 +623,7 @@ def test_a_failed_audit_write_rolls_the_clear_back_with_it(client, admin_key,
     assert _get(client, admin_key, '&execute=1')['cleared'] == 9
 
 
+@pytest.mark.sqlite_only("traces or breaks SQL by patching database.sqlite3.connect, which only exists on the SQLite backend")
 def test_the_audit_costs_one_connection_per_chunk_not_per_row(client,
                                                               admin_key,
                                                               monkeypatch):
@@ -643,7 +647,7 @@ def test_the_audit_costs_one_connection_per_chunk_not_per_row(client,
 def test_the_undo_sql_restores_the_batch(client, admin_key, seeded_db):
     before = _stamps(seeded_db)
     out = _get(client, admin_key, '&execute=1')
-    with sqlite3.connect(seeded_db) as conn:
+    with neutral_connect_path(seeded_db) as conn:
         conn.execute(out['undo']['events'])
         conn.execute(out['undo']['actions'])
         conn.commit()

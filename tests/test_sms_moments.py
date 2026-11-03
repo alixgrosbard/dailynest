@@ -183,8 +183,8 @@ def test_copy_gear_without_kid():
     items = [{'kind': 'gear', 'priority': 1, 'kid': '',
               'text': 'Field Day gear check', 'key': 'e1'}]
     assert sms_moments.build_moment_text(items) == (
-        "Field Day gear check tomorrow! Lay out what's needed "
-        "tonight. - DailyNest")
+        "Lay out what's needed for Field Day gear check tomorrow."
+        " - DailyNest")
 
 
 def test_copy_pilot_night_one_regression():
@@ -404,7 +404,7 @@ def test_copy_consecutive_forms_blank_kid_group_has_no_label():
     body = sms_moments.build_moment_text(items)
     assert 'None:' not in body
     assert ': :' not in body
-    assert body.startswith('Due tomorrow, Renew the parking permit. Jack: '
+    assert body.startswith('Due tomorrow: Renew the parking permit. Jack: '
                            'Sign the field trip form.')
 
 
@@ -1413,3 +1413,209 @@ def test_every_shape_still_fits_one_segment():
         for first in (False, True):
             body = sms_moments.build_moment_text([shape], first_ever=first)
             assert len(body) <= 160, (len(body), body)
+
+
+# ---------------------------------------------------------------------------
+# Founder 2026-10-02: "SMS 8pm texts say 'unknown' too often. It reads
+# clunky." A generic kid label is no name and never prints as one.
+# ---------------------------------------------------------------------------
+
+def test_generic_kid_label_never_prints_in_a_single_text():
+    for label in ('Unknown', 'unknown', 'Family', 'Both', 'Unknown,Family'):
+        gear = sms_moments.build_moment_text(
+            [{'kind': 'gear', 'priority': 1, 'kid': label,
+              'text': 'Pajama Day', 'key': 'e1'}])
+        assert gear == ('Lay out pajamas for Pajama Day tomorrow.'
+                        ' - DailyNest'), label
+        shift = sms_moments.build_moment_text(
+            [{'kind': 'schedule_shift', 'priority': 2, 'kid': label,
+              'text': 'Early dismissal', 'key': 'e2'}])
+        assert shift == 'Early dismissal tomorrow. - DailyNest', label
+        plain = sms_moments.build_moment_text(
+            [{'kind': 'gear', 'priority': 1, 'kid': label,
+              'text': 'Spirit Day', 'key': 'e3'}])
+        assert plain == ("Lay out what's needed for Spirit Day tomorrow."
+                         " - DailyNest"), label
+
+
+def test_generic_label_mixed_with_a_name_keeps_only_the_name():
+    body = sms_moments.build_moment_text(
+        [{'kind': 'gear', 'priority': 1, 'kid': 'Jack,Unknown',
+          'text': 'Spirit Day', 'key': 'e1'}])
+    assert body == ('Spirit Day tomorrow! Lay out what Jack needs tonight.'
+                    ' - DailyNest')
+
+
+def test_unknown_forms_lead_unlabeled_and_never_say_unknown():
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign the field trip form for Jack', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Unknown',
+         'text': 'Pay the lunch balance', 'key': 'a2'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Family',
+         'text': 'RSVP for the class picnic', 'key': 'a3'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Lucie',
+         'text': 'Return the library book', 'key': 'a4'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert 'nknown' not in body and 'Family' not in body
+    assert body == ('Due tomorrow: Pay the lunch balance. RSVP for the class '
+                    'picnic. Jack: Sign the field trip form. Lucie: Return '
+                    'the library book. - DailyNest')
+
+
+def test_all_generic_forms_are_one_plain_list():
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Unknown',
+         'text': 'Pay the lunch balance', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': '',
+         'text': 'Sign the photo release', 'key': 'a2'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body == ('Due tomorrow: Pay the lunch balance. Sign the photo '
+                    'release. - DailyNest')
+
+
+# Founder 2026-10-02, round two: "Just don't say anything if we don't know
+# the kid. Don't write family. Name the school or program."
+
+_KIDS = [{'name': 'Jack', 'school': 'Ethical Culture Fieldston School'},
+         {'name': 'Lucie', 'school': 'Riverside Elementary', 'camp': 'Camp Ramapo'}]
+
+
+def _prog(item):
+    return sms_moments.attach_programs([item], _KIDS)[0].get('program', '')
+
+
+def test_program_from_the_familys_own_school_by_domain():
+    assert _prog({'kind': 'gear', 'kid': 'Unknown', 'text': 'Pajama Day',
+                  'sender': 'Front Office <office@news.ecfs.org>'}) == \
+        'Ethical Culture Fieldston School'
+    assert _prog({'kind': 'gear', 'kid': '', 'text': 'Water Day',
+                  'sender': 'Camp Office <hello@campramapo.com>'}) == 'Camp Ramapo'
+
+
+def test_program_from_an_org_display_name():
+    assert _prog({'kind': 'form_due', 'kid': 'Family', 'text': 'Pay the dues',
+                  'sender': 'Westside Soccer League <info@wsl.org>'}) == \
+        'Westside Soccer League'
+
+
+def test_no_program_from_a_person_or_a_bare_address():
+    assert _prog({'kind': 'form_due', 'kid': '', 'text': 'Send the check',
+                  'sender': 'David Cohen <dcohen@gmail.com>'}) == ''
+    assert _prog({'kind': 'form_due', 'kid': '', 'text': 'Send the check',
+                  'sender': 'dcohen@gmail.com'}) == ''
+    assert _prog({'kind': 'form_due', 'kid': '', 'text': 'Send the check',
+                  'sender': ''}) == ''
+
+
+def test_no_program_when_the_title_already_names_it_or_a_kid_is_known():
+    assert _prog({'kind': 'schedule_shift', 'kid': '',
+                  'text': 'ECFS: early dismissal',
+                  'sender': 'Office <office@ecfs.org>'}) == ''
+    assert _prog({'kind': 'schedule_shift', 'kid': '',
+                  'text': 'Camp Ramapo early pickup',
+                  'sender': 'Camp Office <hello@campramapo.com>'}) == ''
+    assert _prog({'kind': 'gear', 'kid': 'Jack', 'text': 'Pajama Day',
+                  'sender': 'Office <office@ecfs.org>'}) == ''
+
+
+def test_program_leads_each_kind_of_text():
+    gear = {'kind': 'gear', 'priority': 1, 'kid': 'Unknown',
+            'text': 'Pajama Day', 'key': 'e1', 'program': 'Riverside Elementary'}
+    assert sms_moments.build_moment_text([gear]) == (
+        'Lay out pajamas for Pajama Day at Riverside Elementary tomorrow.'
+        ' - DailyNest')
+    shift = {'kind': 'schedule_shift', 'priority': 2, 'kid': '',
+             'text': 'Early dismissal', 'key': 'e2', 'program': 'Camp Ramapo'}
+    assert sms_moments.build_moment_text([shift]) == (
+        'Early dismissal at Camp Ramapo tomorrow. - DailyNest')
+    form = {'kind': 'form_due', 'priority': 0, 'kid': 'Family',
+            'text': 'Pay the lunch balance', 'key': 'a1',
+            'program': 'Riverside Elementary'}
+    assert sms_moments.build_moment_text([form]) == (
+        'Due tomorrow: Pay the lunch balance for Riverside Elementary.'
+        ' - DailyNest')
+
+
+def test_program_groups_beside_kids_and_nothing_says_family():
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign the field trip form', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Unknown',
+         'text': 'Pay the lunch balance', 'key': 'a2',
+         'program': 'Riverside Elementary'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Family',
+         'text': 'RSVP for the picnic', 'key': 'a3'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body == ('Due tomorrow: Pay the lunch balance for Riverside '
+                    'Elementary. RSVP for the picnic. Jack: Sign the field '
+                    'trip form. - DailyNest')
+
+
+def test_same_program_forms_each_say_it():
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': '', 'key': 'a1',
+         'text': 'Pay the lunch balance', 'program': 'Riverside Elementary'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Unknown', 'key': 'a2',
+         'text': 'Sign the photo release', 'program': 'Riverside Elementary'},
+    ]
+    assert sms_moments.build_moment_text(items) == (
+        'Due tomorrow: Pay the lunch balance for Riverside Elementary. Sign '
+        'the photo release for Riverside Elementary. - DailyNest')
+
+
+def test_founders_swim_class_example():
+    """Founder 2026-10-02: 'It should be "pack swimsuits and towels for
+    Imagine swim class".' No kid, no Family, the program inside the line."""
+    for kid in ('', 'Unknown', 'Family'):
+        item = {'kind': 'gear', 'priority': 1, 'kid': kid, 'key': 'e1',
+                'text': 'Swim class', 'program': 'Imagine Swim'}
+        assert sms_moments.build_moment_text([item]) == (
+            'Pack swimsuits and towels for Imagine swim class tomorrow.'
+            ' - DailyNest'), kid
+
+
+def test_program_phrase_folds_shared_words():
+    pp = sms_moments._program_phrase
+    assert pp('Swim class', 'Imagine Swim') == 'Imagine swim class'
+    assert pp('Water Day', 'Camp Ramapo') == 'Water Day at Camp Ramapo'
+    assert pp('Water Day', '') == 'Water Day'
+
+
+def test_known_kid_keeps_the_kid_and_skips_the_program():
+    item = {'kind': 'gear', 'priority': 1, 'kid': 'Lucie', 'key': 'e1',
+            'text': 'Swim class', 'program': 'Imagine Swim'}
+    assert sms_moments.build_moment_text([item]) == (
+        'Swim class tomorrow! Pack swimsuits and towels for Lucie tonight.'
+        ' - DailyNest')
+
+
+def test_swim_class_end_to_end_from_the_sender():
+    item = {'kind': 'gear', 'priority': 1, 'kid': 'Unknown', 'key': 'e1',
+            'text': 'Swim class', 'sender': 'Imagine Swim <hello@imagineswim.com>'}
+    sms_moments.attach_programs([item], _KIDS)
+    assert sms_moments.build_moment_text([item]) == (
+        'Pack swimsuits and towels for Imagine swim class tomorrow.'
+        ' - DailyNest')
+
+
+def test_loose_brand_display_names_never_name_a_program():
+    for sender in ('Target Customer Team <hello@target.com>',
+                   'Aetna Health Services <no-reply@aetna.com>',
+                   'Acme Inc <news@acme.com>'):
+        assert _prog({'kind': 'gear', 'kid': '', 'text': 'Water Day',
+                      'sender': sender}) == '', sender
+
+
+def test_morning_preview_email_never_shows_unknown():
+    ev = {'items': [{'kind': 'gear', 'text': 'Water Day', 'kid': 'Unknown'},
+                    {'kind': 'gear', 'text': 'Hat Day', 'kid': 'Jack,Family'}],
+          'body': 'x', 'would_send': True, 'tomorrow': '2026-10-03'}
+    if not sms_moments._report_shows_text(ev):
+        return
+    html = sms_moments._morning_report_html(ev)
+    assert 'Unknown' not in html and 'Family' not in html
+    assert 'Hat Day (Jack)' in html

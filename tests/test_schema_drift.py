@@ -15,6 +15,7 @@ service, see .github/workflows/tests.yml) exactly the same as anywhere
 else.
 """
 
+import pytest
 import glob
 import os
 import re
@@ -22,6 +23,7 @@ import sqlite3
 import tempfile
 
 from database import Database
+from tests.test_schema_parity_sqlite_postgres import ensure_runtime_schemas
 
 _REPO_ROOT = os.path.join(os.path.dirname(__file__), '..')
 _MIGRATIONS_SQL_DIR = os.path.join(_REPO_ROOT, 'migrations', 'sql')
@@ -34,8 +36,13 @@ _POSTGRES_ONLY_INTERNAL = {'alembic_version'}
 # Table-level constraint clauses that share a CREATE TABLE body with column
 # defs but are NOT columns. Matched on the first identifier of a
 # comma-separated fragment (see _columns_from_create_body).
+#
+# `key` is deliberately NOT here: it is not a table-level constraint in
+# SQLite or Postgres (only MySQL has a bare `KEY idx (...)`), and app_state
+# (migration 0057) has a real column called `key`. `PRIMARY KEY (...)` and
+# `FOREIGN KEY (...)` lead with their own first word, already listed.
 _CONSTRAINT_KEYWORDS = {
-    'primary', 'foreign', 'unique', 'check', 'constraint', 'key',
+    'primary', 'foreign', 'unique', 'check', 'constraint',
 }
 
 # KNOWN, DOCUMENTED column divergences to tolerate — {table: {column, ...}}.
@@ -80,21 +87,18 @@ def _live_sqlite_tables():
     what really gets created, including anything a migration's try/except
     guard might skip under some condition.
 
-    texting_beta_requests (added 2026-07-2x) is the one table in this
-    codebase created lazily inside a regular method
-    (record_texting_beta_request's own `CREATE TABLE IF NOT EXISTS`) rather
-    than during _init_db() — every other table is created at construction
-    time. Without triggering it here, this helper would under-report what a
-    running app actually creates (its own stated purpose above), and
-    migration 0008 — which mirrors this table into Postgres, same as every
-    other table — would misfire test_no_orphaned_migrations as a false
-    positive. Triggered with harmless placeholder args purely for its
-    CREATE TABLE IF NOT EXISTS side effect; the temp DB is discarded either
-    way."""
+    Several tables and columns are created lazily, outside _init_db()
+    (texting_beta_requests inside a regular method; the Business Report
+    modules' own ensure-schema functions). Without triggering them this
+    helper would under-report what a running app actually creates, and the
+    migrations that mirror them (0008, 0058) would misfire
+    test_no_orphaned_migrations as false positives.
+    tests/test_schema_parity_sqlite_postgres.ensure_runtime_schemas is the
+    one list of those ensures; the temp DB is discarded either way."""
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "drift_check.db")
         db = Database(db_path=db_path)
-        db.record_texting_beta_request('drift-check@example.com', 'drift-check-phone')
+        ensure_runtime_schemas(db)
         conn = sqlite3.connect(db_path)
         try:
             rows = conn.execute(
@@ -141,7 +145,7 @@ def _live_sqlite_columns():
     the real created schema, not a source parse."""
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "drift_cols.db")
-        Database(db_path=db_path)
+        ensure_runtime_schemas(Database(db_path=db_path))
         conn = sqlite3.connect(db_path)
         try:
             tables = [r[0] for r in conn.execute(
@@ -245,6 +249,7 @@ def test_every_sqlite_table_has_an_alembic_migration():
     )
 
 
+@pytest.mark.sqlite_only("compares Alembic against the live SQLite schema built by database.py (PRAGMA / sqlite_master)")
 def test_no_orphaned_migrations():
     """The other direction, for completeness — a migration creating a table
     database.py no longer has (e.g. after a SQLite table gets dropped/renamed

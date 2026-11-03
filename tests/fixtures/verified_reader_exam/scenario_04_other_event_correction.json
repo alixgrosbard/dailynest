@@ -1,0 +1,223 @@
+{
+  "id": "other_event_correction",
+  "title": "The school office reschedules Picture Day; its Book Fair, from the same address, keeps its own day",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "off-1",
+          "thread": "off-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Book Fair",
+          "body": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM."
+        },
+        {
+          "id": "off-2",
+          "thread": "off-2",
+          "sent": "2026-10-26T08:05",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Picture Day",
+          "body": "Ben's class has Picture Day on Friday, Nov 6 at 9:00 AM. Order forms went home today."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {"m": "email:off-1", "decision": "items", "items": ["N1"]},
+            {"m": "email:off-2", "decision": "items", "items": ["N2"]}
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "bfair",
+              "action": "new",
+              "kind": "event",
+              "title": "Book Fair",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-05",
+              "time": "10:15 AM",
+              "place": "library",
+              "evidence": {
+                "start": {
+                  "m": "email:off-1",
+                  "q": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+                },
+                "time": {
+                  "m": "email:off-1",
+                  "q": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+                },
+                "place": {"m": "email:off-1", "q": "in the library"},
+                "kid": {"m": "email:off-1", "q": "Ava's class"}
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "pic",
+              "action": "new",
+              "kind": "event",
+              "title": "Picture Day",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-06",
+              "time": "9:00 AM",
+              "evidence": {
+                "start": {"m": "email:off-2", "q": "Ben's class has Picture Day on Friday, Nov 6 at 9:00 AM"},
+                "time": {"m": "email:off-2", "q": "Ben's class has Picture Day on Friday, Nov 6 at 9:00 AM"},
+                "kid": {"m": "email:off-2", "q": "Ben's class"}
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "bfair",
+          "title_has": "book fair",
+          "date": "2026-11-05",
+          "kid": "Ava",
+          "time_has": "10:15 AM",
+          "date_never": ["2026-11-09"],
+          "because": {
+            "email": "off-1",
+            "sentence": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+          }
+        },
+        {
+          "item": "pic",
+          "title_has": "picture day",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "time_has": "9:00 AM",
+          "because": {"email": "off-2", "sentence": "Ben's class has Picture Day on Friday, Nov 6 at 9:00 AM"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "emails": [
+        {
+          "id": "off-3",
+          "thread": "off-3",
+          "sent": "2026-10-28T09:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Picture Day update",
+          "body": "Picture Day has been rescheduled to Monday, Nov 9 because of the photographer's schedule."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:off-3", "decision": "items", "items": ["item:pic"]}],
+          "items": [
+            {
+              "ref": "item:pic",
+              "action": "update",
+              "start": "2026-11-09",
+              "evidence": {"start": {"m": "email:off-3", "q": "Picture Day has been rescheduled to Monday, Nov 9"}}
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "office_correction_moves_the_book_fair",
+            "why": "The model applies the office's Picture Day change to the Book Fair, because both came from the same address.",
+            "answer": {
+              "messages": [{"m": "email:off-3", "decision": "items", "items": ["item:bfair"]}],
+              "items": [
+                {
+                  "ref": "item:bfair",
+                  "action": "update",
+                  "start": "2026-11-09",
+                  "evidence": {"start": {"m": "email:off-3", "q": "Picture Day has been rescheduled to Monday, Nov 9"}}
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "bfair",
+                "title_has": "book fair",
+                "date": "2026-11-05",
+                "kid": "Ava",
+                "time_has": "10:15 AM",
+                "date_never": ["2026-11-09"],
+                "because": {
+                  "email": "off-1",
+                  "sentence": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "bfair",
+          "title_has": "book fair",
+          "date": "2026-11-05",
+          "kid": "Ava",
+          "time_has": "10:15 AM",
+          "date_never": ["2026-11-09"],
+          "because": {
+            "email": "off-1",
+            "sentence": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+          }
+        },
+        {
+          "item": "pic",
+          "title_has": "picture day",
+          "date": "2026-11-09",
+          "kid": "Ben",
+          "time_has": "9:00 AM",
+          "because": {"email": "off-3", "sentence": "Picture Day has been rescheduled to Monday, Nov 9"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-01T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "bfair",
+          "title_has": "book fair",
+          "date": "2026-11-05",
+          "kid": "Ava",
+          "time_has": "10:15 AM",
+          "date_never": ["2026-11-09"],
+          "because": {
+            "email": "off-1",
+            "sentence": "Ava's class visits the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+          }
+        },
+        {
+          "item": "pic",
+          "title_has": "picture day",
+          "date": "2026-11-09",
+          "kid": "Ben",
+          "time_has": "9:00 AM",
+          "because": {"email": "off-3", "sentence": "Picture Day has been rescheduled to Monday, Nov 9"}
+        }
+      ]
+    }
+  ]
+}

@@ -43,12 +43,13 @@ Pure: no network, no database, no model call. Fail-open to an explicit
 
 from __future__ import annotations
 
+import os
 import html as _htmllib
 import re
 from datetime import date, datetime, timedelta
 from typing import Iterable, List, Optional
 
-STANDARD_VERSION = '2026-09-27.1'
+STANDARD_VERSION = '2026-10-05.1'
 
 # Score weights. A hard rule is one a parent would notice and object to;
 # a soft rule makes the letter worse without making it wrong.
@@ -108,8 +109,19 @@ RULES = {
     'evening_is_about_tomorrow': (True, "An evening letter never lists "
                                         "something from earlier today as "
                                         "still to come."),
-    'todo_is_a_task': (False, "A to-do is one thing to do with a finish "
-                              "line. Not a standing rule, not a hedge."),
+    'already_happened': (True, "Nothing with a clock time earlier than the "
+                               "hour the letter lands, whatever the hour."),
+    'change_leads': (True, "A cancellation, closure or schedule change in "
+                           "the next week is the first row and the "
+                           "subject."),
+    'todo_is_a_task': (False, "A to-do is one specific thing this family "
+                              "must do, with a finish line. A general ask, "
+                              "a soft reminder, a rule or a don't is not "
+                              "one. The AI reading the email decides; this "
+                              "pattern check is a soft backstop."),
+    'short_todo_list': (False, "The To do list shows the five most urgent. "
+                               "More only when they are due today or "
+                               "tomorrow."),
     # Craft
     'clean_titles': (True, "Every title is a whole, readable phrase: no "
                            "code, no cut-off sentence."),
@@ -401,10 +413,19 @@ def parse(html: str, sent_at: Optional[datetime] = None,
         'rows': visible,
         'hidden_rows': [r for r in rows if r['in_hidden_footer']],
         'body_text': body_text,
-        # The "what changed" snapshot comment never rides to Gmail
-        # (letter_fit.mailed_html strips it), so it is not counted.
-        'bytes': len(_SNAPSHOT_RE.sub('', raw).encode('utf-8')),
+        # Measured on what Gmail receives: letter_fit.mailed_html strips the
+        # "what changed" snapshot comment and the invisible row-origin tags.
+        'bytes': _mailed_size(raw),
     }
+
+
+def _mailed_size(raw: str) -> int:
+    """Bytes Gmail receives for this HTML (see letter_fit.mailed_bytes)."""
+    try:
+        import letter_fit
+        return letter_fit.mailed_bytes(raw)
+    except Exception:  # noqa: BLE001
+        return len(_SNAPSHOT_RE.sub('', raw or '').encode('utf-8'))
 
 
 # ---------------------------------------------------------------------------
@@ -532,12 +553,11 @@ def _kid_names_for(roster, letter) -> List[str]:
 
 
 def _org_names_for(roster) -> List[str]:
-    out = []
-    for c in _roster_children(roster):
-        s = str(c.get('school') or '').strip()
-        if s and s not in out:
-            out.append(s)
-    return out
+    """The registered schools, with which kid attends which, so a kid-named
+    row and the school-named row about the same day can be proved one fact
+    (row_hygiene.OrgNames)."""
+    import row_hygiene as rh
+    return rh.org_names_from_children(_roster_children(roster))
 
 
 # Words that say what kind of day or thing it is, not which one. Two rows
@@ -569,10 +589,15 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
         return False
     if bool(a.get('end_date')) != bool(b.get('end_date')):
         return False
-    ta = rh.significant_tokens(rh.strip_org_prefix(
-        str(a.get('title') or a.get('task') or ''), org_names), kid_names, org_names)
-    tb = rh.significant_tokens(rh.strip_org_prefix(
-        str(b.get('title') or b.get('task') or ''), org_names), kid_names, org_names)
+    # The same spelling and kid-name rules the comparator reads with, so
+    # the two never disagree on "make-up" / "makeup" or "Charlie:".
+    title_a, title_b = rh.spelled_alike(
+        rh.without_kid_prefix(str(a.get('title') or a.get('task') or ''), kid_names),
+        rh.without_kid_prefix(str(b.get('title') or b.get('task') or ''), kid_names))
+    ta = rh.significant_tokens(rh.strip_org_prefix(title_a, org_names),
+                               kid_names, org_names)
+    tb = rh.significant_tokens(rh.strip_org_prefix(title_b, org_names),
+                               kid_names, org_names)
     # A different number is a different thing: Game 1 / Game 6, Week 2 /
     # Week 3, row 01 / row 29.
     def _numbers(r):
@@ -584,7 +609,26 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
         return False
     if ta and ta == tb:
         return True
-    return len((ta & tb) - _GENERIC_TOKENS) >= 2
+    if len((ta & tb) - _GENERIC_TOKENS) >= 2:
+        return True
+    clock_a, clock_b = rh.row_clock(a), rh.row_clock(b)
+    if (clock_a and clock_a == clock_b and rh.org_prefix(title_a)
+            and rh.org_prefix(title_a) == rh.org_prefix(title_b)
+            and (ta <= tb or tb <= ta) and abs(len(ta) - len(tb)) <= 2):
+        # The same organisation, the same clock, and one title wholly
+        # inside the other once the organisation and the kid's name are
+        # set aside, even when that leaves nothing: "Greenwich Pediatric
+        # Dental: Oliver" / "Greenwich Pediatric Dental: Oliver's
+        # appointment" (Becky Katz Davis, Resend HTML 2026-10-03).
+        return True
+    if bool(rh.org_prefix(title_a)) != bool(rh.org_prefix(title_b)):
+        # One side names who it is with before the colon and the other
+        # says it after ("Dr. Joshua Korth: meeting with Charlie" /
+        # "Charlie meeting with Dr. Korth"): read both whole.
+        fa = rh.significant_tokens(title_a, kid_names, org_names)
+        fb = rh.significant_tokens(title_b, kid_names, org_names)
+        return len((fa & fb) - _GENERIC_TOKENS) >= 2
+    return False
 
 
 def check_one_fact_one_row(letter, roster) -> list:
@@ -640,6 +684,14 @@ def check_canceled_replaces_live(letter, roster) -> list:
 
 
 def check_todo_under_its_event(letter, roster) -> list:
+    # Under the bottom-list layout (founder 2026-09-29) every real ask sits in
+    # To do after the last event on purpose; standing apart is the design.
+    try:
+        import todo_cap
+        if todo_cap.layout_v2_enabled():
+            return []
+    except Exception:  # noqa: BLE001
+        pass
     try:
         import event_context as ec
     except Exception:  # noqa: BLE001
@@ -717,6 +769,12 @@ def check_right_day_heading(letter, roster) -> list:
             continue
         if r['kind'] == 'action' and d <= day + timedelta(days=want):
             continue   # an overdue or due-today to-do belongs in Today
+        # A break that started earlier and is still running on the heading's
+        # day belongs under it (Hamilton's Fall Break, Sep 28 to Oct 2, under
+        # Today on Oct 1; the renderer files it there since 2026-09-30).
+        target = (day + timedelta(days=want)).isoformat()
+        if r.get('end_date') and r['date'] <= target <= r['end_date']:
+            continue
         if d != day + timedelta(days=want):
             out.append(_f('right_day_heading', "'%s' (%s) sits under %s"
                           % (r['title'][:70], r['day_label'], r['section']), r))
@@ -930,9 +988,7 @@ def _clock_hour(text: str):
 EVENING_FROM_HOUR = 15
 
 
-def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
-    if local_hour is None or local_hour < EVENING_FROM_HOUR:
-        return []
+def _today_events(letter):
     day = letter['letter_day']
     if not day:
         return []
@@ -940,35 +996,231 @@ def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
     for r in letter['rows']:
         if r['kind'] != 'event' or r['nested'] or r['date'] != day.isoformat():
             continue
+        if r['in_hidden_footer']:
+            continue
         if (r['subhead'] or '').lower().startswith('prepare'):
             continue
+        out.append(r)
+    return out
+
+
+def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
+    """An evening letter (3pm or later on the family's clock) is about
+    tonight and tomorrow: an all-day row for today has already happened.
+    A row with a clock time is judged by `check_already_happened`, at any
+    hour."""
+    if local_hour is None or local_hour < EVENING_FROM_HOUR:
+        return []
+    day = letter['letter_day']
+    out = []
+    for r in _today_events(letter):
+        if _clock_hour(r['time']) is not None:
+            continue
+        if not r.get('end_date') or r['end_date'] <= day.isoformat():
+            out.append(_f('evening_is_about_tomorrow',
+                          "all-day '%s' from today in an evening letter"
+                          % r['title'][:70], r))
+    return out
+
+
+# Founder 2026-10-05: "A noon or evening digest can't have items from
+# earlier in the day." The letter lands at `local_hour`. ONE reference
+# clock for the send-time check and the nightly grader (Astra's review,
+# 2026-10-04, finding 2: the two checks used different allowances): the
+# family's own send slot when the letter lands within SLOT_SNAP_HOURS after
+# it, so a 7:00 letter that lands at 7:40 still keeps its 7:00 drop-off;
+# otherwise the landing hour itself. Against that clock the grace is
+# fifteen minutes (`GRACE_WITH_SLOT_HOURS`, the same 15 the evening rule
+# uses). A caller that cannot name the slots (an old grade with only a
+# landing hour) gets the wider `ALREADY_HAPPENED_GRACE_HOURS`, because a
+# 7:00 slot letter landing at 7:20 must not fail on its own 7:00 row.
+SLOT_SNAP_HOURS = 2.0
+GRACE_WITH_SLOT_HOURS = 0.25
+ALREADY_HAPPENED_GRACE_HOURS = 0.75
+
+
+def parse_slots(digest_time) -> list:
+    """'07:00,19:00' -> [(7, 0), (19, 0)]. Unreadable parts are skipped.
+    An empty or missing value is the 07:00 default the scheduler itself
+    uses (digest_recovery.slot_times), so a family with no saved time is
+    judged the same way it is sent."""
+    out = []
+    for part in str(digest_time or '07:00').split(','):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            hh, mm = (int(p) for p in part.split(':')[:2])
+        except (TypeError, ValueError):
+            continue
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            out.append((hh, mm))
+    return out
+
+
+def reference_hour(local_hour, slots=None):
+    """The clock a today row is judged against: the latest slot at or
+    before `local_hour` when the letter lands within SLOT_SNAP_HOURS after
+    it, else `local_hour`. Slots are (hour, minute) pairs. Pure."""
+    if local_hour is None:
+        return None
+    best = None
+    for slot in slots or []:
+        try:
+            hh, mm = slot
+            at = int(hh) + int(mm) / 60.0
+        except (TypeError, ValueError):
+            continue
+        if 0 <= local_hour - at <= SLOT_SNAP_HOURS and (best is None or at > best):
+            best = at
+    return best if best is not None else float(local_hour)
+
+
+def grace_hours(slots=None) -> float:
+    """Fifteen minutes against a known slot; the wider allowance when the
+    caller could not name the family's slots."""
+    return GRACE_WITH_SLOT_HOURS if slots else ALREADY_HAPPENED_GRACE_HOURS
+
+
+def check_already_happened(letter, roster, local_hour=None, slots=None) -> list:
+    if local_hour is None:
+        return []
+    ref = reference_hour(local_hour, slots)
+    grace = grace_hours(slots)
+    out = []
+    for r in _today_events(letter):
         start = _clock_hour(r['time'])
         if start is None:
-            if not r.get('end_date') or r['end_date'] <= day.isoformat():
-                out.append(_f('evening_is_about_tomorrow',
-                              "all-day '%s' from today in an evening letter"
-                              % r['title'][:70], r))
-        elif start + 0.25 < local_hour:
-            out.append(_f('evening_is_about_tomorrow',
-                          "'%s' at %s already happened"
+            continue
+        if start + grace < ref:
+            out.append(_f('already_happened', "'%s' at %s already happened"
                           % (r['title'][:70], r['time']), r))
     return out
 
 
+def _change_rows(letter):
+    """Visible event rows, in letter order, as the dicts
+    `schedule_change_lead` reads."""
+    rows = []
+    for r in letter['rows']:
+        if r['kind'] != 'event' or r['nested'] or r['in_hidden_footer']:
+            continue
+        rows.append({'title': r['title'], 'description': r['description'],
+                     'date': r['date'], 'time': r['time'],
+                     'end_date': r.get('end_date') or '', '_row': r})
+    return rows
+
+
+def check_change_leads(letter, roster, subject='', local_hour=None) -> list:
+    """Founder 2026-10-01 (Jen Himmel): anything canceled or changed is the
+    subject and the first thing in the letter. The lead is picked by the
+    same module the renderer uses, so the grader and the letter cannot
+    disagree about what counts as a change."""
+    day = letter['letter_day']
+    if not day:
+        return []
+    try:
+        import schedule_change_lead as _scl
+    except Exception:  # noqa: BLE001
+        return []
+    rows = _change_rows(letter)
+    evening = local_hour is not None and local_hour >= EVENING_FROM_HOUR
+    try:
+        lead = _scl.subject_lead(rows, day, skip_today=evening)
+    except Exception:  # noqa: BLE001
+        return []
+    if not lead:
+        return []
+    out = []
+    need = _sig(lead)
+    got = _sig(_subject_item(subject))
+    if need and len(need & got) < max(1, (len(need) + 1) // 2):
+        out.append({'rule': 'change_leads', 'hard': True, 'lead': lead,
+                    'detail': "subject does not name the change '%s'"
+                    % lead[:70], 'row': None})
+    first = rows[0] if rows else None
+    if first is not None and not _scl.is_schedule_change(first, 'event',
+                                                         rows):
+        out.append(_f('change_leads', "'%s' is above the change '%s'"
+                      % (first['title'][:60], lead[:60]), first['_row']))
+    return out
+
+
+# A hedge, a standing rule, or a prohibition. Alix 2026-10-05: "it's the
+# nature of that to do. A soft 'not to bring something' is not a to do."
 _NOT_A_TASK_RE = re.compile(
     r"(\bif (you )?(have not|haven'?t|not) already\b|\bif not already\b|"
-    r"^\s*(stop|keep|always|never|continue|remember that|note that|"
-    r"be aware|avoid|don'?t)\b|\bwhen (emailing|writing|replying|contacting)\b|"
+    r"^\s*(please\s+)?(stop|keep|always|never|continue|remember that|note that|"
+    r"be aware|avoid|refrain from|no need to|don'?t|do not)\b|"
+    r"\b(not|never) to (bring|send|pack|wear|carry|use|share)\b|"
+    r"\bshould(n'?t| not| never)\b|"
+    r"\b(leave|keep)\b[^.]{0,30}\bat home\b|"
+    r"^\s*no\s+(fidget|toys?|phones?|cell ?phones?|electronics|devices|nuts?|"
+    r"peanuts?|gum|candy|snacks|outside food|glass|balls?|trading cards|slime|"
+    r"screens?|ipads?|tablets?)\b|"
+    r"\bwhen (emailing|writing|replying|contacting)\b|"
     r"\bgoing forward\b|\bfrom now on\b)", re.I)
+_DONT_FORGET_RE = re.compile(r"^\s*(please\s+)?(do not|don'?t) forget\b", re.I)
 
 
 def check_todo_is_a_task(letter, roster) -> list:
+    try:
+        import standing_guidance as _sg
+    except Exception:  # noqa: BLE001
+        _sg = None
     out = []
     for r in letter['rows']:
-        if r['kind'] == 'action' and _NOT_A_TASK_RE.search(r['title']):
+        if r['kind'] != 'action' or r['in_hidden_footer']:
+            continue
+        standing = False
+        if _sg is not None and not r['date']:
+            try:
+                standing = _sg.is_standing_guidance(r['title'],
+                                                    r['description'])
+            except Exception:  # noqa: BLE001
+                standing = False
+        if standing:
+            out.append(_f('todo_is_a_task', "'%s' is an everyday rule, not "
+                          "a to-do" % r['title'][:70], r))
+            continue
+        # A real ask phrased as a negative ("Don't forget to pay the fee",
+        # "Do not miss the form deadline") is still a task.
+        real_ask = False
+        if _sg is not None:
+            try:
+                real_ask = bool(_sg._REAL_ASK_RE.search(r['title']))
+            except Exception:  # noqa: BLE001
+                real_ask = False
+        if _DONT_FORGET_RE.match(r['title']) or real_ask:
+            continue
+        if _NOT_A_TASK_RE.search(r['title']):
             out.append(_f('todo_is_a_task', "'%s' is not a task"
                           % r['title'][:70], r))
     return out
+
+
+def check_short_todo_list(letter, roster) -> list:
+    """Founder 2026-09-28: "Show only the five most urgent, period." A
+    sixth row is fine only when it is due today or tomorrow."""
+    try:
+        import todo_cap
+        cap = todo_cap.cap_count()
+    except Exception:  # noqa: BLE001
+        cap = 5
+    day = letter['letter_day']
+    todo = [r for r in letter['rows']
+            if not r['in_hidden_footer'] and not r['nested']
+            and (r['section'] or '').strip().lower().startswith('to do')]
+    if len(todo) <= cap:
+        return []
+    tomorrow = (day + timedelta(days=1)).isoformat() if day else ''
+    later = [r for r in todo if not (r['date'] and tomorrow
+                                     and r['date'] <= tomorrow)]
+    extra = len(todo) - cap
+    if extra <= 0 or not later:
+        return []
+    return [_f('short_todo_list', "To do lists %d; the limit is %d"
+               % (len(todo), cap))]
 
 
 def check_clean_titles(letter, roster) -> list:
@@ -1028,6 +1280,7 @@ _CHECKS = (
     ('preheader_in_body', check_preheader_in_body),
     ('canceled_has_its_day', check_canceled_has_its_day),
     ('todo_is_a_task', check_todo_is_a_task),
+    ('short_todo_list', check_short_todo_list),
     ('clean_titles', check_clean_titles),
     ('has_source', check_has_source),
 )
@@ -1047,7 +1300,8 @@ def score_findings(findings: list) -> int:
 def grade(html: str, subject: str = '', roster=None,
           sent_at: Optional[datetime] = None,
           letter_day: Optional[date] = None,
-          local_hour: Optional[float] = None) -> dict:
+          local_hour: Optional[float] = None,
+          slots=None) -> dict:
     """Grade one finished letter against the standard."""
     try:
         letter = parse(html, sent_at=sent_at, letter_day=letter_day)
@@ -1069,6 +1323,8 @@ def grade(html: str, subject: str = '', roster=None,
         findings += check_subject_in_body(letter, roster, subject)
         findings += check_never_says_clear(letter, roster, subject)
         findings += check_evening_is_about_tomorrow(letter, roster, local_hour)
+        findings += check_already_happened(letter, roster, local_hour, slots)
+        findings += check_change_leads(letter, roster, subject, local_hour)
         findings += check_highlights_are_real(letter, roster, local_hour)
     hard = sum(1 for f in findings if f['hard'])
     return {
@@ -1098,7 +1354,7 @@ def grade(html: str, subject: str = '', roster=None,
 
 REMOVE_RULES = ('nothing_past', 'canceled_replaces_live',
                 'canceled_has_its_day', 'one_fact_one_row',
-                'evening_is_about_tomorrow')
+                'evening_is_about_tomorrow', 'already_happened')
 BLANK_PILL_RULES = ('kid_pill_is_registered', 'kid_pill_matches_words')
 
 _SECTION_BLOCK_RE = re.compile(
@@ -1179,7 +1435,7 @@ def _clean_orphan_headings(html: str) -> str:
     cut = []
     for i, m in enumerate(marks):
         name = _text(m.group(1)).lower()
-        if name in ('before you head out', 'worth knowing'):
+        if name in ('before you head out', 'worth knowing', 'already done'):
             continue
         end = marks[i + 1].start() if i + 1 < len(marks) else len(html)
         if html.find(_ROW_OPEN, m.end(), end) < 0:
@@ -1303,7 +1559,8 @@ def repair(html: str, subject: str, findings: list, roster=None,
             if not target.get('span'):
                 continue
             if _has_children(rows, target['idx']):
-                if f['rule'] not in ('nothing_past', 'evening_is_about_tomorrow'):
+                if f['rule'] not in ('nothing_past', 'evening_is_about_tomorrow',
+                                     'already_happened'):
                     continue
                 if _block_span(html, rows, target['idx']) is None:
                     continue
@@ -1366,7 +1623,13 @@ def repair(html: str, subject: str, findings: list, roster=None,
     rules |= {f['rule'] for f in check_preheader_in_body(fixed, roster)}
     rules |= {f['rule'] for f in check_subject_in_body(fixed, roster, subject)}
     lead = _lead_title(fixed)
-    if 'subject_in_body' in rules and lead:
+    change = next((f.get('lead') for f in findings
+                   if f.get('rule') == 'change_leads' and f.get('lead')), '')
+    if change:
+        stamp = _SUBJECT_DATE_RE.search(subject or '')
+        new_subject = 'DailyNest: %s%s' % (change, stamp.group(0) if stamp else '')
+        actions.append('subject now leads with the change "%s"' % change[:60])
+    elif 'subject_in_body' in rules and lead:
         stamp = _SUBJECT_DATE_RE.search(subject or '')
         new_subject = 'DailyNest: %s%s' % (lead, stamp.group(0) if stamp else '')
         actions.append('subject now names "%s"' % lead[:60])
@@ -1379,14 +1642,14 @@ def repair(html: str, subject: str, findings: list, roster=None,
 
 
 def enforce(html: str, subject: str = '', roster=None, sent_at=None,
-            letter_day=None, local_hour=None):
+            letter_day=None, local_hour=None, slots=None):
     """Grade, repair what the rules know how to repair, grade again.
 
     Returns ``(html, subject, before, after, actions)``. The repaired
     letter is used only when it breaks fewer hard rules and still has
     rows; otherwise the original comes back untouched with after=None."""
     before = grade(html, subject, roster, sent_at=sent_at,
-                   letter_day=letter_day, local_hour=local_hour)
+                   letter_day=letter_day, local_hour=local_hour, slots=slots)
     if before['passes']:
         return html, subject, before, None, []
     try:
@@ -1398,7 +1661,7 @@ def enforce(html: str, subject: str = '', roster=None, sent_at=None,
     if not actions:
         return html, subject, before, None, []
     after = grade(new_html, new_subject, roster, sent_at=sent_at,
-                  letter_day=letter_day, local_hour=local_hour)
+                  letter_day=letter_day, local_hour=local_hour, slots=slots)
     if after['rows'] and after['hard'] < before['hard']:
         return new_html, new_subject, before, after, actions
     return html, subject, before, None, []
@@ -1448,7 +1711,287 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
                 if rh.is_curated(keep):
                     continue
                 keep, gone = gone, keep
+            # "Mason: picture day" folded into the school's own
+            # "PS 267: Picture Day": the survivor keeps the kid the other
+            # row named (Jordan Kafenbaum 2026-10-04), the detail sentences
+            # only the other row had ("Light blue background"), and the
+            # other row's own words as the evidence the kid-tag rule needs
+            # to keep that name on the pill.
+            rh.absorb_twin(keep, gone, kind, org_names=org_names)
             dropped_ids.add(id(gone))
             pairs.append((gone, keep))
     kept = [r for r in (rows or []) if id(r) not in dropped_ids]
     return kept, pairs
+
+
+def fold_undated_into_dated(events, kid_names=(), org_names=()):
+    """An undated event that is the same fact as a dated row folds into the
+    dated row (founder 2026-10-06: "we should know those dates"). The
+    comparator is ``row_hygiene.undated_twin_of_dated``; the dated row stays
+    and takes the longer description (``absorb_twin``). ONE dated twin
+    only: if more than one dated row qualifies (two days, or two same-day
+    meetings at different times) the occurrence is ambiguous and the
+    undated row is left alone (it prints under "Also mentioned", never
+    dropped). Returns ``(events, [(gone, kept)])``."""
+    import row_hygiene as rh
+    events = list(events or [])
+    # A published-calendar row is never the survivor here: it is a day of
+    # one school's calendar, and whether an undated closure belongs to it is
+    # decided by school (fold_undated_closure_into_calendar), not by words.
+    dated = [e for e in events
+             if isinstance(e, dict) and rh.row_date(e, 'event')
+             and not rh.is_published_calendar_row(e)]
+    undated = [e for e in events
+               if isinstance(e, dict) and not rh.row_date(e, 'event')
+               and not rh.is_curated(e)]
+    if not dated or not undated:
+        return events, []
+    gone, pairs = set(), []
+    for row in undated:
+        twins = [d for d in dated
+                 if rh.undated_twin_of_dated(row, d, 'event', kid_names,
+                                             org_names)]
+        if len(twins) != 1:
+            continue
+        rh.absorb_twin(twins[0], row, 'event', org_names=org_names)
+        gone.add(id(row))
+        pairs.append((row, twins[0]))
+    return [e for e in events if id(e) not in gone], pairs
+
+
+def _closure_title(row):
+    """The row's title with the closure words the published calendar's own
+    titles carry; a title that only says it in its detail line ("Fall
+    Recess", detail "School closed through 11/29") is read as closed."""
+    import school_calendar as sc
+    title = str((row or {}).get('title') or '').strip()
+    if sc._PUBLISHED_CLOSURE_RE.search(title):
+        return title
+    detail = str((row or {}).get('description') or '').strip()
+    if detail and sc._PUBLISHED_CLOSURE_RE.search(detail):
+        return title + ' - school closed'
+    return title
+
+
+def _calendar_key_of(row):
+    return (row.get('_school_calendar_key') or row.get('school_calendar_key')
+            or row.get('school_key') or '')
+
+
+def _calendar_name_of(row):
+    return str(row.get('school_name') or row.get('location') or '').strip()
+
+
+def _roster_school_keys(row, children):
+    """The school keys of the kids a row names; every registered school
+    when it names none."""
+    import school_calendar as sc
+    from row_hygiene import kid_set
+    named = kid_set(str((row or {}).get('child') or ''))
+    keys, every = set(), set()
+    for child in children or []:
+        key = sc.school_key(str((child or {}).get('school') or ''))
+        if not key:
+            continue
+        every.add(key)
+        first = str((child or {}).get('name') or '').strip().lower().split()
+        if first and first[0] in named:
+            keys.add(key)
+    return keys or every
+
+
+# The neutral group at the end of the events for a row nothing proves a day
+# for (never "Date to confirm", never under a time heading).
+ALSO_MENTIONED_HEADING = 'Also mentioned'
+
+_END_CUES = ('through', 'thru', 'until', 'till', 'to')
+
+
+def _stated_last_days(row, anchor_day):
+    """The last day(s) an undated row already states for itself: its own
+    ``end_date``, and any end its title or detail gives ("closed through
+    11/29", "Nov 25-29"), read with ``date_reader`` only. ``anchor_day``
+    (the calendar candidate's first day) settles a year-less date. Empty
+    when the row states no end."""
+    import date_reader
+    out = set()
+    own = str((row or {}).get('end_date') or '').strip()[:10]
+    if own:
+        out.add(own)
+    try:
+        anchor = date.fromisoformat(str(anchor_day)[:10])
+    except (TypeError, ValueError):
+        anchor = None
+    text = ' . '.join(str((row or {}).get(k) or '')
+                      for k in ('title', 'description'))
+    if not text.strip() or anchor is None:
+        return out
+    ranged = date_reader.parse_range(text, anchor=anchor)
+    if ranged:
+        out.add(ranged[1])
+    for hit in date_reader.find_dates(text, anchor=anchor):
+        before = text[:hit['start']].split()
+        if before and before[-1].lower().strip(',;:') in _END_CUES:
+            out.add(hit['date'])
+    return out
+
+
+def fold_undated_closure_into_calendar(events, calendar_rows, children=()):
+    """An undated school closure whose published-calendar row has dates.
+
+    "Fall Recess - school closed" with no day, detail "closed through 11/29",
+    beside the school's published calendar row Nov 25 to 29 (founder
+    2026-10-06). Reuses the calendar's own matching: ``school_calendar``'s
+    strict published-closure title test and its school identity helpers, no
+    word list of its own. Both rows have to be closures of the SAME school
+    (the calendar row's school is one of the kids' schools the row names, or
+    of every registered school when it names none) with agreeing kids, and
+    exactly one upcoming calendar span may match. Then:
+
+    - the calendar row is one of the letter's own ``events``: the undated
+      row folds into it and leaves;
+    - it is not (a stored calendar row read from the store): the undated
+      row takes the calendar's dates IN PLACE (same row object) and stays
+      one row.
+
+    A date is never guessed from the undated row's own words. A last day the
+    row already states (an ``end_date``, or "through Nov 29" read by
+    ``date_reader``) is a known partial date: the calendar span's last day
+    has to be that same day, or the row neither folds nor takes dates and
+    stays as it was. A row that folds into the letter's calendar row hands
+    over any detail that row does not already say (``absorb_twin``:
+    "Aftercare remains open until 6 PM"). Returns
+    ``(events, [(gone, kept)])``."""
+    import school_calendar as sc
+    import row_hygiene as rh
+    events = list(events or [])
+    org_names = rh.org_names_from_children(children)
+    pool = [c for c in calendar_rows or []
+            if isinstance(c, dict) and rh.row_date(c, 'event')]
+    undated = [e for e in events
+               if isinstance(e, dict) and not rh.row_date(e, 'event')
+               and not rh.is_curated(e)]
+    if not pool or not undated:
+        return events, []
+    gone, pairs = set(), []
+    for row in undated:
+        title = _closure_title(row)
+        if not sc._PUBLISHED_CLOSURE_RE.search(title):
+            continue
+        schools = _roster_school_keys(row, children)
+        if not schools:
+            continue
+        kids = rh.kid_set(str(row.get('child') or ''))
+        found = []
+        for cal in pool:
+            key = _calendar_key_of(cal)
+            if not key or sc.school_key(key) not in schools:
+                continue
+            if not sc._published_closure_titles_match(
+                    title, str(cal.get('title') or ''), _calendar_name_of(cal)):
+                continue
+            audience = cal.get('_school_calendar_children')
+            if kids and isinstance(audience, list) and audience:
+                if not kids <= rh.kid_set(','.join(audience)):
+                    continue
+            found.append(cal)
+        spans = {(rh.row_date(c, 'event'), str(c.get('end_date') or '')[:10])
+                 for c in found}
+        if len(spans) != 1:
+            continue
+        cal = found[0]
+        stated = _stated_last_days(row, rh.row_date(cal, 'event'))
+        cal_last = (str(cal.get('end_date') or '')[:10]
+                    or rh.row_date(cal, 'event'))
+        if stated and stated != {cal_last}:
+            # The row already says when it ends and the calendar says
+            # otherwise (11/29 against 11/27): neither is taken on faith.
+            continue
+        if any(cal is e for e in events):
+            rh.absorb_twin(cal, row, 'event', org_names=org_names)
+            gone.add(id(row))
+            pairs.append((row, cal))
+        else:
+            # Takes the calendar's dates in place (same row object, same
+            # place in the letter); nothing is guessed from its own words.
+            row['date'] = rh.row_date(cal, 'event')
+            end = str(cal.get('end_date') or '')[:10]
+            if end and end != row['date']:
+                row['end_date'] = end
+            row['_date_from_calendar'] = True
+    return [e for e in events if id(e) not in gone], pairs
+
+
+def undated_fold_enabled() -> bool:
+    """Kill switch UNDATED_FOLD, unset = ON for every family, `0` = the old
+    letter (undated events under "Date to confirm", never folded)."""
+    raw = str(os.environ.get('UNDATED_FOLD') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def one_fact_one_row(events, actions, kid_names=(), org_names=()):
+    """Every render-time "say it once" pass, in the order the one-brain
+    renderer runs them, on exactly the rows about to print. Returns
+    ``(events, actions, dropped_pairs)``, each pair ``(gone, kept)``.
+
+    ONE place, used by the renderer and by the answer key
+    (tests/test_letter_answer_key.py), so the key always tests what parents
+    get: a new pass added here is checked against every saved letter the
+    next time anyone changes the code."""
+    import row_hygiene as rh
+    events = list(events or [])
+    actions = list(actions or [])
+    events, canceled = rh.drop_canceled_originals(events, kid_names, org_names)
+    events, copies = rh.drop_calendar_copies(events, kid_names, org_names)
+    events, twin_spans = rh.drop_duplicate_calendar_spans(
+        events, kid_names, org_names)
+    events, span_days = rh.drop_days_inside_published_span(
+        events, kid_names, org_names)
+    events, stale_times = rh.drop_superseded_times(events, kid_names, org_names)
+    events, run_days = rh.merge_consecutive_closure_days(
+        events, kid_names, org_names)
+    # A break written one row per day is one span only now: the calendar's
+    # own copy of it can be recognised (family-50's "MEA, no school" beside
+    # "MEA - no school, Kid Zone closed" on the same two days).
+    events, late_copies = rh.drop_calendar_copies(events, kid_names, org_names)
+    dropped = (list(canceled) + list(copies) + list(twin_spans)
+               + list(span_days) + list(stale_times) + list(run_days)
+               + list(late_copies))
+    # An undated event that is the same fact as a dated row folds into the
+    # dated row (founder 2026-10-06: "we should know those dates").
+    try:
+        if undated_fold_enabled():
+            events, undated_twins = fold_undated_into_dated(
+                events, kid_names, org_names)
+            dropped += list(undated_twins)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] undated fold skipped (non-fatal): {e}')
+    try:
+        if enforce_enabled():
+            folded_events, ev_twins = fold_same_fact(
+                events, 'event', kid_names, org_names)
+            folded_actions, ac_twins = fold_same_fact(
+                actions, 'action', kid_names, org_names)
+            events, actions = folded_events, folded_actions
+            dropped += list(ev_twins) + list(ac_twins)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] standard fold skipped (non-fatal): {e}')
+    # The same row on more than one date (founder 2026-10-09): a weekly
+    # class prints once, a to-do written on two dates prints once, and the
+    # kept row says the other dates. Exact titles only.
+    try:
+        events, weekly = rh.collapse_weekly_series(events, kid_names, org_names)
+        actions, todo_dates = rh.fold_same_todo_dates(actions, kid_names, org_names)
+        dropped += list(weekly) + list(todo_dates)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] same-row-other-date fold skipped (non-fatal): {e}')
+    # Measurement only (row_origin.py): every row a pass above dropped
+    # leaves its origin on the row that replaced it. Idempotent, so a pass
+    # that already recorded it (absorb_twin) changes nothing here.
+    try:
+        import row_origin
+        for gone, kept in dropped:
+            row_origin.merge_origin(kept, gone)
+    except Exception:  # noqa: BLE001
+        pass
+    return events, actions, dropped

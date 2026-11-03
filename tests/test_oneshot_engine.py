@@ -1597,13 +1597,13 @@ def test_shadow_artifact_rejects_path_traversal(tmp_path, monkeypatch):
     assert len(listed) == 1
     assert listed[0]['source'] == 'beckykatzdavis@gmail.com'
     good = listed[0]['name']
-    assert oneshot_digest.resolve_shadow_artifact(good)
-    assert oneshot_digest.resolve_shadow_artifact('../etc/passwd') is None
-    assert oneshot_digest.resolve_shadow_artifact('/etc/passwd') is None
-    assert oneshot_digest.resolve_shadow_artifact('not-a-real.html') is None
+    assert oneshot_digest.read_shadow_artifact(good).endswith('<html>ok</html>')
+    assert oneshot_digest.read_shadow_artifact('../etc/passwd') is None
+    assert oneshot_digest.read_shadow_artifact('/etc/passwd') is None
+    assert oneshot_digest.read_shadow_artifact('not-a-real.html') is None
     evil = tmp_path / 'oneshot_shadows' / 'evil.html'
     evil.write_text('nope')
-    assert oneshot_digest.resolve_shadow_artifact('evil.html') is None
+    assert oneshot_digest.read_shadow_artifact('evil.html') is None
 
 
 

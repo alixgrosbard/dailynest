@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -276,7 +277,7 @@ def test_watchdog_timeout_alerts_when_retries_are_exhausted(tmp_path, monkeypatc
     uid = db.create_user(
         email='jenna.p.wood@gmail.com', google_id='g-jenna',
         display_name='Jenna')
-    with db._connection() as _c:
+    with neutral_session(db) as _c:
         for _days in (30, 15):
             _c.execute(
                 "INSERT INTO digest_history (user_id, email_count, "
@@ -285,7 +286,7 @@ def test_watchdog_timeout_alerts_when_retries_are_exhausted(tmp_path, monkeypatc
                 (uid,))
     job_id = db.create_digest_job(
         uid, trigger_source='catch_up', retry_count=1)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
             ((datetime.now(timezone.utc) - timedelta(minutes=30)
@@ -311,7 +312,7 @@ def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
     uid = db.create_user(
         email='jenna.p.wood@gmail.com', google_id='g-jenna2',
         display_name='Jenna')
-    with db._connection() as _c:
+    with neutral_session(db) as _c:
         for _days in (30, 15):
             _c.execute(
                 "INSERT INTO digest_history (user_id, email_count, "
@@ -320,7 +321,7 @@ def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
                 (uid,))
     job_id = db.create_digest_job(
         uid, trigger_source='catch_up', retry_count=1)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
             ((datetime.now(timezone.utc) - timedelta(minutes=30)

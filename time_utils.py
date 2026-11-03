@@ -120,3 +120,27 @@ def user_local_as_of_enabled():
     return (os.environ.get('USER_LOCAL_AS_OF', '') or '').strip().lower() in (
         '1', 'true', 'yes', 'on',
     )
+
+
+def as_naive_datetime(value):
+    """A stored timestamp as a naive datetime, or None when it cannot be read.
+
+    SQLite hands back the text it stored ('YYYY-MM-DD HH:MM:SS', optionally
+    with a fraction or an ISO 'T'); Postgres hands back a datetime. Callers
+    that used to `datetime.strptime(row['expires_at'], ...)` threw a TypeError
+    on Postgres and, with it swallowed, quietly treated the row as having no
+    expiry. One reader for both engines. An aware datetime is converted to
+    naive UTC."""
+    if value is None or value == '':
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip().replace('Z', '+00:00')
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(_timezone.utc).replace(tzinfo=None)
+    return parsed

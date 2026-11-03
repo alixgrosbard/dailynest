@@ -31,6 +31,8 @@ ALIX = 'alixgrosbard@gmail.com'
 
 @pytest.fixture(autouse=True)
 def _on(monkeypatch, tmp_path):
+    # The ledger and its claims live in app_state, i.e. this temp database.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path / 'letter_ledger'))
 
@@ -348,12 +350,14 @@ def test_rebuild_sets_the_old_ledger_aside_and_opens_a_fresh_one(tmp_path):
         render=lambda parsed: ('<html/>', '', 's'),
         shipped_html='', path=p)
     assert out['ok'] and out['mode'] == 'seed'
-    assert out['rebuilt_from'].startswith(p + '.rebuilt-' + DAY)
-    assert os.path.exists(out['rebuilt_from'])          # renamed, not deleted
+    import app_state
+    assert out['rebuilt_from'].startswith(
+        f'{e.LEDGER_REBUILT_KEY}:{e._path_suffix(p)}:{DAY}')
+    # set aside under a renamed key, not deleted
+    old_rows = json.loads(app_state.get(out['rebuilt_from']))['rows']
+    assert old_rows['r1']['title'] == 'Stale seed'
     fresh = e.load_state(ALIX, path=p)
     assert [r['title'] for r in e.open_entries(fresh)] == ['Homecoming']
-    old_rows = json.load(open(out['rebuilt_from']))['rows']
-    assert old_rows['r1']['title'] == 'Stale seed'
 
 
 def test_rebuild_with_nothing_saved_is_just_a_first_letter(tmp_path):

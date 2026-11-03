@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 import pytest
+from tests.neutral_db import session as neutral_session
 import pytz
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -69,7 +70,7 @@ def test_log_digest_without_subject_stays_null_and_is_skipped(tmp):
 def test_recent_subjects_respects_the_window(tmp):
     db, uid = _db_user(tmp)
     db.log_digest(1, 1, '<html>x</html>', user_id=uid, subject='Old subject')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_history SET sent_at = datetime('now', '-9 days') "
             "WHERE user_id = ?", (uid,))
@@ -109,7 +110,7 @@ def test_repeat_beyond_window_not_stamped(tmp, monkeypatch):
     db, uid = _db_user(tmp)
     quiet = 'DailyNest: Quiet day.'
     db.log_digest(1, 1, 'x', user_id=uid, subject=quiet)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_history SET sent_at = datetime('now', '-9 days') "
             "WHERE user_id = ?", (uid,))

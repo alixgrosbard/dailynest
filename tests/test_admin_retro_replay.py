@@ -23,6 +23,7 @@ import importlib
 import json
 import os
 import sqlite3
+from tests.neutral_db import connect_path as neutral_connect_path
 import sys
 import tempfile
 
@@ -160,7 +161,7 @@ def _by_id(bucket):
 
 
 def _snapshot(db_path):
-    with sqlite3.connect(db_path) as conn:
+    with neutral_connect_path(db_path) as conn:
         evs = conn.execute(
             "SELECT event_id, hidden_at, hidden_reason, dismissed_at, "
             "user_unhidden_at, child_name FROM pending_events "
@@ -378,6 +379,7 @@ def test_execute_is_refused_and_writes_nothing(client, admin_key, seeded_db):
     assert _snapshot(seeded_db) == before
 
 
+@pytest.mark.sqlite_only("traces SQL by patching database.sqlite3.connect, which only exists on the SQLite backend")
 def test_no_execute_code_path_exists_in_the_route(client, admin_key, seeded_db,
                                                   monkeypatch):
     """The report itself must not reach any write. Any UPDATE/DELETE/INSERT

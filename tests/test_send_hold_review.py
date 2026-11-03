@@ -29,11 +29,22 @@ from digest_sender import DigestSender
 from database import Database
 import send_hold_review as shr
 import pytest
+from tests.neutral_db import session as neutral_session
 
 
 @pytest.fixture(autouse=True)
 def _clean_doorbell_flag(monkeypatch):
     monkeypatch.delenv('AI_REVIEW_REPLACES_HOLD', raising=False)
+
+
+def _advance_reason(uid, extra=None):
+    """A parked snapshot the product would store after the ownership check."""
+    meta = {
+        'account_ownership': {'recipient': uid, 'rows': 0, 'owners': []},
+    }
+    if extra:
+        meta.update(extra)
+    return 'advance_snapshot|' + json.dumps(meta)
 
 
 def _sender_with_db(first=False):
@@ -158,7 +169,7 @@ def _terminal_sqlite_hold(tmp_path, created_at,
     hold_id = db.create_held_digest(
         uid, email, 'manual_review_hold', '<p>held</p>',
         recipients=json.dumps([email]), status='release_failed_empty')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             'UPDATE held_digests SET created_at = ? WHERE id = ?',
             (created_at, hold_id))
@@ -167,15 +178,16 @@ def _terminal_sqlite_hold(tmp_path, created_at,
 
 def _insert_later_history(db, uid, sent_at, *, message_id=None,
                           digest_state=None):
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         row = conn.execute(
             """INSERT INTO digest_history
                (user_id, sent_at, digest_content, digest_state,
                 resend_message_id)
-               VALUES (?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?)
+               RETURNING id""",
             (uid, sent_at, '<p>later</p>', digest_state, message_id),
         )
-        return row.lastrowid
+        return row.fetchone()[0]
 
 
 def test_terminal_hold_keeps_alert_for_later_shadow_or_no_send_history(
@@ -226,6 +238,7 @@ def test_terminal_hold_is_superseded_only_by_exact_delivered_receipt(
     assert db.get_held_digest(hold_id)['status'] == 'release_failed_empty'
 
 
+@pytest.mark.sqlite_only("stores offset-aware ISO text (-04:00 / +00:00) in timestamp columns; a SQLite TEXT column keeps the offset, a Postgres timestamp drops it")
 def test_terminal_hold_compares_delivery_offsets_in_utc(tmp_path):
     import web_server as ws
     db, uid, hold_id = _terminal_sqlite_hold(
@@ -240,7 +253,7 @@ def test_terminal_hold_compares_delivery_offsets_in_utc(tmp_path):
     # 16:00 UTC is exactly 12:00 ET, so it is not a later delivery.
     assert ws._terminal_hold_needs_alert(
         db, hold, now='2026-09-18T17:00:00+00:00') is True
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE email_events SET occurred_at = ? "
             "WHERE resend_event_id = 'evt-offset'",
@@ -281,7 +294,7 @@ def test_two_releasers_can_only_claim_and_send_one_snapshot(
     hold_id = db.create_held_digest(
         uid, 'hold@example.com', 'manual_review_hold', '<p>exact</p>',
         subject='Exact', recipients='["hold@example.com"]')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now','-2 hours') "
             "WHERE id = ?", (hold_id,))
@@ -370,9 +383,9 @@ def test_two_held_releases_send_machine_change_notice_only_once(
             '<!--dn-briefing-change:c1--><div>Changed</div></div>'
             '<!--dn-briefing-changes-end--><p>Normal event</p>'
             '<div data-dn-approved-schedule-note="1">Manual note</div>')
-    first = db.create_held_digest(uid, 'one@example.com', 'advance_snapshot|{}',
+    first = db.create_held_digest(uid, 'one@example.com', _advance_reason(uid),
                                   html, subject='First')
-    second = db.create_held_digest(uid, 'one@example.com', 'advance_snapshot|{}',
+    second = db.create_held_digest(uid, 'one@example.com', _advance_reason(uid),
                                    html, subject='Second')
     sent_html = []
     monkeypatch.setattr(email_service, 'send_email', lambda **kw:
@@ -396,7 +409,7 @@ def test_partial_recipient_retry_never_resends_the_successful_parent(
     db = Database(db_path=str(tmp_path / 'partial.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         subject='Exact', recipients='["one@example.com","two@example.com"]')
     calls = []
     secondary_attempts = {'count': 0}
@@ -418,7 +431,7 @@ def test_partial_recipient_retry_never_resends_the_successful_parent(
     assert first['primary_delivered'] is True
     assert first['released'] is False
     assert db.get_held_digest(hold_id)['status'] == 'released_partial'
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         assert conn.execute(
             'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] == 1
@@ -436,7 +449,7 @@ def test_partial_recipient_retry_never_resends_the_successful_parent(
     assert second['released'] is True
     assert db.get_held_digest(hold_id)['status'] == 'released'
     assert calls == ['one@example.com', 'two@example.com', 'two@example.com']
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         assert conn.execute(
             'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] == 1
@@ -449,14 +462,14 @@ def test_released_snapshot_history_is_idempotent_across_crash_retry(tmp_path):
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
         uid, 'one@example.com',
-        'advance_snapshot|{"email_count":4,"items_count":3}',
+        _advance_reason(uid, {'email_count': 4, 'items_count': 3}),
         '<p>exact</p>', subject='Exact')
     hold = db.get_held_digest(hold_id)
 
     assert ws._write_history_for_released_hold(db, hold) is True
     assert ws._write_history_for_released_hold(db, hold) is True
 
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         assert conn.execute(
             'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] == 1
@@ -476,7 +489,7 @@ def test_frozen_send_records_exact_provider_proof_for_delivered_baseline(
     })], '2026-09-09T01:00:00-04:00')
     frozen = embed_snapshot('<p>exact frozen bytes</p>', snapshot)
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', frozen,
+        uid, 'one@example.com', _advance_reason(uid), frozen,
         subject='Exact')
     monkeypatch.setattr(
         email_service, 'send_email', lambda **_k: {'id': 're-frozen-1'})
@@ -488,7 +501,7 @@ def test_frozen_send_records_exact_provider_proof_for_delivered_baseline(
     saved = json.loads(db.get_held_digest(hold_id)['delivery_state'])
     primary = saved['recipients']['one@example.com']
     assert primary['provider_message_id'] == 're-frozen-1'
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         history = conn.execute(
             'SELECT id, resend_message_id, sent_at FROM digest_history '
             'WHERE user_id = ?', (uid,)).fetchone()
@@ -508,7 +521,7 @@ def test_recovery_history_uses_saved_primary_receipt(tmp_path):
     db = Database(db_path=str(tmp_path / 'frozen-recovery.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>')
     sent_at = '2026-09-09T05:14:15+00:00'
     state = {
         'primary': 'one@example.com',
@@ -520,7 +533,7 @@ def test_recovery_history_uses_saved_primary_receipt(tmp_path):
 
     assert ws._write_history_for_released_hold(
         db, db.get_held_digest(hold_id), delivery_state=state) is True
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         history = conn.execute(
             'SELECT resend_message_id, sent_at FROM digest_history '
             'WHERE user_id = ?', (uid,)).fetchone()
@@ -537,7 +550,7 @@ def test_duplicate_block_without_provider_id_never_fabricates_proof(
     db = Database(db_path=str(tmp_path / 'frozen-unknown.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>')
 
     def duplicate(**_kwargs):
         raise email_service.ResendDuplicateBlockedError('already accepted')
@@ -549,7 +562,7 @@ def test_duplicate_block_without_provider_id_never_fabricates_proof(
     assert result['primary_delivered'] is True
     state = json.loads(db.get_held_digest(hold_id)['delivery_state'])
     assert 'provider_message_id' not in state['recipients']['one@example.com']
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         assert conn.execute(
             'SELECT resend_message_id FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] is None
@@ -562,7 +575,7 @@ def test_later_ordinary_delivery_beats_same_day_frozen_baseline(tmp_path):
     db = Database(db_path=str(tmp_path / 'mixed-history-order.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>frozen</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>frozen</p>')
     morning = build_snapshot([('event', {
         'event_id': 'morning', 'title': 'Morning', 'date': '2026-09-10',
     })], '2026-09-09T07:00:00-04:00')
@@ -573,24 +586,27 @@ def test_later_ordinary_delivery_beats_same_day_frozen_baseline(tmp_path):
     later = build_snapshot([('event', {
         'event_id': 'later', 'title': 'Later', 'date': '2026-09-11',
     })], '2026-09-09T15:00:00+00:00')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         cursor = conn.execute(
             """INSERT INTO digest_history
                (user_id, sent_at, digest_content, resend_message_id)
-               VALUES (?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?)
+               RETURNING id""",
             (uid, '2026-09-09 15:00:00', embed_snapshot('later', later),
              're-later'))
-        later_id = cursor.lastrowid
+        later_id = cursor.fetchone()[0]
     db.record_email_event('evt-morning', 'email.delivered',
                           resend_message_id='re-morning')
     db.record_email_event('evt-later', 'email.delivered',
                           resend_message_id='re-later')
 
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         frozen_stamp = conn.execute(
             'SELECT sent_at FROM digest_history WHERE resend_message_id = ?',
             ('re-morning',)).fetchone()[0]
-    assert frozen_stamp == '2026-09-09 11:00:00.000000'
+    # SQLite keeps the 6-digit fraction the writer normalised to; Postgres
+    # returns the timestamp without a zero fraction.
+    assert str(frozen_stamp).startswith('2026-09-09 11:00:00')
     assert later_id
     assert load_last_delivered_snapshot(db, uid)['items'][0]['identity'] == \
         'event:later'
@@ -604,7 +620,7 @@ def test_old_failed_recipient_is_not_retried_after_idempotency_safety_window(
     db = Database(db_path=str(tmp_path / 'old-failed.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         recipients='["one@example.com","two@example.com"]')
     assert db.transition_held_digest_status(
         hold_id, 'held', 'released_partial')
@@ -653,7 +669,7 @@ def test_terminal_secondary_never_stops_a_retryable_primary(
     db = Database(db_path=str(tmp_path / 'primary-still-retries.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         recipients='["one@example.com","two@example.com"]')
     state = {
         'version': 1, 'primary': 'one@example.com',
@@ -687,12 +703,12 @@ def test_stale_partial_claim_recovers_to_partial_not_held(tmp_path):
     db = Database(db_path=str(tmp_path / 'partial-recovery.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>')
     assert db.transition_held_digest_status(
         hold_id, 'held', 'released_partial')
     assert db.transition_held_digest_status(
         hold_id, 'released_partial', 'releasing_partial')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET release_claimed_at = "
             "datetime('now','-45 minutes') WHERE id = ?", (hold_id,))
@@ -710,7 +726,7 @@ def test_crash_after_primary_send_retries_only_the_pending_coparent(
     db = Database(db_path=str(tmp_path / 'primary-crash.db'))
     uid = db.create_user('one@example.com', 'g-one', 'One')
     hold_id = db.create_held_digest(
-        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        uid, 'one@example.com', _advance_reason(uid), '<p>exact</p>',
         subject='Exact',
         recipients='["one@example.com","two@example.com"]')
     state = {
@@ -732,7 +748,7 @@ def test_crash_after_primary_send_retries_only_the_pending_coparent(
     db.update_held_digest_delivery_state(hold_id, state)
     assert db.transition_held_digest_status(
         hold_id, 'held', 'releasing') is True
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET release_claimed_at = "
             "datetime('now','-45 minutes') WHERE id = ?", (hold_id,))
@@ -753,7 +769,7 @@ def test_crash_after_primary_send_retries_only_the_pending_coparent(
 
     assert sent == ['two@example.com']
     assert db.get_held_digest(hold_id)['status'] == 'released'
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         assert conn.execute(
             'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] == 1
@@ -769,7 +785,7 @@ def test_crash_after_coparent_send_retries_only_the_primary(
     uid = db.create_user('one@example.com', 'g-one', 'One')
     release_at = (
         datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
-    reason = 'advance_snapshot|' + json.dumps({'release_at': release_at})
+    reason = _advance_reason(uid, {'release_at': release_at})
     hold_id = db.create_held_digest(
         uid, 'one@example.com', reason,
         '<table data-dn-one-brain-row="1"><tr><td>Practice</td></tr></table>',
@@ -795,7 +811,7 @@ def test_crash_after_coparent_send_retries_only_the_primary(
     db.update_held_digest_delivery_state(hold_id, state)
     assert db.transition_held_digest_status(
         hold_id, 'held', 'releasing') is True
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET release_claimed_at = "
             "datetime('now','-45 minutes') WHERE id = ?", (hold_id,))
@@ -814,7 +830,7 @@ def test_crash_after_coparent_send_retries_only_the_primary(
 
     assert sent == ['one@example.com']
     assert db.get_held_digest(hold_id)['status'] == 'released'
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         assert conn.execute(
             'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
             (uid,)).fetchone()[0] == 1

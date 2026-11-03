@@ -82,7 +82,6 @@ written down, and under the live-only rule that auditor is measured
 against the deployed commit too.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -176,27 +175,38 @@ def deployed_commit():
 
 
 def state_path():
-    """Where the last-swept marker lives on the persistent disk."""
+    """Where the last-swept marker used to live on the persistent disk.
+
+    Read once, only to carry an old marker into the database; nothing here
+    writes it any more. `board_tidy` still keeps its own state file in the
+    same folder and finds the folder through this.
+    """
     db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
     root = os.path.dirname(db_path) or '/var/data'
     return os.path.join(root, STATE_FILENAME)
 
 
-def read_state(path=None):
+STATE_KEY = 'board_sweep:last_swept'
+
+
+def read_state():
     """The marker, or {} when there is none or it cannot be read.
 
     An unreadable marker means "we have not swept this deploy", which
-    costs one extra idempotent pass and never a missed one.
+    costs one extra idempotent pass and never a missed one. A marker
+    written to the old file before it moved into the database is carried
+    across the first time this runs.
     """
     try:
-        with open(path or state_path(), 'r') as fh:
-            got = json.load(fh)
+        import app_state
+        app_state.migrate_legacy_json_file(STATE_KEY, state_path())
+        got = app_state.get_json(STATE_KEY, {})
         return got if isinstance(got, dict) else {}
     except Exception:
         return {}
 
 
-def write_state(deployed, run_at, path=None, extra=None):
+def write_state(deployed, run_at, extra=None):
     """Record this deploy as swept. Failure is logged, never raised.
 
     A marker we could not write means the next tick sweeps again, which
@@ -204,13 +214,9 @@ def write_state(deployed, run_at, path=None, extra=None):
     """
     payload = {'last_swept_commit': deployed, 'last_run_at': run_at}
     payload.update(extra or {})
-    target = path or state_path()
     try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        tmp = target + '.tmp'
-        with open(tmp, 'w') as fh:
-            json.dump(payload, fh)
-        os.replace(tmp, target)
+        import app_state
+        app_state.set_json(STATE_KEY, payload)
         return True
     except Exception as e:
         print(f"[board-sweep] could not record the swept deploy: {e}")
@@ -387,17 +393,129 @@ def _ask_github(question, *args):
         return None
 
 
+# The deployed commit's whole history, read from GitHub once per deploy
+# when this checkout is shallow. {deployed sha: DeployIndex}. Before this,
+# every row cost one compare call (two with the revert guard) against a
+# 60-call budget, so the 2026-09-30 sweep placed ~30 of ~700 waiting rows
+# and logged "moved 1 ... left 697 alone".
+_DEPLOY_INDEX = {}
+
+
+class DeployIndex:
+    """Every commit reachable from one deployed commit, from GitHub.
+
+    A commit found here IS in the deploy. A commit missing from here is
+    provably NOT in the deploy only when the listing is `complete`
+    (it reached the root commit); otherwise a miss means "don't know".
+    """
+
+    def __init__(self, deployed, commits, complete):
+        self.deployed = (deployed or '').lower()
+        self.complete = bool(complete)
+        self.parent = {}
+        self.message = {}
+        self._by7 = {}
+        for sha, first, message in commits:
+            self.parent[sha] = first
+            self.message[sha] = message
+            self._by7.setdefault(sha[:7], []).append(sha)
+
+    def __len__(self):
+        return len(self.parent)
+
+    def matches(self, sha):
+        """Every full SHA in the deploy that `sha` (7-40 hex) could mean."""
+        sha = (sha or '').lower()
+        if len(sha) < 7:
+            return []
+        return [f for f in self._by7.get(sha[:7], []) if f.startswith(sha)]
+
+    def contains(self, sha):
+        """True / False / None (ambiguous prefix, or incomplete and absent)."""
+        found = self.matches(sha)
+        if len(found) == 1:
+            return True
+        if len(found) > 1:
+            return None
+        return False if self.complete else None
+
+    def revert_index(self):
+        index = {}
+        for sha, message in self.message.items():
+            for m in _REVERTS_RE.finditer(message or ''):
+                index.setdefault(m.group(1).lower(), sha)
+        return index
+
+    def pr_index(self):
+        """{pr: [sha, ...]} along the first-parent spine, like build_pr_index."""
+        index, seen, sha = {}, set(), self.deployed
+        while sha and sha in self.parent and sha not in seen:
+            seen.add(sha)
+            subject = (self.message.get(sha) or '').split('\n', 1)[0]
+            n = _pr_in_subject(subject)
+            if n is not None:
+                index.setdefault(n, []).append(sha)
+            sha = self.parent.get(sha)
+        return index
+
+
+def load_deploy_index(deployed):
+    """Read the deployed history from GitHub once; None if we cannot."""
+    deployed = (deployed or '').lower()
+    if not deployed:
+        return None
+    if deployed in _DEPLOY_INDEX:
+        return _DEPLOY_INDEX[deployed]
+    got = _ask_github('deploy_history', deployed)
+    if not got or not got.get('commits'):
+        return None
+    idx = DeployIndex(deployed, got['commits'], got.get('complete'))
+    if idx.matches(deployed) != [deployed]:
+        # The listing must start at the deploy itself, or it answers a
+        # different question.
+        return None
+    print(f"[board-sweep] read {len(idx)} commits of deploy history from "
+          f"GitHub in {got.get('pages')} pages, complete={idx.complete}"
+          + (f" ({got.get('why')})" if got.get('why') else ''))
+    if idx.complete:
+        _DEPLOY_INDEX.clear()
+        _DEPLOY_INDEX[deployed] = idx
+    return idx
+
+
+def _deploy_index(deployed):
+    return _DEPLOY_INDEX.get((deployed or '').lower())
+
+
 def is_ancestor_anywhere(sha, deployed, repo_dir=None):
-    """`is_ancestor`, then GitHub when this checkout cannot answer."""
+    """`is_ancestor`, then the deploy history, then GitHub's compare."""
     got = is_ancestor(sha, deployed, repo_dir=repo_dir)
     if got is not None:
         return got
+    idx = _deploy_index(deployed)
+    if idx is not None:
+        got = idx.contains(sha)
+        if got is not None:
+            return got
     return _ask_github('is_ancestor', sha, deployed)
 
 
 def sha_liveness(sha, deployed, repo_dir=None):
-    """'live' | 'not_live' | 'unknown' for one commit."""
-    got = is_ancestor_anywhere(sha, deployed, repo_dir=repo_dir)
+    """'live' | 'not_live' | 'missing' | 'unknown' for one commit.
+
+    'missing' is a commit the COMPLETE deployed history does not hold:
+    merged after this deploy, never on main, or not a real commit at all.
+    The row is left alone either way; the word tells a person to look.
+    """
+    got = is_ancestor(sha, deployed, repo_dir=repo_dir)
+    if got is None:
+        idx = _deploy_index(deployed)
+        if idx is not None:
+            got = idx.contains(sha)
+            if got is False:
+                return 'missing'
+        if got is None:
+            got = _ask_github('is_ancestor', sha, deployed)
     if got is True:
         return 'live'
     if got is False:
@@ -436,6 +554,11 @@ def build_revert_index(deployed, repo_dir=None):
     # a guard that cannot fire is worse than no guard, because the report
     # still reads as if it ran. Ask GitHub for the recent landings instead.
     if not index and _is_shallow(repo_dir):
+        idx = _deploy_index(deployed)
+        if idx is not None and idx.complete:
+            # The whole deployed history is already in hand: every revert,
+            # not just the last 200 landings, and no extra call.
+            return idx.revert_index()
         recent = _ask_github('recent_commits', deployed)
         for sha, message in (recent or []):
             for m in _REVERTS_RE.finditer(message or ''):
@@ -465,6 +588,11 @@ def reverted_in(sha, deployed, repo_dir=None, revert_index=None):
     if not sha or not deployed:
         return None
     full = resolve_commit(sha, repo_dir=repo_dir)
+    if not full:
+        idx = _deploy_index(deployed)
+        found = idx.matches(sha) if idx is not None else []
+        if len(found) == 1:
+            full = found[0]
     if not full:
         # The revert index is keyed by FULL sha, and a `Commit` field
         # usually carries a short one. Without this, a shallow checkout
@@ -517,13 +645,19 @@ def commit_field_verdict(text, deployed, repo_dir=None, revert_index=None):
     if not shas:
         return 'no_commit', 'no commit code recorded'
 
-    live, not_live, unknown = [], [], []
+    live, not_live, missing, unknown = [], [], [], []
     for sha in shas:
         got = sha_liveness(sha, deployed, repo_dir=repo_dir)
-        {'live': live, 'not_live': not_live, 'unknown': unknown}[got].append(sha)
+        {'live': live, 'not_live': not_live, 'missing': missing,
+         'unknown': unknown}[got].append(sha)
 
     if not_live:
         return 'not_live', f"not in the deploy yet: {', '.join(not_live)}"
+    if missing:
+        return 'not_in_history', (
+            f"not anywhere in the deployed history: {', '.join(missing)} "
+            f"(merged after this deploy, never on main, or not a real "
+            f"commit) — a person should check this row's Commit field")
     if unknown:
         return 'unknown', f"this checkout cannot resolve: {', '.join(unknown)}"
 
@@ -715,7 +849,18 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
                   'unknown and nothing can ever be flipped. Set GITHUB_TOKEN '
                   'on the web service.')
 
-    if not commit_exists(deployed, repo_dir=repo_dir):
+    # A shallow checkout cannot answer "is this commit in the deploy" for
+    # anything but the deploy itself. Read the whole deployed history from
+    # GitHub once, so every row and card is placed without a call each.
+    index = None
+    if result['history'] == 'shallow' or not commit_exists(
+            deployed, repo_dir=repo_dir):
+        index = load_deploy_index(deployed)
+    result['deploy_history'] = (
+        {'commits': len(index), 'complete': index.complete}
+        if index is not None else None)
+
+    if not commit_exists(deployed, repo_dir=repo_dir) and index is None:
         if not _ask_github('resolve_commit', deployed):
             result['reason'] = (f'this checkout cannot resolve the deployed '
                                 f'commit {deployed[:12]}')
@@ -726,12 +871,17 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
     # checked out from. No network, no branch ref, nothing that can go
     # stale between the deploy and this tick.
     live_index, why = build_pr_index(deployed, repo_dir=repo_dir)
+    if live_index is None and index is not None:
+        live_index = index.pr_index()
     if live_index is None:
         result['reason'] = f'could not read the deploy history ({why})'
         return result
     # On a one-commit checkout this index is legitimately EMPTY rather than
-    # unreadable, and every card then falls through to the GitHub lookup in
-    # `card_verdict`. That is the intended path, not a failure.
+    # unreadable. The deploy history read above fills it from the same
+    # first-parent spine; without that, every card falls through to the
+    # per-card GitHub lookup in `card_verdict`.
+    if not live_index and index is not None:
+        live_index = index.pr_index()
 
     # Best-effort colour only: it lets a card whose PR merged after this
     # deploy say so instead of reading as unplaceable. A failure here
@@ -833,6 +983,14 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
                 continue
         result['rows']['moved'].append(
             {'name': name, 'url': row.get('url'), 'why': detail})
+
+    # One line per kind of "left alone", so a backlog run reads as a list
+    # of what a person must look at, not 700 lines to scroll.
+    for board in ('cards', 'rows'):
+        counts = {}
+        for item in result[board]['left']:
+            counts[item['verdict']] = counts.get(item['verdict'], 0) + 1
+        result[board]['left_by_verdict'] = counts
 
     result['ok'] = not problems
     result['reason'] = '; '.join(problems) or None

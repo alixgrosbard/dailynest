@@ -796,7 +796,6 @@ def test_placeholder_is_not_a_gmail_source(source):
 
 
 def test_retained_forward_is_escaped_and_never_looked_up_in_gmail(client, sources, monkeypatch):
-    from database import Database
     db, uid, _, calls = sources
     change_source(db, 'first', 'fwd-source')
     received = []
@@ -806,7 +805,8 @@ def test_retained_forward_is_escaped_and_never_looked_up_in_gmail(client, source
             return {'user_id': uid, 'source_id': source, 'source_kind': 'forwarded_email',
                     'subject': 'Forwarded rehearsal', 'sender': 'school@example.com',
                     'body': 'Bring shoes. <script>unsafe()</script>', 'truncated': False}
-    monkeypatch.setattr(Database, 'get_submitted_source', retained, raising=False)
+    # type(db), not Database: on Postgres the app's database is a PostgresDatabase.
+    monkeypatch.setattr(type(db), 'get_submitted_source', retained, raising=False)
     response = client.get(path(item_url(uid)), follow_redirects=True)
     assert response.status_code == 200
     assert b'Forwarded rehearsal' in response.data
@@ -817,13 +817,12 @@ def test_retained_forward_is_escaped_and_never_looked_up_in_gmail(client, source
 
 
 def test_forward_lookup_is_exact_owner_and_missing_original_is_unavailable(client, sources, monkeypatch):
-    from database import Database
-    _, uid, _, calls = sources
+    db, uid, _, calls = sources
     received = []
     def retained(self, owner, source):
         received.append((owner, source))
         return None
-    monkeypatch.setattr(Database, 'get_submitted_source', retained, raising=False)
+    monkeypatch.setattr(type(db), 'get_submitted_source', retained, raising=False)
     response = client.get(path(signed_email_url('https://dailynest.io', uid, 'fwd-old')))
     assert response.status_code == 404
     assert received == [(uid, 'fwd-old')]

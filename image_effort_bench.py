@@ -1188,7 +1188,7 @@ def run(execute=False, arms=DEFAULT_ARMS, repeats=2, letter=False):
 
 def spawn(**kwargs):
     """Background daemon thread: run(execute=True, ...), then save one
-    JSON artifact to the shadow folder on disk. Fire-and-forget — the
+    JSON artifact to the report store (R2, or the shadow folder locally). Fire-and-forget — the
     caller (an admin route) returns immediately."""
 
     def _run():

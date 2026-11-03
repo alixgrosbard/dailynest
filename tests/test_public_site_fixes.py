@@ -100,7 +100,9 @@ class TestLandingOrphanLinks:
         assert 'logo-horizontal.svg' in body
         assert 'alt="DailyNest"' in body
 
-    def test_initiate_checkout_pixel_wired(self, client, app):
+    def test_homepage_click_is_not_a_checkout(self, client, app):
+        """2026-10-09: InitiateCheckout fires once on the plan screen
+        (funnel_events.py), never on a homepage button click."""
         resp = client.get('/')
         body = resp.get_data(as_text=True)
-        assert "fbq('track', 'InitiateCheckout')" in body
+        assert "fbq('track', 'InitiateCheckout')" not in body

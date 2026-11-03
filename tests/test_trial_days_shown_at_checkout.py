@@ -1,4 +1,4 @@
-"""Why Stripe Checkout said "29 days free" under a "30-day free trial" headline.
+"""Why Stripe Checkout said "13 days free" under a "14-day free trial" headline.
 
 CHARACTERIZATION, not a fix. Founder report 2026-07-30. These tests pin what
 the two checkout call sites currently tell Stripe, so the finding survives and
@@ -8,8 +8,8 @@ The number Stripe renders comes from HOW we grant the trial, and the two call
 sites do it differently:
 
   POST /onboard/plan      -> create_checkout_session(... no existing_trial_ends_at)
-                             -> subscription_data['trial_period_days'] = 30
-                             -> Stripe renders "30 days free". Correct.
+                             -> subscription_data['trial_period_days'] = 14
+                             -> Stripe renders "14 days free". Correct.
                              (this call site lived on /onboard/schedule until
                              the 2026-08-03 two-screen split)
 
@@ -17,7 +17,7 @@ sites do it differently:
                              = users.trial_ends_at)
                              -> subscription_data['trial_end'] = <timestamp>
                              -> Stripe renders WHOLE days remaining, so any
-                                elapsed time at all reads as 29.
+                                elapsed time at all reads as 13.
 
 users.trial_ends_at is stamped at ACCOUNT CREATION (auth.py, right after the
 OAuth callback creates the row), not at checkout, and auth.py's own comment
@@ -42,49 +42,49 @@ def _stripe_visible_days(trial_end_ts):
     return int((trial_end_ts - datetime.now().timestamp()) // 86400)
 
 
-class TestTheThirtyPath:
+class TestTheFourteenPath:
     """No stored clock passed -> a flat trial_period_days grant."""
 
     def test_no_existing_clock_defers_to_the_full_cohort_grant(self):
         assert billing._trial_end_timestamp(None) is None
 
-    def test_thirty_is_the_number_that_grant_uses(self):
-        assert billing.trial_days_for_cohort(None) == billing.TRIAL_DAYS == 30
+    def test_fourteen_is_the_number_that_grant_uses(self):
+        assert billing.trial_days_for_cohort(None) == billing.TRIAL_DAYS == 14
 
 
-class TestTheTwentyNinePath:
+class TestTheThirteenPath:
     """A stored clock passed -> an absolute trial_end, which Stripe floors."""
 
-    def test_five_hours_after_signup_stripe_shows_29(self):
+    def test_five_hours_after_signup_stripe_shows_13(self):
         signed_up = datetime.now() - timedelta(hours=5)
-        stored = (signed_up + timedelta(days=30)).isoformat()
+        stored = (signed_up + timedelta(days=14)).isoformat()
         ts = billing._trial_end_timestamp(stored)
-        assert _stripe_visible_days(ts) == 29
+        assert _stripe_visible_days(ts) == 13
 
-    def test_it_only_reads_30_in_the_first_instants_after_signup(self):
+    def test_it_only_reads_14_in_the_first_instants_after_signup(self):
         signed_up = datetime.now() - timedelta(seconds=30)
-        stored = (signed_up + timedelta(days=30)).isoformat()
-        assert _stripe_visible_days(billing._trial_end_timestamp(stored)) == 29
+        stored = (signed_up + timedelta(days=14)).isoformat()
+        assert _stripe_visible_days(billing._trial_end_timestamp(stored)) == 13
 
     def test_and_it_keeps_shrinking_with_the_delay_before_returning(self):
         """The customer who bails at Stripe and comes back on Thursday sees the
-        gap widen. This is the part that is hardest to defend under a "30 days
+        gap widen. This is the part that is hardest to defend under a "14 days
         free" headline on the same screen."""
         signed_up = datetime.now() - timedelta(days=3, hours=2)
-        stored = (signed_up + timedelta(days=30)).isoformat()
-        assert _stripe_visible_days(billing._trial_end_timestamp(stored)) == 26
+        stored = (signed_up + timedelta(days=14)).isoformat()
+        assert _stripe_visible_days(billing._trial_end_timestamp(stored)) == 10
 
     def test_the_page_above_the_button_agrees_with_stripe(self):
-        """_setup_required_trial_view computes the same 29 from the same
+        """_setup_required_trial_view computes the same 13 from the same
         column, so the card-FREE branches of setup_required.html are already
         self-consistent. It is the card-REQUIRED branch, which hardcodes
-        "30 days free" and "we don't charge until day 30", that contradicts
+        "2 weeks free" and "we don't charge until day 14", that contradicts
         what Stripe then shows."""
         import web_server
-        stored = (datetime.now() - timedelta(hours=5) + timedelta(days=30))
+        stored = (datetime.now() - timedelta(hours=5) + timedelta(days=14))
         view = web_server._setup_required_trial_view({'trial_ends_at': stored.isoformat()})
         assert view['state'] == 'active'
-        assert view['days_left'] == 29
+        assert view['days_left'] == 13
 
 
 class TestWhatMustNotChange:

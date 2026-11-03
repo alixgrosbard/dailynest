@@ -39,6 +39,13 @@ def _freeze_reason(release_at='2026-09-02T23:01:00+00:00'):
     return flf.REASON_PREFIX + '|' + json.dumps({'release_at': release_at})
 
 
+# The build clock is today, like _day(): a fixed 2026-09-02 clock put _day(4)
+# past that build's 60-day window on 2026-10-29 and the row stopped rendering.
+def _build_clock():
+    return datetime.combine(_dt.date.today(), datetime.min.time(),
+                            tzinfo=timezone.utc).replace(hour=14, minute=5)
+
+
 def _day(offset):
     return (_dt.date.today() + _dt.timedelta(days=offset)).isoformat()
 
@@ -78,8 +85,7 @@ def _park(db, email='becky@example.com', parsed=None, save=True):
         subject='Briefing', text_body='t', recipients=json.dumps([email]))
     if save:
         ple.save_rows(hold_id, parsed or _parsed(), 7, [email],
-                      now_local=datetime(2026, 9, 2, 14, 5,
-                                         tzinfo=timezone.utc).isoformat())
+                      now_local=_build_clock().isoformat())
     return uid, hold_id
 
 
@@ -108,10 +114,12 @@ def test_rows_signature_is_not_the_discard_signature(db):
 
 # ------------------------------------------------------------- storage --
 
-def test_save_and_load_roundtrip_on_the_disk_next_to_the_db(db, tmp_path):
+def test_save_and_load_roundtrip_in_the_database_not_on_the_disk(db, tmp_path):
+    import app_state
     ple.save_rows(5, _parsed(), 7, ['a@b.c'], now_local='2026-09-02T14:05:00+00:00')
     assert ple.has_saved_rows(5)
-    assert os.path.dirname(ple._path(5)) == str(tmp_path / 'parked_rows')
+    assert app_state.get('parked_rows:5') is not None
+    assert not (tmp_path / 'parked_rows').exists()
     saved = ple.load_rows(5)
     assert saved['email_count'] == 7
     assert saved['recipients'] == ['a@b.c']
@@ -302,7 +310,7 @@ def test_rerender_uses_the_build_clock_not_now(db):
         ple.rerender(db, db.get_held_digest(hold_id), ple.load_rows(hold_id))
     finally:
         digest_sender.DigestSender.generate_and_send = orig
-    assert seen['clock'] == datetime(2026, 9, 2, 14, 5, tzinfo=timezone.utc)
+    assert seen['clock'] == _build_clock()
     assert seen['no_model'] is True and seen['read_only'] is True
 
 
@@ -495,3 +503,92 @@ def test_no_model_render_short_circuits_the_post_render_model_calls(db):
     s._no_model_render = True
     assert s._post_render_subject_review('Subject', '<p>x</p>', {}) == 'Subject'
     assert s._v2_coherence_review('Subject') == ''
+
+
+# ------------------------------------------------- legacy file / pruning --
+
+def _legacy_file(tmp_path, hold_id, payload):
+    folder = tmp_path / 'parked_rows'
+    folder.mkdir(exist_ok=True)
+    path = folder / f'{hold_id}.json'
+    path.write_text(json.dumps(payload))
+    return path
+
+
+def test_a_legacy_file_is_carried_into_the_table_once(db, tmp_path):
+    import app_state
+    payload = {'hold_id': 9, 'email_count': 3, 'recipients': ['a@b.c'],
+               'now_local': None, 'edits': [], 'parsed': _parsed()}
+    path = _legacy_file(tmp_path, 9, payload)
+    assert app_state.get('parked_rows:9') is None
+    assert ple.has_saved_rows(9)
+    assert json.loads(app_state.get('parked_rows:9')) == payload
+    # From here the table is the truth: a later change to the old file is not
+    # read again, and nothing writes the file.
+    path.write_text(json.dumps({'parsed': {'events': []}, 'hold_id': 9}))
+    saved = ple.load_rows(9)
+    assert saved['email_count'] == 3 and saved['parsed']['events']
+    assert json.loads(path.read_text())['parsed'] == {'events': []}
+
+
+def test_an_unreadable_legacy_file_reads_as_no_rows(db, tmp_path):
+    (tmp_path / 'parked_rows').mkdir()
+    (tmp_path / 'parked_rows' / '4.json').write_text('{ not json')
+    assert ple.load_rows(4) is None
+    (tmp_path / 'parked_rows' / '5.json').write_text('["a list"]')
+    assert ple.load_rows(5) is None
+
+
+def test_a_database_that_cannot_be_read_reads_as_no_rows(db, monkeypatch):
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('database offline')
+    monkeypatch.setattr(app_state, 'get', boom)
+    assert ple.load_rows(1) is None
+    assert ple.has_saved_rows(1) is False
+
+
+def test_a_failed_save_raises_like_a_failed_file_write(db, monkeypatch):
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('database offline')
+    monkeypatch.setattr(app_state, 'set', boom)
+    with pytest.raises(RuntimeError):
+        ple.save_rows(1, _parsed(), 1, ['a@b.c'])
+
+
+def test_the_park_survives_a_failed_row_save(db, monkeypatch):
+    # digest_sender wraps save_rows in try/except; a database error must not
+    # stop the park, exactly as a full disk never did.
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('database offline')
+    monkeypatch.setattr(app_state, 'set', boom)
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'digest_sender.py'), encoding='utf-8').read()
+    i = src.index('_ple.save_rows(')
+    assert 'except Exception as _ple_err' in src[i:i + 600]
+
+
+def test_save_prunes_old_rows_and_backups_but_never_fails_the_save(db, monkeypatch):
+    import app_state
+    app_state.set('parked_rows:1', '{}')
+    app_state.set('parked_rows_backup:1:20260101T000000000000Z', '{}')
+    app_state.set('unrelated:1', 'keep')
+    with db._connection() as conn:
+        conn.execute("UPDATE app_state SET updated_at='2026-01-01 00:00:00' "
+                     "WHERE key != 'unrelated:1'")
+    ple.save_rows(2, _parsed(), 1, ['a@b.c'])
+    assert app_state.get('parked_rows:1') is None
+    assert app_state.get('parked_rows_backup:1:20260101T000000000000Z') is None
+    assert app_state.get('parked_rows:2') is not None
+    assert app_state.get('unrelated:1') == 'keep'
+
+    def boom(*a, **k):
+        raise RuntimeError('prune down')
+    monkeypatch.setattr(app_state, 'prune', boom)
+    ple.save_rows(3, _parsed(), 1, ['a@b.c'])
+    assert app_state.get('parked_rows:3') is not None

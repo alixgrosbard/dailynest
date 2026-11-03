@@ -39,7 +39,7 @@ FAMILY_ZIPS = {
     'rachelazcavanaugh@gmail.com': '75028',   # Flower Mound TX
     'thecaviefam@gmail.com': '75028',         # Flower Mound TX
     'stegman223@gmail.com': '76116',          # Fort Worth TX
-    'ypearse@gmail.com': '75033',             # Frisco TX
+    'ypearse@gmail.com': '75034',             # Frisco TX
     # Town known, ZIP is that town's.
     'joshgold@gmail.com': '11201',            # Brooklyn NY
     'karina.rousou@gmail.com': '10001',       # New York City
@@ -48,6 +48,14 @@ FAMILY_ZIPS = {
     'dlever@gmail.com': '10530',              # Hartsdale NY
     'sarahbober@gmail.com': '75069',          # McKinney TX
     'timjasoncc@gmail.com': '91731',          # El Monte CA
+}
+
+
+# A guess we set that turned out unusable, replaced only while it is still
+# our guess (never a ZIP the family typed). 75033 is a newer Frisco ZIP the
+# town lookup does not know, so her letter got no weather (2026-09-29).
+REPLACED_GUESSES = {
+    'ypearse@gmail.com': '75033',
 }
 
 
@@ -61,4 +69,11 @@ def stamp_sqlite(cursor):
             "WHERE lower(email) = ? "
             "AND (zip_code IS NULL OR trim(zip_code) = '')",
             (zip_code, email),
+        )
+    for email, old_zip in REPLACED_GUESSES.items():
+        cursor.execute(
+            "UPDATE users SET zip_code = ? "
+            "WHERE lower(email) = ? AND zip_code = ? "
+            "AND zip_code_source = 'admin'",
+            (FAMILY_ZIPS[email], email, old_zip),
         )

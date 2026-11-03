@@ -1532,8 +1532,11 @@ class GmailClient:
                                             reason='tesseract')
         except Exception:
             pass  # not installed / failed → maybe fall through to vision
-        # Vision path (works on Render) — gated so prod cost is opt-in.
-        if not allow_vision:
+        # Vision path (works on Render) — gated so prod cost is opt-in. A
+        # client built with `_no_vision_ocr = True` (the verified reader's
+        # gather, whose one model call is the reader) never reaches it; no
+        # other client sets that attribute.
+        if not allow_vision or getattr(self, '_no_vision_ocr', False):
             return sms_media.OcrOutcome(sms_media.STATUS_SKIPPED,
                                         reason='vision_disabled')
 
@@ -1747,9 +1750,14 @@ class GmailClient:
         (cleaner) so normal emails are unaffected.
         """
         if 'body' in payload and payload['body'].get('data'):
-            return base64.urlsafe_b64decode(
+            body = base64.urlsafe_b64decode(
                 payload['body']['data']
-            ).decode('utf-8', 'replace').strip()
+            ).decode('utf-8', 'replace')
+            # A single-part HTML email needs the same conversion as an
+            # HTML alternative below. Raw CSS is not source prose.
+            if payload.get('mimeType', '').lower() == 'text/html':
+                body = self._html_to_text(body)
+            return body.strip()
 
         plain_text = ''
         html_text = ''

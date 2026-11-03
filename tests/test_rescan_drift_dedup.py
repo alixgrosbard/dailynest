@@ -9,10 +9,11 @@ in a single parse) are NOT collapsed, and distinct titles from the same email
 (theme days) are never collapsed.
 """
 import uuid
+from tests.neutral_db import session as neutral_session
 
 
 def _rows(db, user_id):
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT title, start_time FROM pending_events WHERE user_id = ?",
@@ -23,7 +24,7 @@ def _rows(db, user_id):
 def _age_all(db, user_id, minutes):
     """Push existing pending_events' created_at into the past so the next insert
     sees them as an EARLIER scan run."""
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE pending_events SET created_at = datetime('now', ?) "
             "WHERE user_id = ?",

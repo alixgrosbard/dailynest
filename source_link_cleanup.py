@@ -42,7 +42,7 @@ BOUNDED, BECAUSE THIS SHAPE OF JOB TOOK THE SITE DOWN
   * A Gmail-call cap and a wall-clock bound, both checked BEFORE every
     call rather than once at the top.
   * One run per night however often the tick fires.
-  * A cursor on the persistent disk, so a run that stops on budget
+  * A cursor kept in the database (app_state), so a run that stops on budget
     resumes at the next family tomorrow instead of starting over.
 
 FINITE ON PURPOSE
@@ -74,11 +74,12 @@ FLAGS
 
 from __future__ import annotations
 
-import json
 import hashlib
 import os
 import time
 from datetime import datetime
+
+import db_portable
 
 # Measured on the first live pass (2026-09-05): 600 reads covered 8
 # families of 89, which is eleven nights of drip. Founder the same night:
@@ -155,15 +156,27 @@ def _marker_dir():
 
 
 def _token_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.source_link_cleanup_run_now')
 
 
 def _day_claim_path():
+    """The pre-app_state dot-file for the day claim (migration read only)."""
     return os.path.join(_marker_dir(), '.source_link_cleanup_day')
 
 
+_RUN_NOW_KEY = 'run_now:source_link_cleanup'
+_DAY_KEY = 'day_claim:source_link_cleanup'
+
+
 def _cursor_path():
+    """The pre-app_state cursor file. Read once, only to carry an old
+    cursor into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.source_link_cleanup_cursor.json')
+
+
+_CURSOR_KEY = 'cursor:source_link_cleanup'
 
 
 def pending_run_now_token():
@@ -172,9 +185,10 @@ def pending_run_now_token():
     if not token:
         return ''
     try:
-        with open(_token_marker_path(), encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return ''
+        import app_state
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _token_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return ''
     except Exception:
         pass
     return token
@@ -183,13 +197,13 @@ def pending_run_now_token():
 def consume_run_now(token) -> bool:
     """Remember `token` so the same value never fires twice, across a
     restart included. False when it cannot be remembered -- then the
-    caller must refuse rather than loop on every tick."""
+    caller must refuse rather than loop on every tick. Also False when
+    another run already spent this very token."""
     if not token:
         return False
     try:
-        with open(_token_marker_path(), 'w', encoding='utf-8') as f:
-            f.write(str(token))
-        return True
+        import app_state
+        return bool(app_state.claim(_RUN_NOW_KEY, str(token)))
     except Exception:
         return False
 
@@ -203,21 +217,14 @@ def claim_today(now_utc=None) -> bool:
     going is exactly what the next tick must not start again.
     """
     day = (now_utc or datetime.utcnow()).strftime('%Y-%m-%d')
-    path = _day_claim_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == day:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(day)
+        import app_state
+        app_state.migrate_legacy_file(_DAY_KEY, _day_claim_path())
+        return bool(app_state.claim(_DAY_KEY, day))
     except Exception:
         # Cannot remember it, so cannot promise once-a-night. Refusing
         # here would mean never running at all, which is worse.
-        pass
-    return True
+        return True
 
 
 def read_cursor(executing=False):
@@ -231,8 +238,9 @@ def read_cursor(executing=False):
     it back off does not (an executed family really is finished).
     """
     try:
-        with open(_cursor_path(), encoding='utf-8') as f:
-            data = json.load(f)
+        import app_state
+        app_state.migrate_legacy_json_file(_CURSOR_KEY, _cursor_path())
+        data = app_state.get_json(_CURSOR_KEY)
         if isinstance(data, dict):
             done = data.get('done')
             seen = data.get('seen')
@@ -257,8 +265,8 @@ def read_cursor(executing=False):
 
 def write_cursor(cursor) -> bool:
     try:
-        with open(_cursor_path(), 'w', encoding='utf-8') as f:
-            json.dump(cursor, f)
+        import app_state
+        app_state.set_json(_CURSOR_KEY, cursor)
         return True
     except Exception:
         return False
@@ -367,7 +375,7 @@ def linked_rows(db, user_id, days=LOOKBACK_DAYS):
     check stopped counting a row's own kid pill as evidence on
     2026-09-04 -- a class-wide reminder never says the kid's name.
     """
-    cutoff = f'-{int(max(1, days))} days'
+    cutoff = db_portable.utc_stamp(days=int(max(1, days)))
     rows = []
     try:
         import sqlite3 as _sqlite3
@@ -378,14 +386,14 @@ def linked_rows(db, user_id, days=LOOKBACK_DAYS):
                 """SELECT event_id AS id, title AS label, child_name,
                           source_email_id, source_subject
                      FROM pending_events
-                    WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+                    WHERE user_id = ? AND created_at >= ?""",
                 (user_id, cutoff))
             rows += [dict(r, kind='event') for r in cur.fetchall()]
             cur.execute(
                 """SELECT item_id AS id, task AS label, child_name,
                           source_email_id, source_subject
                      FROM action_items
-                    WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+                    WHERE user_id = ? AND created_at >= ?""",
                 (user_id, cutoff))
             rows += [dict(r, kind='action') for r in cur.fetchall()]
     except Exception as e:                                # noqa: BLE001

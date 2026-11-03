@@ -8,6 +8,7 @@ import html as _html
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 
+import db_portable
 from database import Database
 from drip_emails import get_drip_email, DRIP_SCHEDULE
 from token_manager import TokenManager
@@ -74,9 +75,9 @@ def crm_emails_paused() -> bool:
 # because the endpoint needs the admin key pasted by hand, which is how the
 # July backlog survived two redesigns. DRIP_BACKLOG_EXPIRE_NOW is free text on
 # the DIGEST_RECOVERY_RUN_NOW idiom: set it to any new value and the next
-# sweep expires the backlog once. The honoured value is remembered on the
-# persistent disk, so the same value never fires twice and a restart cannot
-# spend a second run.
+# sweep expires the backlog once. The honoured value is remembered in the
+# database (app_state), so the same value never fires twice and a restart
+# cannot spend a second run.
 #
 # NOT scoped to July. "Overdue and still pending" is the whole class, and a
 # row due last week is exactly as dangerous as one due in July.
@@ -100,7 +101,12 @@ def _expire_marker_dir():
 
 
 def _expire_token_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_expire_marker_dir(), '.drip_backlog_expire_now')
+
+
+_EXPIRE_KEY = 'run_now:drip_backlog_expire'
 
 
 def expire_backlog_requested() -> bool:
@@ -113,19 +119,14 @@ def expire_backlog_requested() -> bool:
     token = (os.environ.get('DRIP_BACKLOG_EXPIRE_NOW') or '').strip()
     if not token:
         return False
-    path = _expire_token_marker_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(token)
+        import app_state
+        app_state.migrate_legacy_file(_EXPIRE_KEY, _expire_token_marker_path())
+        if app_state.get(_EXPIRE_KEY) == token:
+            return False
+        return bool(app_state.claim(_EXPIRE_KEY, token))
     except Exception:
         return False
-    return True
 
 
 def expire_backlog(db: Database = None) -> dict:
@@ -135,15 +136,18 @@ def expire_backlog(db: Database = None) -> dict:
     db = db or Database()
     with db._connection() as conn:
         cursor = conn.cursor()
+        now_utc = db_portable.utc_stamp()
         cursor.execute(
             """SELECT drip_number, count(*) FROM user_drips
-               WHERE status = 'pending' AND scheduled_at <= datetime('now')
-               GROUP BY drip_number ORDER BY drip_number"""
+               WHERE status = 'pending' AND scheduled_at <= ?
+               GROUP BY drip_number ORDER BY drip_number""",
+            (now_utc,)
         )
         by_drip = {int(r[0]): int(r[1]) for r in cursor.fetchall()}
         cursor.execute(
             """UPDATE user_drips SET status = 'skipped'
-               WHERE status = 'pending' AND scheduled_at <= datetime('now')"""
+               WHERE status = 'pending' AND scheduled_at <= ?""",
+            (now_utc,)
         )
         expired = cursor.rowcount
         conn.commit()
@@ -346,7 +350,7 @@ def send_drip(user_id: str, drip_number: int, db: Database = None,
         return False
 
     try:
-        from email_service import (send_email as sendgrid_send,
+        from email_service import (send_customer_email as sendgrid_send,
                                    signed_unsubscribe_url)
         unsub = signed_unsubscribe_url(user_id)
         sendgrid_send(
@@ -354,6 +358,7 @@ def send_drip(user_id: str, drip_number: int, db: Database = None,
             subject=email['subject'],
             html_body=email['html_body'],
             text_body=email['text_body'],
+            unsubscribe_url=unsub,
             extra_headers={
                 'List-Unsubscribe': f'<{unsub}>',
                 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
@@ -709,9 +714,16 @@ def process_reauth_rescue(db: Database = None, now_utc: datetime = None):
     if eligible:
         print(f"[ReauthRescue] sending reconnect email to {len(eligible)} user(s)")
     for u in eligible:
+        # The candidate may predate a later service stop or omit that marker.
+        from lifecycle import _reconnect_service_hold
+        if _reconnect_service_hold(db, u):
+            continue
         # REAUTH_RESCUE_ACCOUNTS (2026-09-01): when set, only the named
         # accounts get the auto email. Not stamped, so they are still
         # eligible the day the list widens.
+        from gmail_renewal_outreach import owns_recovery
+        if owns_recovery(db, u):
+            continue
         if not reauth_rescue_allows(u.get('email')):
             print(f"[ReauthRescue] {u.get('email')} not in "
                   f"REAUTH_RESCUE_ACCOUNTS; skipped")
@@ -949,11 +961,11 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
 
 def _trial_ending_charge_label(subscription_id: str):
     """The real amount a card-on-file customer is about to be charged, e.g.
-    '$20 a month, billed annually as one payment of $240'. Returns None when we
+    '$9.99 a month, billed annually as one payment of $119'. Returns None when we
     should NOT send her the courtesy notice at all.
 
     PRICING FRAME (founder rule 2026-07-31): everywhere else on the product the
-    annual total does not appear at all, because '$240' reads as expensive to a
+    annual total does not appear at all, because '$119' reads as expensive to a
     parent deciding in thirty seconds. This is the one exception, and it is not
     a loophole: this email tells her what is about to hit her statement, and a
     notice about a real charge that hides the real number is the kind of small
@@ -1014,7 +1026,10 @@ def _trial_ending_charge_label(subscription_id: str):
             # Lead with the monthly frame, then name the payment that actually
             # lands. Rounded to cents; the exact total sits right beside it, so
             # nothing here can mislead about what gets charged.
-            return (f"{_money(round(dollars / 12, 2))} a month, billed "
+            # The regular annual plan is marketed as $9.99/month ($119 a
+            # year); 119 / 12 is 9.92, so name the price the page names.
+            monthly = '$9.99' if amount == 11900 else _money(round(dollars / 12, 2))
+            return (f"{monthly} a month, billed "
                     f"annually as one payment of {money}")
         return f"{money} for the month"
     except Exception as e:

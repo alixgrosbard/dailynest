@@ -204,19 +204,17 @@ def send_to_user(user_id: str, db, base_url: str = 'https://dailynest.io') -> Di
     )
 
     try:
-        from email_service import send_email
-        send_email(
+        from email_service import send_customer_email
+        send_customer_email(
             to=user['email'],
             subject="A fresh look at DailyNest",
             html_body=html_body,
             text_body=text_body,
-            extra_headers={
-                'List-Unsubscribe': '<https://dailynest.io/settings>',
-                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                # Note: Reply-To: hi@dailynest.io is already set globally
-                # in email_service.send_email's payload, so a reply goes
-                # to the team inbox by default. No explicit header needed.
-            },
+            user_id=user_id,
+            # Note: Reply-To: hi@dailynest.io is already set globally
+            # in email_service.send_email's payload, so a reply goes
+            # to the team inbox by default. The unsubscribe link and
+            # List-Unsubscribe headers are added for this user.
         )
     except Exception as e:
         return {'sent': False, 'error': str(e)}

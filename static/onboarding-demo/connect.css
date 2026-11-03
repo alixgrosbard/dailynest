@@ -1,0 +1,43 @@
+/* Scoped to normal kids-first signup; recovery screens keep their current layout. */
+.simple-connect.login-container { max-width: 480px; margin: 8px auto 28px; text-align: left; }
+.simple-connect .login-card { padding: 26px 30px 16px; border-radius: 20px; }
+.simple-connect .login-logo { margin-bottom: 16px; }
+.simple-connect .login-logo img { height: 34px; }
+.connect-step { font-size: 12px; color: var(--text-dim); margin-bottom: 14px; }
+.connect-step strong { color: var(--blue-deep); }
+.connect-divider { padding: 0 8px; color: var(--line); }
+.simple-connect .connect-title { font: 400 35px/1.1 'Fraunces', Georgia, serif; color: var(--coral); letter-spacing: -.7px; margin: 0 0 14px; }
+.connect-title em { color: var(--blue-deep); }
+.connect-intro { font-size: 15px; line-height: 1.5; margin: 0 0 16px; color: var(--text-dim); }
+.connect-sample { border: 1px solid var(--line); border-left: 3px solid var(--blue-deep); border-radius: 12px; padding: 12px 15px; background: var(--cream); margin: 0 0 16px; }
+.connect-sample .connect-sample-label { font-size: 10px; font-weight: 800; letter-spacing: 1px; color: var(--text-dim); margin-bottom: 7px; }
+.connect-sample .connect-sample-date { font-size: 10px; font-weight: 800; letter-spacing: .7px; color: var(--blue-deep); }
+.connect-sample h2 { font: 800 18px/1.4 'Nunito', sans-serif; color: var(--ink); letter-spacing: 0; margin: 1px 0; }
+.connect-sample p, .connect-sample a { font-size: 12px; line-height: 1.5; }
+.connect-sample a { display: inline-block; padding: 6px 0 0; font-weight: 700; }
+.connect-permissions { font-size: 12px; line-height: 1.5; color: var(--text-dim); margin: 9px 0 5px; text-align: center; }
+.connect-primary { display: flex; align-items: center; justify-content: center; gap: 18px; min-height: 54px; padding: 12px 18px; border-radius: 999px; background: var(--blue-deep); color: var(--paper); font-size: 17px; font-weight: 800; text-decoration: none; }
+.connect-primary:hover { background: var(--blue); }
+.connect-caption { text-align: center; font-size: 12px; line-height: 1.5; color: var(--text-dim); margin: 5px 0 0; }
+.connect-later { display: block; text-align: center; font-size: 14px; font-weight: 700; min-height: 44px; padding: 14px 0 4px; }
+.simple-connect a { text-underline-offset: 3px; }
+.simple-connect a:not(.connect-primary) { color: var(--blue-deep); }
+.simple-connect :focus-visible { outline: 3px solid var(--blue-deep); outline-offset: 4px; }
+.connect-details { border-top: 1px solid var(--line); margin-top: 10px; font-size: 13px; }
+.connect-family { margin-top: 18px; }
+.connect-details summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-weight: 700; overflow-wrap: anywhere; }
+.connect-details summary span { font-weight: 400; margin-left: 5px; }
+.connect-details p { margin: 0 0 10px; color: var(--text-dim); overflow-wrap: anywhere; }
+.connect-details > a { display: inline-block; min-height: 44px; padding: 6px 0 12px; font-weight: 700; }
+.simple-connect .dn-provider-notify { margin-top: 0; padding-top: 0; border-top: 0; }
+.connect-footer { display: flex; justify-content: center; gap: 22px; border-top: 1px solid var(--line); margin-top: 8px; }
+.connect-footer a { font-size: 12px; display: inline-flex; align-items: center; min-height: 44px; }
+@media (max-width: 500px) {
+  .simple-connect .login-card { padding: 22px 22px 14px; border-radius: 16px; }
+  .simple-connect .login-logo { margin-bottom: 16px; }
+  .simple-connect .connect-title { font-size: 31px; }
+}
+@media (max-width: 350px) {
+  .simple-connect .login-card { padding: 20px 16px 12px; }
+  .simple-connect .connect-title { font-size: 28px; }
+}

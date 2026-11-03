@@ -29,6 +29,7 @@ import html as _html
 import re
 
 import pytest
+from tests.neutral_db import reopen as neutral_reopen
 import pytz
 
 import email_service
@@ -128,8 +129,8 @@ class TestSignupConfirmationEmail:
                     "already landed gets missed." in blob)
             assert ("Want it at a different time, or someone else on it too?"
                     in blob)
-            assert ("$0 today. $20/month, billed annually, after your 30 "
-                    "days. Cancel anytime from your dashboard." in blob)
+            assert ("$0 today. $9.99/month, billed annually, after your 2 "
+                    "weeks. Cancel anytime from your dashboard." in blob)
 
     def test_it_never_promises_a_full_first_briefing(self):
         """Founder rejected "so it's fuller than a normal day". The 30-day
@@ -393,7 +394,7 @@ class TestQuietStartSubstitution:
         assert QUIET_SUBJECT not in mail.subjects
         assert mail.sent, 'the empty digest should go out as it did before'
         # and the claim is unburned, so flipping back on still works
-        assert Database(db_path=db.db_path).claim_quiet_start_email(uid) is True
+        assert neutral_reopen(db).claim_quiet_start_email(uid) is True
 
     def test_an_admin_test_send_elsewhere_is_never_hijacked(self, db, mail):
         uid = _user(db)

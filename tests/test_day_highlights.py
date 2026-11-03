@@ -262,6 +262,8 @@ def test_same_fact_fold_keeps_validated_original_for_top_copy():
 
 def test_fallback_uses_final_source_bound_rows_and_keeps_normal_body(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    # Six to-dos: the five-item cap is a separate rule with its own tests.
+    monkeypatch.setenv('TODO_CAP', '0')
     temporary = {
         'category': 'temporary_change', 'as_of': '2026-09-18',
         'confidence': 'high', 'evidence_quote': 'Friday Play Club changed',
@@ -723,7 +725,9 @@ def test_exact_action_fold_keeps_original_source_for_opening():
         {'events': [], 'action_items': [other, tagged]},
         [{'name': 'Alex'}], '2026-09-25')
     assert len(out['action_items']) == 1
-    assert out['action_items'][0]['description'] == (
+    # The survivor keeps its own detail; the folded twin's extra words ride
+    # along (a fold never drops a fact).
+    assert out['action_items'][0]['description'].startswith(
         'A longer unvalidated detail.')
     selected = dh.collect_highlights(
         out, lambda _row: True, '2026-09-25')

@@ -102,12 +102,26 @@ def test_prompt_includes_kids_date_and_rules():
     assert 'EMAIL number' in prompt
 
 
-def test_prompt_trims_long_bodies():
+def test_prompt_carries_a_long_school_newsletter_whole():
+    """Alix 2026-10-03: the point of the product is remembering paragraph
+    six of a school email. A 15,000-character newsletter (the old cap was
+    2,500) reaches the writer whole, last paragraph included."""
+    body = ('Paragraph %d of the newsletter. ' % i for i in range(1, 400))
+    body = ''.join(body) + 'Early pickup Thursday at 1:40pm, sixth paragraph.'
+    assert 10000 < len(body) < oneshot_digest.MAX_BODY_CHARS
     long_email = {'sender': 'a@b.c', 'subject': 'Long one', 'date': '',
-                  'body': 'word ' * 3000}          # ~15,000 chars
+                  'body': body}
     prompt = oneshot_digest.build_oneshot_prompt({}, [], [long_email],
                                                  '2026-08-14')
-    # The body segment is capped near MAX_BODY_CHARS, not carried whole.
+    assert 'Early pickup Thursday at 1:40pm, sixth paragraph.' in prompt
+    assert '[truncated]' not in prompt
+
+
+def test_prompt_still_caps_a_pathological_body():
+    long_email = {'sender': 'a@b.c', 'subject': 'Long one', 'date': '',
+                  'body': 'word ' * 8000}          # ~40,000 chars
+    prompt = oneshot_digest.build_oneshot_prompt({}, [], [long_email],
+                                                 '2026-08-14')
     body_start = prompt.index('Body:\n') + len('Body:\n')
     body_seg = prompt[body_start:]
     assert len(body_seg) < oneshot_digest.MAX_BODY_CHARS + 500
@@ -117,7 +131,7 @@ def test_prompt_trims_long_bodies():
 def test_trim_keeps_calendar_pdf_dates_past_the_prose_cap():
     """gmail_client already read the PDF. 2.0 was cutting at 2500 chars
     and losing first day. Keep the attachment block."""
-    prose = ('Log in to Packer+ to view the monthly calendar. ' * 80)
+    prose = ('Log in to Packer+ to view the monthly calendar. ' * 500)
     pdf = (
         oneshot_digest._PDF_MARKER
         + '\nYear at a Glance\nFirst day of school Tuesday September 8 2026\n'
@@ -733,7 +747,7 @@ def test_endpoint_assurance_preview_never_stamps_no_claude(
     import school_calendar as sc
     cal = sc.apply_dates(
         temp_db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
 
     def boom(*a, **kw):
         raise AssertionError('oneshot must not run on cheap assurance preview')

@@ -73,17 +73,13 @@
     <div class="ls-row"><div><div class="k">Who else gets it</div><div class="v">Just you</div></div><a href="{{ url_for('onboard_recipients') }}" class="ls-chip">Add</a></div>
   </div>
 
-  <div class="ls-plan-head"><b>Free for 30 days, then</b>{% if back_to_school_promo_on %}<span>Back-to-school price</span>{% endif %}</div>
+  <div class="ls-plan-head"><b>Free for 2 weeks, then</b></div>
   <div class="ls-seg" id="ls-seg">
     <label class="{% if default_cadence != 'monthly' %}on{% endif %}"><input type="radio" name="billing_cadence" value="annual" {% if default_cadence != 'monthly' %}checked{% endif %}>Annual</label>
     <label class="{% if default_cadence == 'monthly' %}on{% endif %}"><input type="radio" name="billing_cadence" value="monthly" {% if default_cadence == 'monthly' %}checked{% endif %}>Monthly</label>
   </div>
   <div class="ls-price">
-    {% if back_to_school_promo_on %}
-    <b data-annual="$9.99/mo" data-monthly="$14/mo" id="ls-price">$9.99/mo</b><span data-annual="$119 billed yearly, through Sept 15" data-monthly="Cancel any month" id="ls-price-note">$119 billed yearly, through Sept 15</span>
-    {% else %}
-    <b data-annual="{{ price_annual_monthly }}/mo" data-monthly="{{ price_monthly }}/mo" id="ls-price">{{ price_annual_monthly }}/mo</b><span data-annual="Billed yearly. Save 17%." data-monthly="Cancel any month" id="ls-price-note">Billed yearly. Save 17%.</span>
-    {% endif %}
+    <b data-annual="{{ price_annual_monthly }}/mo" data-monthly="{{ price_monthly }}/mo" id="ls-price">{{ price_annual_monthly }}/mo</b><span data-annual="$119 billed yearly. Save over 20%." data-monthly="Cancel any month" id="ls-price-note">$119 billed yearly. Save over 20%.</span>
   </div>
 
   {% if sms_channel_live %}
@@ -93,7 +89,7 @@
   {% endif %}
 
   <div class="ls-bar">
-    <button type="submit" class="btn btn-primary">Start my free trial</button>
+    <button type="submit" class="btn btn-primary">Start free trial</button>
     <p>{% if card_free_on %}No credit card needed. Cancel any time from your dashboard.{% else %}Next: add a card. $0 today. Cancel any time before day {{ charge_day }}.{% endif %}</p>
   </div>
 </form>
@@ -171,17 +167,6 @@
         <div style="background: var(--white); border: 1px solid var(--line, #E4DCD0); border-radius: 12px; padding: 18px 20px;">
             <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
                 <div style="font-size: 15px; font-weight: 700; color: var(--ink);">Your plan</div>
-                {#- BACK TO SCHOOL PROMO (2026-08-01 on the homepage; wired here
-                    2026-08-03 after the founder caught this page still showing
-                    list price while checkout silently applied the promo coupon
-                    -- create_checkout_session's back_to_school_promo_active()
-                    check, same function this badge reads via the global
-                    back_to_school_promo_on context processor. Showing $20 here
-                    while Stripe charges ~$9.99 is the exact mismatch the landing
-                    page's own comment warns about, just inverted. -#}
-                {%- if back_to_school_promo_on %}
-                <span style="font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--coral-deep, #C25750); background: var(--coral-soft, #FBE6E1); padding: 3px 9px; border-radius: 999px;">Back to school pricing, through Sept 15</span>
-                {%- endif %}
             </div>
             {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
                 month" and put it at the TOP of anywhere we list pricing. It
@@ -190,7 +175,7 @@
                 comes from billing.trial_days_for_cohort, so the number here
                 can never drift from the Stripe grant. -#}
             <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px;">
-                <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Pay nothing for 30 days.</div>
+                <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Pay nothing for 2 weeks.</div>
                 <div style="font-size: 13px; color: #4A5568; line-height: 1.5; margin-top: 3px;">{% if card_free_on %}No credit card needed to start. Nothing to cancel if you decide it isn't for you.{% else %}Your card isn't charged until day {{ trial_days }}. Cancel any time before then and you pay nothing.{% endif %}</div>
             </div>
             <p style="font-size: 13.5px; color: #4A5568; line-height: 1.55; margin: 0 0 14px;">
@@ -199,7 +184,7 @@
                     POSTs straight to the Stripe portal; there is no settings
                     page to send her to. Both branches, so the wording is right
                     whichever way CARD_FREE_TRIAL_ENABLED is set. -#}
-                {% if card_free_on %}Pick what you'd want after the free month. Nothing is charged now and you can switch later from your dashboard.{% else %}Pick what happens after that. You can switch later from your dashboard.{% endif %}
+                {% if card_free_on %}Pick what you'd want after your free trial. Nothing is charged now and you can switch later from your dashboard.{% else %}Pick what happens after that. You can switch later from your dashboard.{% endif %}
             </p>
 
             <label class="cadence-opt" style="display: flex; gap: 12px; align-items: flex-start; border: 2px solid var(--line, #E4DCD0); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; cursor: pointer;">
@@ -207,13 +192,8 @@
                        {% if default_cadence != 'monthly' %}checked{% endif %}
                        style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
                 <span style="flex: 1;">
-                    {%- if back_to_school_promo_on %}
-                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">$9.99/month when billed annually</span>
-                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">$119 billed annually. Save $49 a year vs monthly.</span>
-                    {%- else %}
                     <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_annual_monthly }}/month when billed annually</span>
-                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Billed annually. Save 17%.</span>
-                    {%- endif %}
+                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">$119 billed annually. Save over 20% vs monthly.</span>
                 </span>
             </label>
 
@@ -222,13 +202,8 @@
                        {% if default_cadence == 'monthly' %}checked{% endif %}
                        style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
                 <span style="flex: 1;">
-                    {%- if back_to_school_promo_on %}
-                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">$14/month, paid monthly</span>
-                    <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Billed monthly. Cancel anytime.</span>
-                    {%- else %}
                     <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_monthly }}/month, paid monthly</span>
                     <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Cancel any month.</span>
-                    {%- endif %}
                 </span>
             </label>
         </div>
@@ -250,7 +225,7 @@
             {# Back goes to the schedule step, the step that actually precedes
                this one. #}
             <a href="{{ url_for('onboard_schedule') }}" class="btn btn-secondary">Back</a>
-            <button type="submit" class="btn btn-primary">Start my free trial →</button>
+            <button type="submit" class="btn btn-primary">Start free trial →</button>
         </div>
         <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">{% if card_free_on %}No credit card required.{% else %}$0 until day {{ charge_day }}, cancel anytime.{% endif %}</p>
     </form>

@@ -1,0 +1,19 @@
+{
+ "about": "Hand-checked facts about real delivered letters. Each one was read by a person. A row in must_print must reach the parent; each pair in must_fold must become one row, kept as the second. Add a line here when a letter teaches us something. See letter_answer_key.py.",
+ "must_print": [
+  {"letter": "family-49 2026-09-29", "title": "Fall Break - no school", "day": "2026-10-12", "detail": "Walnut Grove Elementary and", "why": "the only line naming Walnut Grove's closure; the Sept 30 repeat fix nearly hid it"},
+  {"letter": "family-50 2026-09-29", "title": "Eisenhower: no school", "day": "2026-10-13", "why": "carries the conference hours the published break does not"},
+  {"letter": "family-34 2026-09-29", "title": "Walnut Acres: Fall Break", "day": "2026-10-05", "why": "says the children's center stays open, which the break row does not"},
+  {"letter": "family-26 2026-10-01", "title": "Brooklyn Grange field trip", "day": "2026-10-07", "why": "a 2S field trip, the founder's own letter"},
+  {"letter": "family-20 2026-09-30", "title": "ColorPop Workshop: Quincy's party", "day": "2026-10-16", "why": "the party time that replaced 10:30 stays"},
+  {"letter": "family-16 2026-09-30 #2", "title": "GCDS: PSAT", "day": "2026-10-07", "detail": "401 Old Church", "why": "the PSAT itself stays, once"}
+ ],
+ "must_fold": [
+  {"letter": "family-11 2026-09-30", "gone": {"title": "FBCWP: Fall Break", "day": "2026-09-30"}, "kept": {"title": "Fall Break - no school", "day": "2026-09-28", "detail": "First Baptist"}, "why": "one day of a break the published row already shows"},
+  {"letter": "family-20 2026-09-30", "gone": {"title": "weekday party", "day": "2026-10-16"}, "kept": {"title": "ColorPop Workshop: Quincy's party", "day": "2026-10-16"}, "why": "10:30 was replaced by 3:30"},
+  {"letter": "family-13 2026-09-30", "gone": {"title": "Columbus Day (school closed)"}, "kept": {"title": "St. Paul's: Columbus Day"}, "why": "same closure from the school and its calendar"},
+  {"letter": "family-23 2026-09-30", "gone": {"title": "New England Dance Academy: closed"}, "kept": {"title": "NEDA: closed"}, "why": "one studio, two names"},
+  {"letter": "family-08 2026-09-30", "gone": {"title": "Finley: meeting with Dr. Korth"}, "kept": {"title": "Dr. Joshua Korth: meeting with Finley"}, "why": "the same meeting written two ways"},
+  {"letter": "family-16 2026-09-30 #2", "gone": {"title": "GCDS: PSAT (Grades 10-11)"}, "kept": {"title": "GCDS: PSAT", "detail": "401 Old Church"}, "why": "the same test twice"}
+ ]
+}

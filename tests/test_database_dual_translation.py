@@ -58,7 +58,7 @@ _PG_TRUNCATE_TABLES = [
     'trial_experiment_log', 'trial_experiment_meta', 'partner_rewards',
     'onboarding_step_events', 'weekly_number_snapshots',
     'pending_events', 'action_items', 'digest_recipients',
-    'texting_beta_requests', 'qa_findings',
+    'texting_beta_requests', 'qa_findings', 'app_state',
 ]
 
 
@@ -274,22 +274,29 @@ def test_ledger_reads_union_the_household(db):
 # ---------------------------------------------------------------------------
 
 def test_judge_cache_put_get_and_replace(db):
-    assert db.get_judge_cached_verdict('h1') is None
-    assert db.put_judge_cached_verdict('h1', 'm', 'v1', 'raw one') is True
-    got = db.get_judge_cached_verdict('h1')
+    uid = _make_user(db)
+    other = _make_user(db)
+    assert db.get_judge_cached_verdict('h1', user_id=uid) is None
+    assert db.put_judge_cached_verdict('h1', 'm', 'v1', 'raw one',
+                                       user_id=uid) is True
+    got = db.get_judge_cached_verdict('h1', user_id=uid)
     assert got['raw_response'] == 'raw one'
     assert got['prompt_version'] == 'v1'
     assert got['verdict_json'] is None
+    # Another account never receives this answer.
+    assert db.get_judge_cached_verdict('h1', user_id=other) is None
     # Replace keeps ONE row and takes the new payload.
     assert db.put_judge_cached_verdict('h1', 'm', 'v2', 'raw two',
-                                       verdict_json='{"k":1}') is True
-    got = db.get_judge_cached_verdict('h1')
+                                       verdict_json='{"k":1}',
+                                       user_id=uid) is True
+    got = db.get_judge_cached_verdict('h1', user_id=uid)
     assert got['raw_response'] == 'raw two'
     assert got['prompt_version'] == 'v2'
     assert got['verdict_json'] == '{"k":1}'
     assert _fetch_val(db, "SELECT COUNT(*) FROM judge_verdict_cache") == 1
-    assert db.put_judge_cached_verdict('h2', 'm', 'v', '   ') is False
-    assert db.get_judge_cached_verdict('') is None
+    assert db.put_judge_cached_verdict('h2', 'm', 'v', '   ',
+                                       user_id=uid) is False
+    assert db.get_judge_cached_verdict('', user_id=uid) is None
 
 
 def test_judge_shadow_record_and_read(db):
@@ -977,3 +984,167 @@ def test_repair_availability_actionable_guards(db):
     assert db.repair_availability_actionable(uid, 'missing') is False
     assert int(_fetch_val(db, "SELECT parent_actionable FROM action_items WHERE item_id = ?",
                           (undated,))) == 1
+
+
+# ---------------------------------------------------------------------------
+# app_state: run-now tokens and once-a-day claims (migration 0057)
+# ---------------------------------------------------------------------------
+
+def test_app_state_get_set_delete(db):
+    assert db.get_app_state('run_now:x') is None
+    db.set_app_state('run_now:x', 'tuesday')
+    assert db.get_app_state('run_now:x') == 'tuesday'
+    db.set_app_state('run_now:x', 'wednesday')          # upsert, not a second row
+    assert db.get_app_state('run_now:x') == 'wednesday'
+    assert _fetch_val(db, "SELECT COUNT(*) FROM app_state WHERE key = ?",
+                      ('run_now:x',)) == 1
+    db.delete_app_state('run_now:x')
+    assert db.get_app_state('run_now:x') is None
+    db.delete_app_state('run_now:x')                    # deleting nothing is fine
+
+
+def test_app_state_claim_is_true_only_when_the_value_changes(db):
+    assert db.claim_app_state('day_claim:x', '2026-09-30') is True    # absent
+    assert db.claim_app_state('day_claim:x', '2026-09-30') is False   # same value
+    assert db.get_app_state('day_claim:x') == '2026-09-30'
+    assert db.claim_app_state('day_claim:x', '2026-10-01') is True    # new value
+    assert db.get_app_state('day_claim:x') == '2026-10-01'
+    assert db.claim_app_state('day_claim:x', '2026-10-01') is False
+
+
+def test_app_state_claim_does_not_touch_updated_at_when_it_loses(db):
+    """A losing claim must change nothing, including the timestamp."""
+    assert db.claim_app_state('day_claim:y', 'a') is True
+    before = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                        ('day_claim:y',))
+    assert db.claim_app_state('day_claim:y', 'a') is False
+    after = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                       ('day_claim:y',))
+    assert before == after
+
+
+def test_app_state_set_bumps_updated_at_and_keeps_keys_apart(db):
+    db.set_app_state('a', '1')
+    db.set_app_state('b', '2')
+    assert db.get_app_state('a') == '1' and db.get_app_state('b') == '2'
+    assert db.claim_app_state('a', '1') is False
+    assert db.claim_app_state('b', '1') is True
+
+
+def _age_app_state(db_, key, days):
+    """Make an app_state row look `days` old (test setup only)."""
+    when = datetime.utcnow() - timedelta(days=days)
+    if not _is_pg(db_):
+        when = when.strftime('%Y-%m-%d %H:%M:%S')
+    _exec(db_, "UPDATE app_state SET updated_at = ? WHERE key = ?", (when, key))
+
+
+def test_app_state_prune_deletes_only_old_rows_under_the_prefix(db):
+    db.set_app_state('day_claim:x:old', '1')
+    db.set_app_state('day_claim:x:new', '1')
+    db.set_app_state('day_claim:y:old', '1')
+    _age_app_state(db, 'day_claim:x:old', 20)
+    _age_app_state(db, 'day_claim:y:old', 20)
+    assert db.prune_app_state('day_claim:x:', 14) == 1
+    assert db.get_app_state('day_claim:x:old') is None
+    assert db.get_app_state('day_claim:x:new') == '1'
+    assert db.get_app_state('day_claim:y:old') == '1'
+    assert db.prune_app_state('day_claim:x:', 14) == 0
+
+
+def test_app_state_prune_matches_the_prefix_literally(db):
+    """`_` and `%` in a prefix are not wildcards; `:` and `_` are in every key."""
+    for k in ('a_b:old', 'aXb:old', 'a%b:old', 'aZZb:old'):
+        db.set_app_state(k, '1')
+        _age_app_state(db, k, 30)
+    assert db.prune_app_state('a_b:', 14) == 1
+    assert db.get_app_state('aXb:old') == '1'
+    assert db.prune_app_state('a%b:', 14) == 1
+    assert db.get_app_state('aXb:old') == '1' and db.get_app_state('aZZb:old') == '1'
+
+
+def test_app_state_prune_is_case_sensitive_and_refuses_an_empty_prefix(db):
+    db.set_app_state('Day:old', '1')
+    _age_app_state(db, 'Day:old', 30)
+    assert db.prune_app_state('day:', 14) == 0
+    assert db.get_app_state('Day:old') == '1'
+    with pytest.raises(ValueError):
+        db.prune_app_state('', 14)
+    assert db.get_app_state('Day:old') == '1'
+
+
+def test_app_state_prune_keeps_a_row_that_was_just_rewritten(db):
+    db.set_app_state('day_claim:z', 'a')
+    _age_app_state(db, 'day_claim:z', 30)
+    db.set_app_state('day_claim:z', 'b')          # bumps updated_at
+    assert db.prune_app_state('day_claim:', 14) == 0
+    assert db.get_app_state('day_claim:z') == 'b'
+
+
+# ---------------------------------------------------------------------------
+# app_state leases: one statement, one holder, on both backends
+# ---------------------------------------------------------------------------
+
+def test_app_state_lease_is_taken_refused_and_retaken_by_its_owner(db):
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is True
+    assert db.acquire_app_state_lease('lock:x', 'bob', 60) is False
+    assert db.get_app_state('lock:x') == 'alice'
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is True
+
+
+def test_app_state_lease_refresh_moves_updated_at_forward(db):
+    db.acquire_app_state_lease('lock:x', 'alice', 60)
+    _age_app_state(db, 'lock:x', 1)
+    aged = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                      ('lock:x',))
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is True
+    fresh = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                       ('lock:x',))
+    assert str(fresh) > str(aged)
+
+
+def test_app_state_lease_expires_only_after_its_ttl(db):
+    db.acquire_app_state_lease('lock:x', 'alice', 60)
+    _age_app_state(db, 'lock:x', 1 / 24 / 60 * 2)      # two minutes old
+    assert db.acquire_app_state_lease('lock:x', 'bob', 600) is False
+    assert db.get_app_state('lock:x') == 'alice'
+    assert db.acquire_app_state_lease('lock:x', 'bob', 60) is True
+    assert db.get_app_state('lock:x') == 'bob'
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is False
+
+
+def test_app_state_lease_release_is_only_for_the_holder(db):
+    db.acquire_app_state_lease('lock:x', 'alice', 60)
+    db.release_app_state_lease('lock:x', 'bob')
+    assert db.get_app_state('lock:x') == 'alice'
+    db.release_app_state_lease('lock:x', 'alice')
+    assert db.get_app_state('lock:x') is None
+    db.release_app_state_lease('lock:x', 'alice')      # nothing there: fine
+    assert db.acquire_app_state_lease('lock:x', 'bob', 60) is True
+
+
+def test_app_state_lease_refuses_a_non_positive_ttl(db):
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            db.acquire_app_state_lease('lock:x', 'alice', bad)
+    assert db.get_app_state('lock:x') is None
+
+
+def test_app_state_lease_has_one_holder_when_many_ask_at_once(db):
+    import threading
+    results = []
+    barrier = threading.Barrier(6)
+
+    def go(n):
+        barrier.wait()
+        results.append((n, db.acquire_app_state_lease(
+            'lock:race', 'owner-%d' % n, 60)))
+
+    threads = [threading.Thread(target=go, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    winners = [n for n, ok in results if ok]
+    assert len(winners) == 1
+    assert db.get_app_state('lock:race') == 'owner-%d' % winners[0]

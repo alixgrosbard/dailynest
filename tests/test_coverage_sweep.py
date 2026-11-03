@@ -78,6 +78,8 @@ def _clean_env(monkeypatch, tmp_path):
                  'COVERAGE_ACTIVITY_MATCH_FIX'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(cs, '_marker_dir', lambda: str(tmp_path))
+    # Tokens and day claims live in app_state, inside DATABASE_PATH.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
 
 
 # A time inside the counted-empty band, and one inside the morning wave.

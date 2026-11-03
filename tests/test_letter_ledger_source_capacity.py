@@ -1,3 +1,4 @@
+import pytest
 from datetime import datetime, timezone
 import json
 import sqlite3
@@ -132,6 +133,7 @@ def test_artifacts_for_same_local_part_never_overwrite(tmp_path, monkeypatch):
     assert first.endswith(".plain.json") and second.endswith(".plain.json")
 
 
+@pytest.mark.sqlite_only("the Ledger shadow reads a standalone SQLite customer file named by DATABASE_PATH")
 def test_writer_response_is_audited_before_application_failure(tmp_path, monkeypatch):
     customer = tmp_path / "customer.sqlite"
     connection = sqlite3.connect(customer)

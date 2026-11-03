@@ -230,6 +230,11 @@ def run_verify(sqlite_path: str, database_url: str, expect_db_name: str,
     sqlite_tables = set(pb._sqlite_tables(sconn))
     pg_tables = pb._pg_tables(pcur)
     common_tables = sorted((sqlite_tables & pg_tables) - pb.SKIP_TABLES)
+    # Schema parity, checked here too because everything below only looks at
+    # tables and columns BOTH sides have: a SQLite table (or column) with no
+    # Postgres counterpart is invisible to the key/content comparison, so
+    # without this a verify run reads "clean" over data that never moved.
+    tables_missing = sorted(sqlite_tables - pg_tables - pb.SKIP_TABLES)
 
     identity_cols = pb._pg_identity_columns(pcur)
 
@@ -242,13 +247,20 @@ def run_verify(sqlite_path: str, database_url: str, expect_db_name: str,
         'extra_rows_in_postgres': {},  # table -> count present in pg, absent in sqlite
         'bad_sequences': {},         # table -> {nextval, max_id}
         'tables_skipped_no_pk': [],  # no PK found on one or both sides -- can't key-compare
-        'clean': True,
+        'tables_missing_in_postgres': tables_missing,  # in sqlite, no pg table, not SKIP_TABLES
+        'columns_missing_in_postgres': {},  # table -> [col, ...] (RETIRED_SQLITE_COLUMNS excluded)
+        'clean': not tables_missing,
     }
 
     for table in common_tables:
         sqlite_cols = pb._sqlite_columns(sconn, table)
         pg_cols = set(pb._pg_columns(pcur, table))
         use_cols = [c for c in sqlite_cols if c in pg_cols]
+        missing_cols = [c for c in sqlite_cols if c not in pg_cols
+                        and c not in pb.RETIRED_SQLITE_COLUMNS.get(table, set())]
+        if missing_cols:
+            result['columns_missing_in_postgres'][table] = missing_cols
+            result['clean'] = False
 
         s_pk = _sqlite_pk_columns(sconn, table)
         p_pk = _pg_pk_columns(pcur, table, s_pk)
@@ -403,6 +415,14 @@ def main():
         print(f"[postgres_backfill_verify]   NOTE -- these tables were NOT verified "
               f"(no matching PK found, can't key-compare rows): "
               f"{[t['table'] for t in result['tables_skipped_no_pk']]}")
+    if result['tables_missing_in_postgres']:
+        print(f"[postgres_backfill_verify] ⚠️  TABLES IN SQLITE WITH NO POSTGRES "
+              f"TABLE (never copied, never compared): "
+              f"{result['tables_missing_in_postgres']}")
+    if result['columns_missing_in_postgres']:
+        print(f"[postgres_backfill_verify] ⚠️  COLUMNS IN SQLITE WITH NO POSTGRES "
+              f"COLUMN (copied without them, not compared): "
+              f"{result['columns_missing_in_postgres']}")
     if result['unreconciled_misses']:
         total = sum(len(v) for v in result['unreconciled_misses'].values())
         print(f"[postgres_backfill_verify] ⚠️  {total} UNRECONCILED MISS(ES) across "

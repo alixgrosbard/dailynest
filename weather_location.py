@@ -47,6 +47,31 @@ def enabled():
     return _truthy(os.environ.get(FLAG))
 
 
+ACCOUNTS_ENV = 'WEATHER_CITY_DISPLAY_ACCOUNTS'
+
+
+# Alix's account sees the town line before anyone else (2026-10-01: "I
+# want to see it on my account before going live"). Hardcoded rather
+# than an env var because the Render service is at its 300-variable cap.
+# Turning the switch on for the fleet is what widens it past her.
+PILOT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
+
+
+def enabled_for(email):
+    """On for the pilot account always; otherwise the switch, narrowed to
+    named accounts when the list is set. An empty list means every family
+    once the switch is on. The list can only narrow, never widen."""
+    if (email or '').strip().lower() in PILOT_ACCOUNTS:
+        return True
+    if not enabled():
+        return False
+    raw = os.environ.get(ACCOUNTS_ENV) or ''
+    allowed = {a.strip().lower() for a in raw.split(',') if a.strip()}
+    if not allowed:
+        return True
+    return (email or '').strip().lower() in allowed
+
+
 # One template per source. `{place}` is always filled; `{school}` only
 # matters for the 'school' template.
 _SENTENCES = {
@@ -99,3 +124,63 @@ def weather_location_label(user, children=None, allow_network=True):
     except Exception as e:                                # noqa: BLE001
         print(f'[weather] location label skipped (non-fatal): {e}')
         return None
+
+
+# ------------------------------------------------- the letter's Change link --
+# Alix 2026-10-01: "Roll that out for me with a small button to change the
+# city. It should lead to a place to enter a zip." The letter's weather line
+# gets one small line under it -- "Weather for Greenwich, CT · Change" --
+# and Change opens a signed page with one ZIP box. Signed per account (same
+# HMAC idiom as every other link in the letter), no login, so it works from
+# a phone straight out of Gmail. GET only shows; POST saves.
+
+BASE_URL = 'https://dailynest.io'
+
+
+def _change_sig(user_id):
+    import hashlib
+    import hmac
+    secret = os.environ.get(
+        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = ('weather_zip:%s' % user_id).encode('utf-8')
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def change_url(user_id, base_url=BASE_URL):
+    """The Change link in the letter. '' with no account."""
+    if not user_id:
+        return ''
+    return '%s/weather/zip/%s?t=%s' % (
+        (base_url or BASE_URL).rstrip('/'), user_id, _change_sig(user_id))
+
+
+def verify_change_token(user_id, token):
+    import hmac
+    if not user_id or not token:
+        return False
+    return hmac.compare_digest(_change_sig(user_id), str(token))
+
+
+_PLACE_STYLE = (
+    'font-family:Nunito,Arial,sans-serif;font-size:12px;line-height:1.4;'
+    'color:#6B6B76;margin:6px 0 0 17px;')
+_CHANGE_STYLE = 'color:#4A7AE5;font-weight:700;text-decoration:underline;'
+
+
+def letter_place_html(place, url):
+    """'Weather for Greenwich, CT · Change' under the weather line."""
+    import html as _html
+    place = (place or '').strip()
+    if not place or not url:
+        return ''
+    return (f'<div style="{_PLACE_STYLE}">Weather for '
+            + _html.escape(place)
+            + f' &middot; <a href="{_html.escape(url, quote=True)}" '
+              f'style="{_CHANGE_STYLE}">Change</a></div>')
+
+
+def letter_place_text(place, url):
+    place = (place or '').strip()
+    if not place or not url:
+        return []
+    return [f'Weather for {place}. Change it: {url}', '']

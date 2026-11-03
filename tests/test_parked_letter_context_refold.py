@@ -6,8 +6,19 @@ from pathlib import Path
 
 import pytest
 
+import app_state
 import parked_letter_edit as ple
 from tests.test_parked_letter_edit import _park, db
+
+
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
 
 
 def _game_triple():
@@ -67,7 +78,7 @@ def _park_one_brain(db, parsed):
 def test_preview_groups_a_parked_game_triple_without_side_effects(db, monkeypatch):
     _user_id, hold_id = _park_one_brain(db, _game_triple())
     before_hold = copy.deepcopy(db.get_held_digest(hold_id))
-    before_snapshot = Path(ple._path(hold_id)).read_bytes()
+    before_snapshot = app_state.get(ple._key(hold_id))
     statements = []
     connection = db._connection
 
@@ -85,7 +96,7 @@ def test_preview_groups_a_parked_game_triple_without_side_effects(db, monkeypatc
     assert result['html'].count('<!--dn-row-->') == 1
     assert 'Bring Team Harbor post-game treats' in result['html']
     assert db.get_held_digest(hold_id) == before_hold
-    assert Path(ple._path(hold_id)).read_bytes() == before_snapshot
+    assert app_state.get(ple._key(hold_id)) == before_snapshot
     assert not [sql for sql in statements if sql.lstrip().upper().startswith(
         ('INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'CREATE', 'ALTER'))]
 

@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 import first_letter_freeze as flf
 from database import Database
@@ -34,11 +35,24 @@ def clear_worker_build_registry():
         flf._in_flight.clear()
 
 
+def _old_letters(db, uid, n=1):
+    """Letters sent weeks ago. log_digest stamps the wall clock, so a letter
+    logged at 4am ET would count as today's letter for a 7am family and
+    make these tests fail only at that hour."""
+    for _ in range(n):
+        db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_history SET sent_at = ? WHERE user_id = ?",
+            ((datetime.now(timezone.utc) - timedelta(days=30))
+             .strftime('%Y-%m-%d %H:%M:%S'), uid))
+
+
 def _mk_user(db, email='frozen@example.com', gid='g-frozen',
              digest_time='07:00', tz='America/New_York'):
     uid = db.create_user(email, gid, 'Frozen Parent')
     db.update_user(uid, onboarding_complete=1)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute("INSERT INTO user_tokens (user_id, access_token, "
                      "refresh_token) VALUES (?, ?, ?)", (uid, 'a', 'r'))
         conn.execute("UPDATE users SET digest_time = ?, timezone = ? "
@@ -52,9 +66,17 @@ def _freeze_reason(release_at):
         'digest_state': 'normal', 'base_subject': 'Test subject'})
 
 
+def _ownership_proof(uid):
+    """The proof a real park writes after the ownership check passes."""
+    return {'recipient': uid, 'rows': 0, 'owners': []}
+
+
 def _park(db, uid, email, release_at, html='<p>frozen letter</p>'):
+    meta = json.loads(_freeze_reason(release_at).split('|', 1)[1])
+    meta['account_ownership'] = _ownership_proof(uid)
+    reason = flf.REASON_PREFIX + '|' + json.dumps(meta)
     return db.create_held_digest(
-        uid, email, _freeze_reason(release_at), html,
+        uid, email, reason, html,
         subject='Test subject', text_body='frozen letter',
         recipients=json.dumps([email]))
 
@@ -63,6 +85,7 @@ def _park_advance(db, uid, email, release_at,
                   html='<p>advance letter</p>'):
     reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
         'release_at': release_at, 'letter_ledger_version': 1,
+        'account_ownership': _ownership_proof(uid),
     })
     return db.create_held_digest(
         uid, email, reason, html, subject='Advance subject',
@@ -79,7 +102,7 @@ def _current_horizon_marker(db, uid, *, founder_test=False):
     local_now = now.astimezone(pytz.timezone(tz))
     slot_local = (local_now - timedelta(minutes=1)).replace(
         second=0, microsecond=0)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             'UPDATE users SET digest_time = ?, timezone = ? WHERE id = ?',
             (slot_local.strftime('%H:%M'), tz, uid))
@@ -344,7 +367,11 @@ class TestEligibility:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
-            slot = slot + timedelta(days=1)
+            # Ask for tomorrow's slot instead of adding a day: the slot
+            # carries a fixed UTC offset, so slot + 1 day is an hour off
+            # across a clock change (Oct 31 -> Nov 1).
+            slot = digest_recovery.scheduled_send_local(
+                user, now + timedelta(days=1))
         return (slot - timedelta(minutes=minutes_before)) \
             .astimezone(timezone.utc)
 
@@ -749,7 +776,7 @@ class TestReleaser:
         hold = db.get_held_digest(hid)
         assert hold['status'] == 'released'
         # The release wrote the same history row a normal send writes.
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
                 (uid,)).fetchone()
@@ -817,7 +844,7 @@ class TestReleaser:
         assert db.get_held_digest(hid)['status'] == 'superseded'
         assert alerts == []
         assert founder_alerts == []
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
                 (uid,)).fetchone()[0] == 0
@@ -865,7 +892,7 @@ class TestReleaser:
         assert self._run_releaser(db, monkeypatch) == []
 
         assert db.get_held_digest(hid)['status'] == 'expired'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -889,7 +916,7 @@ class TestReleaser:
         assert self._run_releaser(db, monkeypatch) == []
 
         assert db.get_held_digest(hid)['status'] == 'expired'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -912,7 +939,7 @@ class TestReleaser:
 
         assert self._run_releaser(db, monkeypatch) == []
         assert db.get_held_digest(hid)['status'] == 'held'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -929,7 +956,7 @@ class TestReleaser:
         assert db.update_held_digest_status(hid, 'held') is True
         assert self._run_releaser(db, monkeypatch) == []
 
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             rows = conn.execute(
                 "SELECT id, status, error FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -946,7 +973,7 @@ class TestReleaser:
             uid, proof_key='hold-77',
             intended_slot='2026-09-18T11:00:00+00:00',
             parent_job_id='held_digest:77')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute(
                 "UPDATE digest_jobs SET created_at = datetime('now', '-1 day'), "
                 "completed_at = datetime('now', '-1 day') WHERE id = ?",
@@ -957,7 +984,7 @@ class TestReleaser:
         assert expired == []
         proof = db.get_digest_job(proof_id)
         assert proof['status'] == 'success'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 'SELECT COUNT(*) FROM digest_jobs WHERE user_id = ?',
                 (uid,)).fetchone()[0] == 1
@@ -985,7 +1012,7 @@ class TestReleaser:
         assert self._run_releaser(db, monkeypatch) == []
 
         assert db.get_held_digest(hid)['status'] == 'superseded'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -1097,7 +1124,8 @@ class TestReviewSurface:
         assert not hasattr(flf, 'notify_founder_frozen')
         import inspect
         import digest_sender
-        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        src = inspect.getsource(inspect.unwrap(
+            digest_sender.DigestSender.generate_and_send))
         assert 'notify_founder_frozen' not in src
         assert 'log_review_manifest' in src
 
@@ -1129,7 +1157,8 @@ class TestDiscardLever:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
-            slot += timedelta(days=1)
+            slot = digest_recovery.scheduled_send_local(
+                user, now + timedelta(days=1))
         now = (slot - timedelta(hours=2)).astimezone(timezone.utc)
         hid = _park(
             db, uid, 'frozen@example.com',
@@ -1284,7 +1313,8 @@ class TestParkIsNotASentLetter:
         the caller silently records a delivery that never happened."""
         import inspect
         import digest_sender
-        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        src = inspect.getsource(inspect.unwrap(
+            digest_sender.DigestSender.generate_and_send))
         assert '_freeze_parked = True' in src
 PREBUILD = 'DIGEST_PREBUILD_ENABLED'
 
@@ -1299,7 +1329,11 @@ class TestPrebuild:
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
         if slot <= now.astimezone(slot.tzinfo):
-            slot = slot + timedelta(days=1)
+            # Ask for tomorrow's slot instead of adding a day: the slot
+            # carries a fixed UTC offset, so slot + 1 day is an hour off
+            # across a clock change (Oct 31 -> Nov 1).
+            slot = digest_recovery.scheduled_send_local(
+                user, now + timedelta(days=1))
         return (slot - timedelta(minutes=minutes_before)) \
             .astimezone(timezone.utc)
 
@@ -1333,8 +1367,7 @@ class TestPrebuild:
     def test_established_family_is_eligible(self, db, monkeypatch):
         self._on(monkeypatch)
         uid = _mk_user(db)
-        for _ in range(20):
-            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        _old_letters(db, uid, 20)
         now = self._now_before_slot(db, uid, 90)
         ok, why = flf.eligible(db, db.get_user(uid), now)
         assert ok, why
@@ -1513,7 +1546,7 @@ class TestPrebuild:
         self._on(monkeypatch)
         uid = _mk_user(db, email='stale@example.com', gid='g-stale')
         db.update_user(uid, onboarding_complete=0)
-        db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        _old_letters(db, uid)
         user = db.get_user(uid)
         assert uid in flf._candidates(db)
         now = self._now_before_slot(db, uid, 90)
@@ -1553,7 +1586,7 @@ class TestPrebuild:
         self._on(monkeypatch)
         uid = _mk_user(db, email='kept@example.com', gid='g-kept')
         legacy = db.create_user('legacy@example.com', 'g-leg', 'Legacy')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute("UPDATE users SET household_id = NULL WHERE id = ?",
                          (legacy,))
         orig = db.get_user
@@ -1594,3 +1627,32 @@ class TestPrebuild:
         jid = db.create_digest_job(uid, trigger_source='scheduled')
         assert flf.skip_scheduled_write(
             db, uid, jid, user=db.get_user(uid)) is True
+
+
+@pytest.mark.parametrize('helper_cls', [TestEligibility, TestPrebuild])
+@pytest.mark.parametrize('wall_now,expected_now', [
+    ('2026-10-31T06:00:00+00:00', '2026-10-31T10:55:00+00:00'),
+    ('2026-10-31T12:59:00+00:00', '2026-11-01T11:55:00+00:00'),
+    ('2026-11-01T06:00:00+00:00', '2026-11-01T11:55:00+00:00'),
+    ('2026-03-07T13:00:00+00:00', '2026-03-08T10:55:00+00:00'),
+])
+def test_before_slot_helpers_keep_local_time_across_dst(
+        db, monkeypatch, helper_cls, wall_now, expected_now):
+    """Five minutes before 7am stays 6:55am across both clock changes."""
+    import digest_recovery
+    wall_now = datetime.fromisoformat(wall_now)
+    expected_now = datetime.fromisoformat(expected_now)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (wall_now.astimezone(tz) if tz is not None
+                    else wall_now.replace(tzinfo=None))
+
+    monkeypatch.setattr(__name__ + '.datetime', FrozenDateTime)
+    uid = _mk_user(db)
+    now = helper_cls()._now_before_slot(db, uid, 5)
+    slot = digest_recovery.scheduled_send_local(db.get_user(uid), now)
+
+    assert now == expected_now
+    assert slot - now.astimezone(slot.tzinfo) == timedelta(minutes=5)

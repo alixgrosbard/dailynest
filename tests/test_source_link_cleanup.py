@@ -6,6 +6,7 @@ one family may spend, what happens when the budget runs out mid-family,
 and the promise that a default run changes nothing.
 """
 
+import json
 import os
 import sys
 import time
@@ -43,6 +44,7 @@ def _rows_for(db, user_id, days=None):
 def _isolate(tmp_path, monkeypatch):
     """Markers on a temp dir, flags off, DB reads from the fake."""
     monkeypatch.setattr(slc, '_marker_dir', lambda: str(tmp_path))
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
     monkeypatch.setattr(slc, 'linked_rows', _rows_for)
     for name in ('SOURCE_LINK_CLEANUP_ENABLED', 'SOURCE_LINK_CLEANUP_EXECUTE',
                  'SOURCE_LINK_CLEANUP_ACCOUNTS', 'SOURCE_LINK_CLEANUP_RUN_NOW',
@@ -259,6 +261,44 @@ def test_it_stops_itself_when_every_family_has_been_read():
     assert result['fleet_complete'] is True
     assert result['families'] == []
     assert slc.read_cursor()['completed_at']
+
+
+def test_the_cursor_lives_in_app_state_not_in_a_file(tmp_path):
+    import app_state
+    assert slc.write_cursor({'done': ['u1'], 'completed_at': '',
+                             'executed': False, 'seen': {}}) is True
+    assert json.loads(app_state.get('cursor:source_link_cleanup'))['done'] == ['u1']
+    assert slc.read_cursor()['done'] == ['u1']
+    assert [n for n in os.listdir(tmp_path) if 'cursor' in n] == []
+
+
+def test_a_cursor_left_on_disk_before_the_move_is_carried_across(tmp_path):
+    (tmp_path / '.source_link_cleanup_cursor.json').write_text(json.dumps(
+        {'done': ['u1', 'u2'], 'completed_at': '', 'executed': True,
+         'seen': {'u3': ['h']}}))
+    got = slc.read_cursor(executing=True)
+    assert got['done'] == ['u1', 'u2'] and got['seen'] == {'u3': ['h']}
+    # The table is the truth after the first read; the stale file cannot
+    # undo a later write.
+    slc.reset_cursor()
+    assert slc.read_cursor()['done'] == []
+
+
+def test_a_broken_cursor_starts_a_fresh_pass(tmp_path):
+    import app_state
+    app_state.set('cursor:source_link_cleanup', 'not json')
+    assert slc.read_cursor() == {'done': [], 'completed_at': '',
+                                 'executed': False, 'seen': {}}
+
+
+def test_a_cursor_that_cannot_be_saved_is_reported_not_raised(monkeypatch):
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(app_state, 'set_json', boom)
+    assert slc.write_cursor({'done': []}) is False
 
 
 def test_a_dead_gmail_is_a_skip_not_a_stopped_pass():

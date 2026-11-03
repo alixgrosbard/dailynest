@@ -27,6 +27,7 @@ import datetime as _dt
 import re
 
 import pytest
+from tests.neutral_db import reopen as neutral_reopen
 import pytz
 
 import digest_safety_gate
@@ -190,7 +191,7 @@ class TestGuardOn:
         uid = _user(db)
         _send(db, uid, mail)
 
-        assert Database(db_path=db.db_path).claim_quiet_start_email(uid) \
+        assert neutral_reopen(db).claim_quiet_start_email(uid) \
             is True
 
     def test_a_broken_check_sends_the_ordinary_digest(self, db, mail,
@@ -307,7 +308,9 @@ class TestOrphanedAiFindingsAreDiscarded:
         s1, r1 = _send(db, uid, mail)
         _nothing_sent(s1, mail)
 
-        db2 = Database(db_path=str(db.db_path) + '2')
+        # A second, independent database (on Postgres the suite maps a new
+        # path to a fresh clone of the template).
+        db2 = Database(db_path=str(getattr(db, 'db_path', 'second-store')) + '2')
         uid2 = _user(db2)
         mail.sent.clear()
         s2, r2 = _send(db2, uid2, mail)

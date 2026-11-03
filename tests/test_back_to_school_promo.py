@@ -21,6 +21,19 @@ from datetime import datetime
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _old_list_price(monkeypatch):
+    """These tests model the sale coupon on the OLD $240 / $24 list price,
+    the only price billing will put it on since the 2026-10-07 reprice."""
+    import billing
+    monkeypatch.setattr(
+        billing, '_list_price_cents',
+        lambda pid: 2400 if 'monthly' in str(pid or '') else 24000)
+    # The switch-over safety net has its own tests below; here the sale
+    # coupon follows the promo dates alone.
+    monkeypatch.setattr(billing, '_old_price_still_live', lambda pid, c='annual': False)
+
+
 # ---------------------------------------------------------------------------
 # Date window
 # ---------------------------------------------------------------------------
@@ -248,32 +261,21 @@ def test_context_processor_fails_closed_on_import_error(app, monkeypatch):
         assert ws._inject_back_to_school_promo()['back_to_school_promo_on'] is False
 
 
-def test_homepage_shows_the_promo_when_active(app, monkeypatch):
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+@pytest.mark.parametrize('force', ['1', '0'])
+def test_homepage_shows_the_new_regular_price_either_way(app, monkeypatch, force):
+    """2026-10-07: the sale is over and $9.99 is the regular price, so the
+    homepage is the same whatever the old sale switch says."""
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', force)
     body = app.test_client().get('/').get_data(as_text=True)
-    assert 'Back to school pricing, until Sept 15' in body
     assert 'id="lp-price-amount">$9.99<' in body
-    assert '$119 billed annually.' in body
-    assert 'Save $49 a year vs monthly' in body
-    # Sale numbers in the hero must carry the end date. Regular is
-    # $20/mo billed annually / $24 monthly; these are the campaign.
-    assert 'Then $9.99/mo billed annually, or $14/mo, until Sept 15.' in body
-    # List-price strikethrough and list-price "savings" were a lie:
-    # $9.99 vs $20 is not a plan she can pick, and Monthly is $14.
-    assert 'id="lp-price-was"' not in body
-    assert 'Save $121' not in body
-    assert 'Save $120' not in body
-
-
-def test_homepage_hides_the_promo_when_inactive(app, monkeypatch):
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
-    body = app.test_client().get('/').get_data(as_text=True)
+    assert '$119 a year' in body
+    assert 'Then $9.99/mo billed annually.' in body
+    assert '2 weeks free' in body
     assert 'Back to school pricing' not in body
     assert 'until Sept 15' not in body
-    # The CSS rule always exists; only the MARKUP (an id'd element) is
-    # conditional, so check for the actual struck-price span.
+    assert '$14' not in body
+    assert 'id="lp-price-amount">$20<' not in body
     assert 'id="lp-price-was"' not in body
-    assert 'id="lp-price-amount">$20<' in body
 
 
 def test_mothers_day_is_never_touched_by_the_promo(app, monkeypatch):
@@ -285,23 +287,14 @@ def test_mothers_day_is_never_touched_by_the_promo(app, monkeypatch):
     assert 'id="lp-price-was"' not in body
 
 
-def test_js_promo_flag_and_toggle_amounts_present(app, monkeypatch):
-    """The toggle must show the RIGHT promo price for whichever cadence
-    is selected, not just the one rendered server-side."""
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+def test_js_toggle_amounts_are_the_new_prices(app):
+    """The toggle must show the right price for whichever cadence is picked."""
     body = app.test_client().get('/').get_data(as_text=True)
-    assert 'PROMO_ACTIVE = true' in body
-    assert "amt: '$14'" in body
+    assert "amt: '$12.99'" in body
     assert "amt: '$9.99'" in body
-    assert "save: 'Save $49 a year vs monthly'" in body
-    assert "was: '$24'" not in body
-    assert "was: '$20'" not in body
-
-
-def test_js_promo_flag_is_false_when_inactive(app, monkeypatch):
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
-    body = app.test_client().get('/').get_data(as_text=True)
-    assert 'PROMO_ACTIVE = false' in body
+    assert "amt: '$14'" not in body
+    assert "amt: '$24'" not in body
+    assert "amt: '$20'" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +483,7 @@ def test_partner_signup_keeps_the_cheaper_public_price_after_the_cutoff(
         cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
     assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
     # The extra month is hers either way.
-    assert captured['subscription_data']['trial_period_days'] == 60
+    assert captured['subscription_data']['trial_period_days'] == 44
 
 
 def test_partner_signup_after_the_promo_gets_twenty_percent_off(monkeypatch):
@@ -615,3 +608,88 @@ def test_the_fix_is_on_when_nobody_sets_anything(monkeypatch):
     for off in ('0', 'false', 'no', 'off', 'OFF'):
         monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', off)
         assert billing.promo_honors_signup_date() is False, off
+
+
+# ---------------------------------------------------------------------------
+# 2026-10-07 reprice: $119/yr and $12.99/mo are the list price now
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('cadence,new_cents', [('annual', 11900), ('monthly', 1299)])
+def test_sale_coupon_never_rides_on_the_new_price(monkeypatch, cadence, new_cents):
+    """$121 off $119 is a free year, and $10 off $12.99 is $2.99/mo. A
+    no-card customer promised the sale already gets that price or better."""
+    import billing
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: new_cents)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/', cadence=cadence,
+        signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert 'discounts' not in captured
+    assert captured['allow_promotion_codes'] is True
+
+
+def test_unreadable_price_gets_no_sale_coupon(monkeypatch):
+    """A failed Stripe read bills plain list price, never a stacked coupon."""
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: None)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert 'discounts' not in captured
+
+
+def test_partner_gets_twenty_percent_off_the_new_price(monkeypatch):
+    """With the sale coupon out of the picture, Lindsay's 20% applies."""
+    import billing
+    import partner_deals
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: 11900)
+    monkeypatch.setattr(partner_deals, 'ensure_partner_percent_coupon',
+                        lambda percent: 'coupon-20pct')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert captured['discounts'] == [{'coupon': 'coupon-20pct'}]
+
+
+def test_trial_is_two_weeks():
+    import billing
+    assert billing.TRIAL_DAYS == 14
+    assert billing.trial_days_for_cohort(None) == 14
+
+
+def test_old_price_still_in_stripe_gets_the_119_coupon(monkeypatch):
+    """Deploy lands before the Stripe prices are swapped: the site says $119,
+    so checkout must not bill $240."""
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setattr(billing, '_old_price_still_live',
+                        billing._back_to_school_coupon_fits)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
+
+
+def test_safety_net_is_quiet_once_the_new_price_is_live(monkeypatch):
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: 11900)
+    monkeypatch.setattr(billing, '_old_price_still_live',
+                        billing._back_to_school_coupon_fits)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert 'discounts' not in captured
+
+
+def test_kill_switch_turns_the_safety_net_off(monkeypatch):
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    monkeypatch.setattr(billing, '_old_price_still_live',
+                        billing._back_to_school_coupon_fits)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert 'discounts' not in captured

@@ -196,3 +196,35 @@ def fetch_message_with_inline_attachments(
             # unavailable. The MIME renderer will select its normal fallback.
             continue
     return message, inline_data
+
+
+def find_messages(credential_loader, mailbox_id, query, max_results=5):
+    """Search one mailbox; return ([{id, subject, sender, date}], more).
+
+    `more` is True when Gmail says results exist past this page, so a caller
+    never treats the first page as the whole answer.
+    """
+    credentials = credential_loader(mailbox_id)
+    if not credentials:
+        raise ProviderCredentialsMissing('mailbox credentials unavailable')
+    service = build_gmail_service(credentials)
+    listing = execute_request(service.users().messages().list(
+        userId='me', q=query, maxResults=max_results,
+        includeSpamTrash=False)) or {}
+    found = []
+    for ref in (listing.get('messages') or [])[:max_results]:
+        message_id = str((ref or {}).get('id') or '')
+        if not message_id:
+            continue
+        meta = execute_request(service.users().messages().get(
+            userId='me', id=message_id, format='metadata',
+            metadataHeaders=['Subject', 'From', 'Date'])) or {}
+        headers = {str(h.get('name') or '').lower(): str(h.get('value') or '')
+                   for h in (meta.get('payload') or {}).get('headers') or []}
+        found.append({'id': message_id,
+                      'subject': headers.get('subject', ''),
+                      'sender': headers.get('from', ''),
+                      'date': headers.get('date', '')})
+    more = bool(listing.get('nextPageToken')) or len(
+        listing.get('messages') or []) > max_results
+    return found, more

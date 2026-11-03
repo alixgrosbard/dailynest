@@ -30,6 +30,7 @@ a calendar date or compares against the real wall clock.
 
 import os
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 import sys
 import uuid
 from datetime import datetime, timedelta
@@ -82,7 +83,7 @@ def _mk_user(db, email=None, **overrides):
     uid = db.create_user(email, 'g-' + uuid.uuid4().hex[:8], 'Test Parent')
     db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     if overrides:
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         sets = ', '.join(f"{k} = ?" for k in overrides)
         conn.execute(f"UPDATE users SET {sets} WHERE id = ?",
                      (*overrides.values(), uid))
@@ -118,7 +119,7 @@ def _warn(db, uid, final=False):
            else 'trial_ending_email_sent_at')
     ends = db._parse_naive_dt((db.get_user(uid) or {}).get('trial_ends_at'))
     when = (ends - timedelta(days=1 if final else 4)) if ends else datetime.now()
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute(f"UPDATE users SET {col} = ? WHERE id = ?",
                  (when.isoformat(), uid))
     conn.commit()
@@ -126,7 +127,7 @@ def _warn(db, uid, final=False):
 
 
 def _events(db, uid, kind=None):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     if kind:
         rows = conn.execute(
             "SELECT kind, detail, severity FROM digest_quality_events "
@@ -140,7 +141,7 @@ def _events(db, uid, kind=None):
 
 
 def _digest_jobs(db, uid):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     rows = conn.execute(
         "SELECT id, trigger_source FROM digest_jobs WHERE user_id = ?",
         (uid,)).fetchall()
@@ -417,7 +418,7 @@ class TestOverrideTelemetry:
         _interlock_on(monkeypatch)
         uid, hh = _expired_unwarned(db, email='rollup.me@example.com')
         _scheduler(db)._run_household_digest(hh)
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         (email,) = conn.execute(
             "SELECT user_email FROM digest_quality_events WHERE kind = ?",
             (entitlement.OVERRIDE_KIND,)).fetchone()
@@ -487,7 +488,7 @@ class TestAStampIsNotAutomaticallyEvidence:
         _enforcement_on(monkeypatch)
         _interlock_on(monkeypatch)
         uid, hh = _expired_unwarned(db)
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE users SET trial_ending_courtesy_sent_at = ? "
                      "WHERE id = ?", (datetime.now().isoformat(), uid))
         conn.commit()
@@ -504,7 +505,7 @@ class TestAStampIsNotAutomaticallyEvidence:
         _enforcement_on(monkeypatch)
         _interlock_on(monkeypatch)
         uid, hh = _expired_unwarned(db)
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE users SET trial_ending_email_sent_at = ? "
                      "WHERE id = ?",
                      ((datetime.now() - timedelta(days=400)).isoformat(), uid))
@@ -520,7 +521,7 @@ class TestAStampIsNotAutomaticallyEvidence:
         _interlock_on(monkeypatch)
         uid, hh = _expired_unwarned(db)
         ends = db._parse_naive_dt(db.get_user(uid)['trial_ends_at'])
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE users SET trial_ending_email_sent_at = ? "
                      "WHERE id = ?", ((ends - timedelta(days=4)).isoformat(),
                                       uid))
@@ -539,7 +540,7 @@ class TestAStampIsNotAutomaticallyEvidence:
         _interlock_on(monkeypatch)
         uid, hh = _expired_unwarned(db)
         ends = db._parse_naive_dt(db.get_user(uid)['trial_ends_at'])
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE users SET trial_ending_email_sent_at = ?, "
                      "stripe_customer_id = 'cus_live' WHERE id = ?",
                      ((ends - timedelta(days=4)).isoformat(), uid))
@@ -549,9 +550,10 @@ class TestAStampIsNotAutomaticallyEvidence:
         _scheduler(db)._run_household_digest(hh)
         assert _capture_run == [hh]
 
+    @pytest.mark.sqlite_only("stores the text 'whenever' in users.trial_ends_at; a Postgres TIMESTAMP column cannot hold unparseable text")
     def test_an_unparseable_trial_end_is_not_evidence(self, db):
         uid, hh = _expired_unwarned(db)
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE users SET trial_ending_email_sent_at = ?, "
                      "trial_ends_at = 'whenever' WHERE id = ?",
                      (datetime.now().isoformat(), uid))

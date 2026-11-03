@@ -61,8 +61,11 @@ class TestBareUnsubscribeRescue:
         assert verify_recipient_unsubscribe_token(rid, tok) is True
         assert 'Stop this briefing' in sent[0]['html']
 
-    def test_unknown_address_still_says_check_inbox(self, app, temp_db,
-                                                    monkeypatch):
+    def test_unknown_address_gets_its_own_address_link(self, app, temp_db,
+                                                       monkeypatch):
+        # Formerly this sent nothing and still said "check your inbox": a
+        # waitlist or invite address had no working opt-out. It now gets a
+        # link that records the opt-out against the address itself.
         from web_server import unsubscribe
         sent = []
         monkeypatch.setattr(
@@ -73,7 +76,11 @@ class TestBareUnsubscribeRescue:
                 data={'rescue': '1', 'rescue_email': 'nobody@x.com'}):
             page = unsubscribe()
         assert 'Check your inbox' in page
-        assert sent == []
+        assert len(sent) == 1 and sent[0]['to'] == 'nobody@x.com'
+        from email_service import signed_address_unsubscribe_url
+        import html as _html
+        assert signed_address_unsubscribe_url('nobody@x.com') in \
+            _html.unescape(sent[0]['html_body'])
 
     def test_get_never_sends(self, app, temp_db, monkeypatch):
         from web_server import unsubscribe

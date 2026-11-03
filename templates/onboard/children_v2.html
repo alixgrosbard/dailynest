@@ -165,8 +165,8 @@
             server also refuses empty "That's everyone", so the required
             fields are the only way past this screen. -#}
         <div class="kid-actions">
-            <p class="kid-actions-hint">More than one kid? Add them one at a time.</p>
-            <button type="submit" name="action" value="add" class="btn btn-add-kid">+ Add another kid</button>
+            <p class="kid-actions-hint{% if signup_v2_on %} kid-actions-hint-quiet{% endif %}">More than one kid? Add them one at a time.</p>
+            <button type="submit" name="action" value="add" class="btn btn-add-kid{% if signup_v2_on %} btn-add-kid-quiet{% endif %}">+ Add another kid</button>
             <button type="submit" name="action" value="done" class="btn btn-primary btn-done"
                     {% if children %}formnovalidate{% endif %}>{% if signup_v2_on %}Continue{% else %}That's everyone &rarr;{% endif %}</button>
             {% if signup_v2_on %}
@@ -292,6 +292,26 @@
     font-family: Nunito, sans-serif;
     font-weight: 700;
 }
+/* SIGNUP_V2, 2026-10-09: "+ Add another kid" was a full-width coral outline
+   button sitting ABOVE Continue, so on a phone the two looked equally
+   important and the wrong one came first. It is now a quiet blue text
+   button shown BELOW Continue. It stays FIRST in the DOM (see the note
+   above the buttons) so Enter in a text field still saves the kid instead
+   of jumping ahead; only the visual order changes. */
+.kid-actions .btn-done { order: 1; }
+.kid-actions .kid-actions-hint-quiet { order: 2; text-align: center; margin-top: 4px; }
+.kid-actions .btn-add-kid-quiet {
+    order: 2;
+    background: transparent;
+    border: none;
+    color: var(--blue, #4A7AE5);
+    font-weight: 700;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+.kid-actions .btn-add-kid-quiet:hover { background: transparent; text-decoration: underline; }
+.kid-actions .kid-next-line { order: 3; }
+.kid-actions .kid-lock-line { order: 4; }
 .kid-next-line { margin: 4px 0 0; text-align: center; font-size: 14px; color: var(--text-dim, #4A4A52); line-height: 1.5; }
 .kid-lock-line { margin: 0; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12.5px; color: var(--text-mute, #8A8A94); }
 

@@ -8,6 +8,8 @@ the one seam every Gmail picture read goes through.
 import importlib.util
 import os
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
+from tests.neutral_db import table_columns as neutral_table_columns
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -78,13 +80,11 @@ def test_reuse_is_off_by_default(monkeypatch, tmp_path):
 
 
 def test_reuse_accounts_narrow_to_named_families(monkeypatch, tmp_path):
+    from database import Database
     db = tmp_path / 'users.db'
-    conn = sqlite3.connect(str(db))
-    conn.execute('CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT)')
-    conn.execute("INSERT INTO users VALUES ('u1', 'Alix@Example.com')")
-    conn.execute("INSERT INTO users VALUES ('u2', 'other@example.com')")
-    conn.commit()
-    conn.close()
+    with Database(db_path=str(db))._connection() as conn:
+        conn.execute("INSERT INTO users (id, email, google_id) VALUES ('u1', 'Alix@Example.com', 'g1')")
+        conn.execute("INSERT INTO users (id, email, google_id) VALUES ('u2', 'other@example.com', 'g2')")
     monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', '1')
     monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'alix@example.com')
     assert att.reuse_enabled_for('u1', str(db)) is True
@@ -112,7 +112,7 @@ def test_miss_then_complete_then_hit_counts_uses(tmp_path):
     third = store.begin('u1', KEY, VER)
     assert third.hit
 
-    conn = sqlite3.connect(store.db_path)
+    conn = neutral_connect(store)
     row = conn.execute(
         f'SELECT status, use_count, text_chars, caller, first_message_id, '
         f'claim_token FROM {att.TABLE}').fetchone()
@@ -123,7 +123,7 @@ def test_miss_then_complete_then_hit_counts_uses(tmp_path):
 def test_stored_text_is_not_plaintext_on_disk(tmp_path):
     store = _plain_store(tmp_path)
     store.complete('u1', KEY, VER, 'Secret flyer text')
-    conn = sqlite3.connect(store.db_path)
+    conn = neutral_connect(store)
     blob, = conn.execute(f'SELECT text_encrypted FROM {att.TABLE}').fetchone()
     conn.close()
     assert blob == 'enc:Secret flyer text'
@@ -193,7 +193,7 @@ def test_complete_refuses_blank_text(tmp_path):
 def test_undecryptable_or_tampered_row_is_a_miss(tmp_path):
     store = _plain_store(tmp_path)
     store.complete('u1', KEY, VER, 'real text')
-    conn = sqlite3.connect(store.db_path)
+    conn = neutral_connect(store)
     conn.execute(f"UPDATE {att.TABLE} SET text_encrypted = 'garbage'")
     conn.commit()
     conn.close()
@@ -203,7 +203,7 @@ def test_undecryptable_or_tampered_row_is_a_miss(tmp_path):
 
     store2 = _plain_store(tmp_path)
     store2.complete('u2', KEY, VER, 'real text')
-    conn = sqlite3.connect(store2.db_path)
+    conn = neutral_connect(store2)
     conn.execute(f"UPDATE {att.TABLE} SET text_sha256 = 'wrong' WHERE user_id = 'u2'")
     conn.commit()
     conn.close()
@@ -278,7 +278,7 @@ def test_read_with_reuse_stores_only_complete_text(tmp_path):
         # and the very next ask is a fresh claim, not a wait on a dead claim
         assert store.begin('u1', KEY, VER).status == 'claimed'
         store.release('u1', KEY, VER, store.begin('u1', KEY, VER).token or '')
-        conn = sqlite3.connect(store.db_path)
+        conn = neutral_connect(store)
         conn.execute(f'DELETE FROM {att.TABLE}')
         conn.commit()
         conn.close()
@@ -348,11 +348,9 @@ def test_table_is_created_at_boot_and_leaves_with_the_account():
     assert 'attachment_transcripts' in Database.USER_ID_CLEANUP_TABLES
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, 'boot.db')
-        Database(db_path=db_path)
-        conn = sqlite3.connect(db_path)
-        cols = {r[1] for r in conn.execute(
-            'PRAGMA table_info(attachment_transcripts)').fetchall()}
-        conn.close()
+        db = Database(db_path=db_path)
+        with db._connection() as conn:
+            cols = set(neutral_table_columns(conn, 'attachment_transcripts'))
     assert {'user_id', 'content_key', 'extractor_version', 'status',
             'text_encrypted', 'text_sha256', 'last_used_at'} <= cols
 

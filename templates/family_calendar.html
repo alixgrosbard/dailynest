@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 
-{% block title %}The shared family calendar still needs you to type | DailyNest{% endblock %}
+{% block title %}Family calendars still need you to type | DailyNest{% endblock %}
 
-{% block meta_description %}Cozi and a shared Google Calendar only show what someone typed. DailyNest reads school and camp email, finds the dates, and sends one briefing. About 3 minutes. 30 days free.{% endblock %}
+{% block meta_description %}Cozi and Google Calendar only show what someone typed. DailyNest reads the emails and sends one briefing. 2 weeks free.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/family-calendar{% endblock %}
 
 {% block og_title %}The shared family calendar still needs you to type.{% endblock %}
-{% block og_description %}Cozi, Google Calendar, a shared list: someone still types every school event. DailyNest reads the emails and sends one briefing. 30 days free.{% endblock %}
+{% block og_description %}Cozi, Google Calendar, a shared list: someone still types every school event. DailyNest reads the emails and sends one briefing. 2 weeks free.{% endblock %}
 {% block og_url %}https://dailynest.io/family-calendar{% endblock %}
 
 {% block twitter_title %}The shared family calendar still needs you to type.{% endblock %}
@@ -40,7 +40,7 @@
 {% if not session.user_id %}
 <div class="adlp-nav">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start free trial</a>
 </div>
 {% endif %}
 {% endblock %}
@@ -82,7 +82,7 @@
     <section class="adlp-cta">
         <h2>Start in <em>about 3 minutes.</em></h2>
         <p>Read-only Gmail. We never send from your account.</p>
-        <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day free trial</a>
+        <a href="{{ signup_cta_url }}" class="cta-btn">Start free trial</a>
         <p class="micro"><a href="{{ url_for('pricing') }}">See pricing</a></p>
     </section>
 

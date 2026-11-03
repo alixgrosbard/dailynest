@@ -492,7 +492,8 @@ def test_send_letter_reports_a_failed_send(client, wired, db):
 
 def test_send_letter_delivered_but_unrecorded_is_a_500(client, wired, db, monkeypatch):
     user, send = wired
-    monkeypatch.setattr(Database, 'log_digest',
+    # type(db): on Postgres `Database()` is a PostgresDatabase.
+    monkeypatch.setattr(type(db), 'log_digest',
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError('db')))
     r = _post(client, {'user': user['email'], 'subject': SUBJECT,
                        'html': HTML, 'execute': True})

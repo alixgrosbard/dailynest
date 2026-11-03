@@ -647,6 +647,7 @@ def parse_rendered_rows(html):
             'deadline': day_ids.get(day_label, ''),
             'time': clock,
             'child': _qa_text(kid_match.group(1)) if kid_match else '',
+            'day_label': day_label,
             '_nested': nested,
             '_parent': parent,
         })
@@ -664,6 +665,12 @@ def _qa_roster(children):
         school = str(child.get('school') or '').strip()
         if school and school not in org_names:
             org_names.append(school)
+    try:
+        # With the kid-to-school facts the comparator reads (row_hygiene.OrgNames).
+        import row_hygiene as _rh
+        org_names = _rh.org_names_from_children(children)
+    except Exception:  # noqa: BLE001
+        pass
     return kid_names, org_names
 
 
@@ -782,7 +789,17 @@ def check_repeated_rows(html, user="", children=None):
 
 
 def check_orphaned_context_rows(html, user="", children=None):
-    """A to-do that belongs to an event has to sit UNDER that event."""
+    """A to-do that belongs to an event has to sit UNDER that event.
+
+    Not under the bottom-list layout (founder 2026-09-29): there every
+    to-do sits at the bottom on purpose, and the event carries a gray
+    context line instead."""
+    try:
+        import todo_cap
+        if todo_cap.layout_v2_enabled():
+            return []
+    except Exception:
+        pass
     orphans = _qa_orphan_pairs(parse_rendered_rows(html), children)
     if not orphans:
         return []

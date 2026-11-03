@@ -1,0 +1,181 @@
+{
+  "id": "failed_render_retry",
+  "title": "The letter fails to print once; the retry prints the same facts without paying for a second read; doors-open is not the start time",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-30T05:00",
+      "emails": [
+        {
+          "id": "chs-1",
+          "thread": "chs-1",
+          "sent": "2026-10-29T10:00",
+          "from": "Chess Club <chess@maplegrove.example>",
+          "subject": "Library tournament",
+          "body": "Ben's chess club tournament is Saturday, Nov 14 at the library. Doors open at 9:30 AM and the first game starts at 10:00 AM. Please bring a signed waiver by Nov 12."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:chs-1", "decision": "items", "items": ["N1", "N2"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "chess",
+              "action": "new",
+              "kind": "event",
+              "title": "Chess club tournament",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-14",
+              "time": "10:00 AM",
+              "place": "library",
+              "evidence": {
+                "start": {"m": "email:chs-1", "q": "Ben's chess club tournament is Saturday, Nov 14 at the library"},
+                "time": {"m": "email:chs-1", "q": "the first game starts at 10:00 AM"},
+                "place": {"m": "email:chs-1", "q": "at the library"},
+                "kid": {"m": "email:chs-1", "q": "Ben's chess club"}
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "waiver",
+              "action": "new",
+              "kind": "todo",
+              "title": "Bring signed chess waiver",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "deadline": {"date": "2026-11-12", "type": "by"},
+              "event_of": "N1",
+              "evidence": {
+                "deadline": {"m": "email:chs-1", "q": "bring a signed waiver by Nov 12"},
+                "kid": {"m": "email:chs-1", "q": "Ben's chess club"}
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "doors_open_time_given_as_start",
+            "why": "The model gives the doors-open time, 9:30 AM, as the tournament time.",
+            "answer": {
+              "messages": [{"m": "email:chs-1", "decision": "items", "items": ["N1", "N2"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "chess",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Chess club tournament",
+                  "kid": "Ben",
+                  "certainty": "confirmed",
+                  "start": "2026-11-14",
+                  "time": "9:30 AM",
+                  "place": "library",
+                  "evidence": {
+                    "start": {"m": "email:chs-1", "q": "Ben's chess club tournament is Saturday, Nov 14 at the library"},
+                    "time": {"m": "email:chs-1", "q": "Doors open at 9:30 AM"},
+                    "place": {"m": "email:chs-1", "q": "at the library"},
+                    "kid": {"m": "email:chs-1", "q": "Ben's chess club"}
+                  }
+                },
+                {
+                  "ref": "N2",
+                  "key": "waiver",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Bring signed chess waiver",
+                  "kid": "Ben",
+                  "certainty": "confirmed",
+                  "deadline": {"date": "2026-11-12", "type": "by"},
+                  "event_of": "N1",
+                  "evidence": {
+                    "deadline": {"m": "email:chs-1", "q": "bring a signed waiver by Nov 12"},
+                    "kid": {"m": "email:chs-1", "q": "Ben's chess club"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "chess",
+                "title_has": "chess club tournament",
+                "date": "2026-11-14",
+                "kid": "Ben",
+                "time_has": null,
+                "time_never": ["9:30"],
+                "because": {"email": "chs-1", "sentence": "Ben's chess club tournament is Saturday, Nov 14 at the library"}
+              },
+              {
+                "item": "waiver",
+                "title_has": "waiver",
+                "date": "2026-11-12",
+                "kid": "Ben",
+                "date_never": ["2026-11-14"],
+                "because": {"email": "chs-1", "sentence": "bring a signed waiver by Nov 12"}
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "chess",
+          "title_has": "chess club tournament",
+          "date": "2026-11-14",
+          "kid": "Ben",
+          "time_has": "10:00 AM",
+          "time_never": ["9:30"],
+          "because": {"email": "chs-1", "sentence": "Ben's chess club tournament is Saturday, Nov 14 at the library"}
+        },
+        {
+          "item": "waiver",
+          "title_has": "waiver",
+          "date": "2026-11-12",
+          "kid": "Ben",
+          "date_never": ["2026-11-14"],
+          "because": {"email": "chs-1", "sentence": "bring a signed waiver by Nov 12"}
+        }
+      ],
+      "render_fails_first": true
+    },
+    {
+      "family": "a",
+      "local": "2026-10-31T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "chess",
+          "title_has": "chess club tournament",
+          "date": "2026-11-14",
+          "kid": "Ben",
+          "time_has": "10:00 AM",
+          "time_never": ["9:30"],
+          "because": {"email": "chs-1", "sentence": "Ben's chess club tournament is Saturday, Nov 14 at the library"}
+        },
+        {
+          "item": "waiver",
+          "title_has": "waiver",
+          "date": "2026-11-12",
+          "kid": "Ben",
+          "date_never": ["2026-11-14"],
+          "because": {"email": "chs-1", "sentence": "bring a signed waiver by Nov 12"}
+        }
+      ]
+    }
+  ]
+}

@@ -13,6 +13,7 @@ again.
 import uuid
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 from database import Database
 from digest_qa import build_repair_queue, repair_queue_line, build_qa_report
@@ -34,7 +35,7 @@ def _find(db, run_date, message, user="parent@example.com", severity="high"):
 def _backdate_repairs(db, days):
     """Force repair events into the past so a subsequent finding is strictly
     newer — deterministic re-open tests without sleeping across seconds."""
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_quality_events SET created_at = "
             "datetime('now', ?) WHERE kind = 'finding_repaired'",

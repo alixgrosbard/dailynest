@@ -5,12 +5,14 @@ import hashlib
 import json
 import os
 import secrets
-import sqlite3
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+import db_portable
 
 
 # SUNSET: remove this switch after broad rollout has clean restart and delivery
@@ -89,14 +91,28 @@ class CheckpointContext:
 
 
 class Checkpoints:
-    """Transactional SQLite store; each method opens a short connection."""
+    """Transactional store on the main database (SQLite or Postgres); each
+    method is one short transaction.
+
+    `db_path` is a SQLite file path (tests, the SQLite backend's own
+    `Database.db_path`) or a database object (`Database()` /
+    `PostgresDatabase`), which is what a Postgres process must pass: it has
+    no file."""
+
+    _LOCK_KEY = "briefing_builds"
 
     TERMINAL_RETENTION_SECONDS = 30 * 24 * 60 * 60
 
-    def __init__(self, db_path: str, *, enabled: Optional[bool] = None,
+    def __init__(self, db_path, *, enabled: Optional[bool] = None,
                  lease_seconds: int = 300,
                  clock: Optional[Callable[[], datetime]] = None):
-        self.db_path = Path(db_path)
+        if isinstance(db_path, (str, os.PathLike)):
+            self.db_path = Path(db_path)
+            self._db = None
+        else:
+            self._db = db_path
+            raw_path = getattr(db_path, "db_path", None)
+            self.db_path = Path(raw_path) if raw_path else None
         self.enabled = checkpoints_enabled() if enabled is None else enabled
         self.lease_seconds = lease_seconds
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -114,10 +130,23 @@ class Checkpoints:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+    def _database(self):
+        if self._db is None:
+            from database import Database
+            self._db = Database(str(self.db_path))
+        return self._db
+
+    @contextmanager
+    def _connect(self):
+        """One transaction: commits on success, rolls back on error, always
+        released. Foreign keys are on, so a deleted build takes its
+        checkpoints with it on SQLite as it does on Postgres."""
+        with self._database()._connection() as conn:
+            db_portable.enable_foreign_keys(conn)
+            yield conn
+
+    def _begin(self, conn) -> None:
+        db_portable.begin_write(conn, self._LOCK_KEY)
 
     def claim(self, owner_id: str, slot_key: str, purpose: str, generation: int,
               worker_id: str, *, input_manifest: Any = None,
@@ -131,9 +160,8 @@ class Checkpoints:
         manifest_digest = hashlib.sha256(manifest_json.encode("utf-8")).hexdigest()
 
         token = secrets.token_urlsafe(32)
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             # Capture time only after obtaining the write lock. A process may
             # wait here longer than the old owner's remaining lease.
             now = self._clock()
@@ -160,14 +188,12 @@ class Checkpoints:
                      manifest_json, manifest_digest, pipeline_version, worker_id,
                      token, expires, stamp, stamp),
                 )
-                conn.commit()
                 return ClaimResult(True, build_id, token, "acquired")
 
             build_id, status, lease_expires_at = row
             lease_live = (status == "active" and lease_expires_at and
                           self._parse(lease_expires_at) > now)
             if lease_live or status in {"completed", "abandoned"}:
-                conn.commit()
                 return ClaimResult(False, build_id, None,
                                    "busy" if lease_live else "terminal")
 
@@ -179,18 +205,11 @@ class Checkpoints:
                    WHERE build_id = ?""",
                 (worker_id, token, expires, stamp, build_id),
             )
-            conn.commit()
             return ClaimResult(True, build_id, token, "acquired")
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def renew(self, build_id: str, lease_token: str) -> bool:
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             now = self._clock()
             row = conn.execute(
                 "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
@@ -204,26 +223,20 @@ class Checkpoints:
                 (self._stamp(now + timedelta(seconds=self.lease_seconds)),
                  self._stamp(now), build_id),
             )
-            conn.commit()
             return True
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def load(self, build_id: str, stage_key: str, digest: str,
              schema_version: int) -> Optional[Any]:
-        conn = self._connect()
-        try:
+        with self._connect() as conn:
             row = conn.execute(
-                """SELECT payload, checksum FROM briefing_checkpoints
-                   WHERE build_id = ? AND stage_key = ? AND input_digest = ?
-                         AND schema_version = ?""",
+                """SELECT c.payload, c.checksum FROM briefing_checkpoints c
+                   JOIN briefing_builds b ON b.build_id = c.build_id
+                   WHERE c.build_id = ? AND c.stage_key = ?
+                         AND c.input_digest = ? AND c.schema_version = ?
+                         AND c.owner_id = b.owner_id
+                         AND b.owner_id IS NOT NULL AND TRIM(b.owner_id) != ''""",
                 (build_id, stage_key, digest, schema_version),
             ).fetchone()
-        finally:
-            conn.close()
         if row is None:
             return None
         payload_text, checksum = row
@@ -240,36 +253,34 @@ class Checkpoints:
              schema_version: int, payload: Any) -> None:
         payload_text = canonical_json(payload)
         checksum = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             now = self._clock()
             row = conn.execute(
-                "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
+                "SELECT lease_token, lease_expires_at, status, owner_id "
+                "FROM briefing_builds WHERE build_id = ?",
                 (build_id,),
             ).fetchone()
-            if not self._owns_live_lease(row, lease_token, now):
+            if not self._owns_live_lease(row[:3] if row else row, lease_token, now):
                 raise LeaseLostError("briefing build lease expired or was superseded")
+            owner_id = str(row[3] or '').strip()
+            if not owner_id:
+                raise LeaseLostError("briefing build has no owner")
             conn.execute(
                 """INSERT INTO briefing_checkpoints
                    (build_id, stage_key, input_digest, schema_version, payload,
-                    checksum, completed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                    checksum, completed_at, owner_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(build_id, stage_key, input_digest, schema_version)
                    DO UPDATE SET payload = excluded.payload,
                                  checksum = excluded.checksum,
-                                 completed_at = excluded.completed_at""",
+                                 completed_at = excluded.completed_at,
+                                 owner_id = excluded.owner_id""",
                 (build_id, stage_key, digest, schema_version, payload_text,
-                 checksum, self._stamp(now)),
+                 checksum, self._stamp(now), owner_id),
             )
             conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
                          (self._stamp(now), build_id))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def save_many(self, build_id: str, lease_token: str, entries) -> None:
         """Commit related completed records under one lease transaction."""
@@ -278,42 +289,39 @@ class Checkpoints:
             payload_text = canonical_json(payload)
             encoded.append((stage_key, digest, schema_version, payload_text,
                             hashlib.sha256(payload_text.encode('utf-8')).hexdigest()))
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             now = self._clock()
             row = conn.execute(
-                "SELECT lease_token, lease_expires_at, status FROM briefing_builds "
-                "WHERE build_id = ?", (build_id,)).fetchone()
-            if not self._owns_live_lease(row, lease_token, now):
+                "SELECT lease_token, lease_expires_at, status, owner_id "
+                "FROM briefing_builds WHERE build_id = ?", (build_id,)).fetchone()
+            if not self._owns_live_lease(row[:3] if row else row, lease_token, now):
                 raise LeaseLostError("briefing build lease expired or was superseded")
+            owner_id = str(row[3] or '').strip()
+            if not owner_id:
+                raise LeaseLostError("briefing build has no owner")
             stamp = self._stamp(now)
             for stage_key, digest, schema_version, payload_text, checksum in encoded:
                 conn.execute(
                     """INSERT INTO briefing_checkpoints
                        (build_id, stage_key, input_digest, schema_version, payload,
-                        checksum, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        checksum, completed_at, owner_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(build_id, stage_key, input_digest, schema_version)
                        DO UPDATE SET payload = excluded.payload,
                                      checksum = excluded.checksum,
-                                     completed_at = excluded.completed_at""",
+                                     completed_at = excluded.completed_at,
+                                     owner_id = excluded.owner_id""",
                     (build_id, stage_key, digest, schema_version, payload_text,
-                     checksum, stamp))
+                     checksum, stamp, owner_id))
             conn.execute("UPDATE briefing_builds SET updated_at = ? WHERE build_id = ?",
                          (stamp, build_id))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def finish(self, build_id: str, lease_token: str, terminal_state: str) -> None:
         if terminal_state not in {"completed", "failed", "abandoned"}:
             raise ValueError("invalid terminal state")
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             now = self._clock()
             row = conn.execute(
                 "SELECT lease_token, lease_expires_at, status FROM briefing_builds WHERE build_id = ?",
@@ -328,12 +336,6 @@ class Checkpoints:
                    finished_at = ? WHERE build_id = ?""",
                 (terminal_state, stamp, stamp, build_id),
             )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def cleanup_terminal(self, *, older_than_seconds=None, now=None) -> int:
         """Delete old terminal builds and their private checkpoints.
@@ -345,35 +347,21 @@ class Checkpoints:
                else max(0, int(older_than_seconds)))
         current = now or self._clock()
         cutoff = self._stamp(current - timedelta(seconds=age))
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             cur = conn.execute(
                 "DELETE FROM briefing_builds WHERE status IN "
                 "('completed','failed','abandoned') AND updated_at < ?",
                 (cutoff,))
-            conn.commit()
             return int(cur.rowcount or 0)
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def delete_owner(self, owner_id: str) -> int:
         """Erase all saved private build payloads for an account."""
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._connect() as conn:
+            self._begin(conn)
             cur = conn.execute(
                 "DELETE FROM briefing_builds WHERE owner_id = ?", (owner_id,))
-            conn.commit()
             return int(cur.rowcount or 0)
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def _owns_live_lease(self, row, lease_token: str, now: datetime) -> bool:
         return bool(row and row[2] == "active" and row[0] == lease_token and
