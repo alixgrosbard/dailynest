@@ -83,10 +83,23 @@ def test_gcal_url_garbage_end_on_timed_event_falls_back_to_one_hour():
 
 
 def test_gcal_url_valid_string_end_still_used():
-    """Guard the fix's scope: a real YYYY-MM-DD end must keep working."""
+    """Guard the fix's scope: a real YYYY-MM-DD end must keep working.
+
+    The stored end is the last day; Google's all-day end is exclusive, so a
+    Jun 21-23 book fair links 20260621/20260624 (it used to link .../0623,
+    which made Google show only Jun 21-22)."""
     url = _gcal_url(title='Book Fair', start='2026-06-21', end='2026-06-23',
                     all_day=True)
-    assert 'dates=20260621%2F20260623' in url, url
+    assert 'dates=20260621%2F20260624' in url, url
+
+
+def test_gcal_url_end_on_or_before_start_is_one_day():
+    url = _gcal_url(title='Picture Day', start='2026-06-21', end='2026-06-21',
+                    all_day=True)
+    assert 'dates=20260621%2F20260622' in url, url
+    url = _gcal_url(title='Picture Day', start='2026-06-21', end='2026-06-20',
+                    all_day=True)
+    assert 'dates=20260621%2F20260622' in url, url
 
 
 def test_gcal_url_preserves_iso_offset_instants():

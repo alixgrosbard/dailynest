@@ -460,6 +460,22 @@
       "policy": "Shared founder queue provider adapter; called only after durable founder envelope claim."
     },
     {
+      "module": "gmail_renewal_outreach.py",
+      "qualname": "send_due_renewals",
+      "callee": "send_customer_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Automatic customer renewal notice only within the account's local 10 a.m. window. Recheck service, Gmail connection, opt-out, prior consent, stage approval and duplicate receipt before using the account-specific link; hold uncertain provider outcomes for review. Never send to the founder as an alert."
+    },
+    {
+      "module": "gmail_renewal_personal_help.py",
+      "qualname": "deliver_personal_help",
+      "callee": "send_customer_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Deliberately approved, single-recipient personal Gmail reconnection help TO the frozen customer, never a founder alert or manual test. Default preview is read-only; execution requires the exact approved account/episode, recipient, manifest and copy hashes, fresh consent/opt-out/suppression/service checks, permanent-campaign recovery ownership, local business-day 10 a.m., 24-hour spacing and no imminent approved reminder. Shared access reservation, immutable help receipt and stable provider idempotency hold uncertain outcomes for review without blind retry. Manual admin/QA access sends must not run concurrently; help outcomes appear in existing customer history and the ordinary founder recap, without sending a separate founder incident alert."
+    },
+    {
       "module": "letter_change_alarm.py",
       "qualname": "run_alarm_tick",
       "callee": "send_alert_email",
@@ -642,6 +658,22 @@
       "count": 1,
       "classification": "founder",
       "policy": "Founder notice that review timed out; must not imply human approval."
+    },
+    {
+      "module": "verified_reader_daily.py",
+      "qualname": "_send_to_founder",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives one labeled verified-reader test letter per test family per local day, for grading against the letter that family really got; a stable idempotency key and a sent mark prevent repeats; never sent to the family or any customer."
+    },
+    {
+      "module": "simple_letter_daily.py",
+      "qualname": "_send_to_founder",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives the labeled once-a-day test letters (the simple letter and today's letter written by Claude), or a one-line note when it could not be built, may not have arrived, or did not finish, for the founder's own account; every mail carries a stable idempotency key; never a customer delivery."
     },
     {
       "module": "sms_inbound.py",

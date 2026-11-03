@@ -3165,6 +3165,38 @@ def test_record_email_event_is_idempotent(db):
     result2 = db.record_email_event("evt-1", "email.delivered", recipient_email="p@x.com")
     assert result1['inserted'] is True
     assert result2['inserted'] is False
+    assert result1['saved'] is True
+    assert result2['saved'] is True
+
+
+def test_record_email_event_save_failure_is_explicit_and_does_not_log_private_data(db, monkeypatch, capsys):
+    from contextlib import contextmanager
+    @contextmanager
+    def unavailable():
+        raise RuntimeError('private recipient payload')
+        yield
+    monkeypatch.setattr(db, '_connection', unavailable)
+    result = db.record_email_event('evt-unavailable', 'email.opened')
+    assert result['saved'] is False and result['inserted'] is False
+    assert 'private recipient payload' not in capsys.readouterr().out
+
+
+def test_recovery_engagement_isolates_campaign_and_full_episode(db):
+    uid = _make_user(db)
+    episode = '2026-10-01T12:00:00+00:00'
+    for index, (campaign, key) in enumerate([
+        ('gmail_renewal', '2026-10-01'),
+        ('gmail_renewal_recovery', '2026-10-01T08:00:00+00:00'),
+        ('gmail_renewal_recovery', episode),
+    ]):
+        db.insert_lifecycle_send(id=f'send-{index}', user_id=uid, campaign=campaign,
+            step='recovery_1', episode_id=key, send_status='sent', provider_message_id=f'provider-{index}')
+    db.record_email_event('wrong-campaign', 'email.opened', resend_message_id='provider-0')
+    db.record_email_event('wrong-episode', 'email.opened', resend_message_id='provider-1')
+    kwargs = {'campaign': 'gmail_renewal_recovery', 'episode_id': episode}
+    assert db.gmail_renewal_engagement(uid, '2026-10-01', **kwargs) == {'opened': False, 'clicked': None}
+    db.record_email_event('right-episode', 'email.opened', resend_message_id='provider-2')
+    assert db.gmail_renewal_engagement(uid, '2026-10-01', **kwargs) == {'opened': True, 'clicked': None}
 
 
 def test_record_email_event_matches_by_resend_message_id(db):
@@ -4543,39 +4575,48 @@ def test_get_user_corrected_bindings_no_user(db):
 # ============ learned_marketing_senders ============
 
 def test_upsert_learned_marketing_sender_and_domains(db):
-    db.upsert_learned_marketing_sender("marketing.com", status="active", score=80)
-    assert db.get_active_marketing_domains() == {"marketing.com"}
-    assert db.get_cleared_marketing_domains() == set()
+    db.upsert_learned_marketing_sender(
+        "marketing.com", status="active", score=80, user_id="user-1")
+    assert db.get_active_marketing_domains("user-1") == {"marketing.com"}
+    assert db.get_active_marketing_domains("user-2") == set()
+    assert db.get_active_marketing_domains() == set()
+    assert db.get_cleared_marketing_domains("user-1") == set()
 
 
 def test_upsert_learned_marketing_sender_updates_existing(db):
-    db.upsert_learned_marketing_sender("marketing.com", status="active", score=50)
-    db.upsert_learned_marketing_sender("marketing.com", status="active", score=90)
-    senders = db.list_learned_marketing_senders()
+    db.upsert_learned_marketing_sender(
+        "marketing.com", status="active", score=50, user_id="user-1")
+    db.upsert_learned_marketing_sender(
+        "marketing.com", status="active", score=90, user_id="user-1")
+    senders = db.list_learned_marketing_senders("user-1")
     assert len(senders) == 1
     assert senders[0]['score'] == 90
 
 
 def test_clear_marketing_sender_is_sticky(db):
-    db.upsert_learned_marketing_sender("school.org", status="active", score=60)
-    db.clear_marketing_sender("school.org", reason="false positive")
-    assert db.get_cleared_marketing_domains() == {"school.org"}
-    assert db.get_active_marketing_domains() == set()
+    db.upsert_learned_marketing_sender(
+        "school.org", status="active", score=60, user_id="user-1")
+    db.clear_marketing_sender("school.org", reason="false positive", user_id="user-1")
+    assert db.get_cleared_marketing_domains("user-1") == {"school.org"}
+    assert db.get_active_marketing_domains("user-1") == set()
 
 
 def test_activate_marketing_sender_never_resurrects_cleared(db):
-    db.upsert_learned_marketing_sender("school.org", status="active", score=60)
-    db.clear_marketing_sender("school.org")
-    result = db.activate_marketing_sender("school.org")
+    db.upsert_learned_marketing_sender(
+        "school.org", status="active", score=60, user_id="user-1")
+    db.clear_marketing_sender("school.org", user_id="user-1")
+    result = db.activate_marketing_sender("school.org", user_id="user-1")
     assert result == 0
-    assert db.get_cleared_marketing_domains() == {"school.org"}
+    assert db.get_cleared_marketing_domains("user-1") == {"school.org"}
 
 
 def test_activate_marketing_sender_promotes_shadow(db):
-    db.upsert_learned_marketing_sender("suspect.com", status="shadow", score=70)
-    result = db.activate_marketing_sender("suspect.com")
+    db.upsert_learned_marketing_sender(
+        "suspect.com", status="shadow", score=70, user_id="user-1")
+    result = db.activate_marketing_sender("suspect.com", user_id="user-1")
     assert result == 1
-    assert db.get_active_marketing_domains() == {"suspect.com"}
+    assert db.get_active_marketing_domains("user-1") == {"suspect.com"}
+    assert db.get_active_marketing_domains("user-2") == set()
 
 
 # ============ sender_kid_signals ============

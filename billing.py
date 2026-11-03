@@ -748,9 +748,62 @@ def get_subscription_status(user_id: str) -> dict:
                 out['trial_end'] = trial_end_dt.strftime('%B %d, %Y')
             except Exception:
                 pass
+            # Free months on a PAID subscription. Stripe has no "extend a
+            # paid plan" switch: pushing the next renewal later is done with
+            # trial_end, and Stripe then reports the subscription as
+            # 'trialing'. A customer who already paid us real money is not on
+            # a trial, and every screen that reads this dict (the admin
+            # badge, the acquisition feed) was calling her one. 2026-09-24: a
+            # paid annual customer got six free months after two missed
+            # letters and immediately read as "Trial (530d left)".
+            if _subscription_has_paid_invoice(stripe_subscription_id):
+                out['status'] = 'active'
+                out['paid_extension'] = True
+                out['renews_on'] = _local_date_label(
+                    sub.trial_end, user.get('timezone'))
+                out.pop('days_left', None)
+                out.pop('trial_end', None)
         return out
     except Exception:
         return {'status': 'error', 'plan': None, 'customer_id': stripe_customer_id}
+
+
+def _subscription_has_paid_invoice(subscription_id) -> bool:
+    """True when this subscription has at least one invoice that actually
+    took money (amount_paid > 0). A card-arm trial has only a $0 opening
+    invoice; a paid customer who was given free months has her real charge.
+
+    Fails to False: an unreadable answer keeps today's 'trialing' label
+    rather than calling a real trial paid.
+    """
+    if not subscription_id:
+        return False
+    try:
+        invoices = stripe.Invoice.list(
+            subscription=subscription_id, status='paid', limit=20)
+        for inv in _stripe_get(invoices, 'data', []) or []:
+            if (_stripe_get(inv, 'amount_paid', 0) or 0) > 0:
+                return True
+    except Exception as e:
+        print(f"[Billing] paid-invoice check failed for {subscription_id}: {e}")
+    return False
+
+
+def _local_date_label(ts, tz_name) -> str:
+    """A Unix timestamp as 'March 08, 2028' in the customer's own timezone
+    (UTC if unknown), matching the free-trial branch's formatting."""
+    try:
+        import pytz
+        utc_dt = datetime.fromtimestamp(int(ts), tz=pytz.utc)
+        tz_name = (tz_name or '').strip()
+        if tz_name:
+            try:
+                utc_dt = utc_dt.astimezone(pytz.timezone(tz_name))
+            except Exception:
+                pass
+        return utc_dt.strftime('%B %d, %Y')
+    except Exception:
+        return ''
 
 
 def handle_webhook(payload: str, sig_header: str) -> tuple:

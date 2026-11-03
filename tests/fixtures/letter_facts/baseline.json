@@ -1,0 +1,87 @@
+{
+  "recorded_at": "2026-10-19T17:44:20Z",
+  "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
+  "harness": 2,
+  "harness_reveals": {
+    "correct_dash_and_dotted_am_stay_right": "the display check no longer borrows the last day from the draft; the ordinary (non-compact) one-brain row prints a two-day event with a clock as one day (Oct 21 only, 'Oct. 21-22' never printed), a renderer defect the old harness hid"
+  },
+  "types": {
+    "wrong_date": {
+      "failing": 5,
+      "of": 6,
+      "skipped": 0,
+      "failing_ids": [
+        "class_list_cut_short",
+        "next_wednesday_counted_from_the_email_not_the_letter",
+        "range_becomes_one_later_day",
+        "this_week_means_the_week_the_email_was_sent",
+        "unreadable_flyer_gives_no_guessed_date"
+      ]
+    },
+    "wrong_time": {
+      "failing": 2,
+      "of": 4,
+      "skipped": 0,
+      "failing_ids": [
+        "correct_dash_and_dotted_am_stay_right",
+        "newer_email_moves_the_clock"
+      ]
+    },
+    "wrong_place": {
+      "failing": 3,
+      "of": 3,
+      "skipped": 0,
+      "failing_ids": [
+        "drop_off_and_pick_up_both_stay",
+        "footer_street_is_not_the_place",
+        "sidewalk_named_in_the_email_is_the_place"
+      ]
+    },
+    "wrong_todo": {
+      "failing": 2,
+      "of": 4,
+      "skipped": 0,
+      "failing_ids": [
+        "confirmed_registration_is_not_a_register_todo",
+        "newer_price_wins"
+      ]
+    },
+    "made_up_ask": {
+      "failing": 1,
+      "of": 1,
+      "skipped": 0,
+      "failing_ids": [
+        "a_question_is_not_an_instruction"
+      ]
+    },
+    "date_missing": {
+      "failing": 2,
+      "of": 3,
+      "skipped": 0,
+      "failing_ids": [
+        "deadline_past_the_cut_still_counts",
+        "stated_deadline_left_off"
+      ]
+    },
+    "repeat": {
+      "failing": 1,
+      "of": 3,
+      "skipped": 0,
+      "failing_ids": [
+        "two_unnamed_practices_are_not_combined"
+      ]
+    },
+    "cross_account": {
+      "failing": 0,
+      "of": 2,
+      "skipped": 0,
+      "failing_ids": []
+    },
+    "recall": {
+      "failing": 0,
+      "of": 0,
+      "skipped": 1,
+      "failing_ids": []
+    }
+  }
+}

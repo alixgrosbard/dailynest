@@ -228,16 +228,19 @@ def next_send_at(user, now=None, db=None):
         return None
     try:
         local_now = now.astimezone(tz)
-        target = local_now.replace(hour=hh, minute=mm, second=0,
-                                   microsecond=0)
+        import digest_recovery
+        target = digest_recovery.localize_wall(
+            tz, local_now.date(), hh, mm)
         if target < local_now:
-            target = target + timedelta(days=1)
+            target = digest_recovery.localize_wall(
+                tz, local_now.date() + timedelta(days=1), hh, mm)
         # A weekday-only or weekly household gets no letter on the days
         # in between, so there is nothing there to rehearse.
         for _ in range(7):
             if _sends_on(target, frequency, days):
                 return target
-            target = target + timedelta(days=1)
+            target = digest_recovery.localize_wall(
+                tz, target.date() + timedelta(days=1), hh, mm)
         return None
     except Exception:
         return None

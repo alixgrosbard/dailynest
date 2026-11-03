@@ -1,0 +1,325 @@
+{
+ "id": "mail_update_keeps_the_one_day_she_hid",
+ "title": "A mail update to a weekly series (a new place) keeps the one Monday she hid: that Monday does not come back, every other Monday still shows",
+ "families": {
+  "a": {
+   "user_id": "exam-a",
+   "email": "parent.a@exam-a.example",
+   "timezone": "America/New_York",
+   "private_words": [
+    "Ava",
+    "Ben",
+    "Maple Grove"
+   ],
+   "children": [
+    {
+     "name": "Ava",
+     "school": "Maple Grove Elementary",
+     "current_grade": "3"
+    },
+    {
+     "name": "Ben",
+     "school": "Maple Grove Elementary",
+     "current_grade": "1"
+    }
+   ]
+  }
+ },
+ "days": [
+  {
+   "family": "a",
+   "local": "2026-10-27T05:00",
+   "emails": [
+    {
+     "id": "s-1",
+     "thread": "s-1",
+     "sent": "2026-10-26T18:00",
+     "from": "Sunny Soccer <coach@sunnysoccer.example>",
+     "subject": "Monday practice",
+     "body": "Ben's soccer practice is every Monday at 4:00 PM, starting Oct 26 through Dec 14."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "soc",
+     "title_has": "soccer practice",
+     "date": "2026-11-02",
+     "kid": "Ben",
+     "time_has": "4:00 PM",
+     "one_row": true,
+     "because": {
+      "email": "s-1",
+      "sentence": "Ben's soccer practice is every Monday at 4:00 PM, starting Oct 26 through Dec 14"
+     }
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:s-1",
+       "decision": "items",
+       "items": [
+        "N1"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "N1",
+       "key": "soc",
+       "action": "new",
+       "kind": "event",
+       "title": "Ben's soccer practice",
+       "kid": "Ben",
+       "certainty": "confirmed",
+       "time": "4:00 PM",
+       "repeat": {
+        "weekdays": [
+         "Mon"
+        ],
+        "from": "2026-10-26",
+        "until": "2026-12-14"
+       },
+       "evidence": {
+        "time": {
+         "m": "email:s-1",
+         "q": "every Monday at 4:00 PM"
+        },
+        "repeat": {
+         "m": "email:s-1",
+         "q": "every Monday at 4:00 PM, starting Oct 26 through Dec 14"
+        },
+        "kid": {
+         "m": "email:s-1",
+         "q": "Ben's soccer practice"
+        }
+       }
+      }
+     ]
+    },
+    "variants": []
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-28T05:00",
+   "max_model_calls": 0,
+   "expect": [
+    {
+     "item": "soc",
+     "title_has": "soccer practice",
+     "date": "2026-11-09",
+     "kid": "Ben",
+     "time_has": "4:00 PM",
+     "one_row": true,
+     "because": {
+      "email": "s-1",
+      "sentence": "Ben's soccer practice is every Monday at 4:00 PM, starting Oct 26 through Dec 14"
+     },
+     "date_never": [
+      "2026-11-02"
+     ]
+    }
+   ],
+   "parent_actions": [
+    {
+     "what": "hid",
+     "title": "Ben's soccer practice",
+     "kid": "Ben",
+     "date": "2026-11-02",
+     "when": "2026-10-27"
+    }
+   ],
+   "parent_actions_complete": true,
+   "reader": {
+    "correct": null,
+    "variants": []
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-29T05:00",
+   "emails": [
+    {
+     "id": "s-2",
+     "thread": "s-2",
+     "sent": "2026-10-28T12:00",
+     "from": "Sunny Soccer <coach@sunnysoccer.example>",
+     "subject": "Practice location",
+     "body": "Ben's practice moves to the school gym."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "soc",
+     "title_has": "soccer practice",
+     "date": "2026-11-09",
+     "kid": "Ben",
+     "time_has": "4:00 PM",
+     "one_row": true,
+     "because": {
+      "email": "s-1",
+      "sentence": "Ben's soccer practice is every Monday at 4:00 PM, starting Oct 26 through Dec 14"
+     },
+     "date_never": [
+      "2026-11-02"
+     ],
+     "text_has": [
+      "school gym"
+     ]
+    }
+   ],
+   "parent_actions": [
+    {
+     "what": "hid",
+     "title": "Ben's soccer practice",
+     "kid": "Ben",
+     "date": "2026-11-02",
+     "when": "2026-10-27"
+    }
+   ],
+   "parent_actions_complete": true,
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:s-2",
+       "decision": "items",
+       "items": [
+        "item:soc"
+       ]
+      }
+     ],
+     "items": [
+      {
+       "ref": "item:soc",
+       "action": "update",
+       "place": "school gym",
+       "evidence": {
+        "place": {
+         "m": "email:s-2",
+         "q": "moves to the school gym"
+        }
+       }
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "a_second_weekday_added_by_the_place_update",
+      "why": "The model also adds Wednesday to the series, a day the place email never mentions.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:s-2",
+         "decision": "items",
+         "items": [
+          "item:soc"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "item:soc",
+         "action": "update",
+         "place": "school gym",
+         "evidence": {
+          "place": {
+           "m": "email:s-2",
+           "q": "moves to the school gym"
+          },
+          "repeat": {
+           "m": "email:s-2",
+           "q": "moves to the school gym"
+          }
+         },
+         "repeat": {
+          "weekdays": [
+           "Mon",
+           "Wed"
+          ],
+          "from": "2026-10-26",
+          "until": "2026-12-14"
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "soc",
+        "title_has": "soccer practice",
+        "date": "2026-11-09",
+        "kid": "Ben",
+        "time_has": "4:00 PM",
+        "one_row": true,
+        "because": {
+         "email": "s-1",
+         "sentence": "Ben's soccer practice is every Monday at 4:00 PM, starting Oct 26 through Dec 14"
+        },
+        "date_never": [
+         "2026-11-02",
+         "2026-11-04"
+        ],
+        "text_has": [
+         "school gym"
+        ]
+       }
+      ],
+      "parent_actions": [
+       {
+        "what": "hid",
+        "title": "Ben's soccer practice",
+        "kid": "Ben",
+        "date": "2026-11-02",
+        "when": "2026-10-27"
+       }
+      ],
+      "parent_actions_complete": true
+     }
+    ]
+   }
+  },
+  {
+   "family": "a",
+   "local": "2026-10-30T05:00",
+   "max_model_calls": 0,
+   "expect": [
+    {
+     "item": "soc",
+     "title_has": "soccer practice",
+     "date": "2026-11-09",
+     "kid": "Ben",
+     "time_has": "4:00 PM",
+     "one_row": true,
+     "because": {
+      "email": "s-1",
+      "sentence": "Ben's soccer practice is every Monday at 4:00 PM, starting Oct 26 through Dec 14"
+     },
+     "date_never": [
+      "2026-11-02"
+     ],
+     "text_has": [
+      "school gym"
+     ]
+    }
+   ],
+   "parent_actions": [
+    {
+     "what": "hid",
+     "title": "Ben's soccer practice",
+     "kid": "Ben",
+     "date": "2026-11-02",
+     "when": "2026-10-27"
+    }
+   ],
+   "parent_actions_complete": true,
+   "reader": {
+    "correct": null,
+    "variants": []
+   }
+  }
+ ]
+}

@@ -255,13 +255,9 @@ class TestSharePreviewMetadata:
 
     def test_homepage_title_matches_r2_hero(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        # The title is the SEARCH RESULT, and it is the only element that
-        # had no keywords: the subhead and meta description already carry
-        # "school, camp, sports and activity". og:title stays the pure hook
-        # (social is emotional, not search) — different channel, different
-        # job (2026-08-01).
-        assert '<title>All the kid chaos. One daily summary. ' \
-               'DailyNest.</title>' in body
+        # Search title uses the words a parent types. The hero and the
+        # share card stay the brand line.
+        assert '<title>School emails. One daily summary. DailyNest.</title>' in body
         assert 'All the kid chaos. One daily summary.' in body   # and the H1 itself
 
     def test_homepage_og_tags_match_r2(self, client, app):

@@ -1252,9 +1252,13 @@ def test_one_brain_writer_receives_cross_day_store_memory(monkeypatch):
         'Soccer season begins']
 
 
-def test_one_brain_keeps_provable_published_school_days_as_worth_knowing(
-        monkeypatch):
-    """Catches the writer omitting an authoritative childcare-planning date."""
+def test_one_brain_does_not_copy_a_shared_school_date_list(monkeypatch):
+    """A public school date list is not this family's own calendar.
+
+    The writer omitted every day. The shared Ethical Culture Fieldston
+    list still must not land on the letter. This account has not fetched
+    or entered that day.
+    """
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
     db = MagicMock()
@@ -1278,12 +1282,10 @@ def test_one_brain_keeps_provable_published_school_days_as_worth_knowing(
         db, 'u1', client=client, emails=EMAILS, persist=False,
         as_of='2026-08-29')
 
-    closure = next(
-        row for row in out['events']
-        if row['title'] == 'Yom Kippur - school closed')
-    assert closure['date'] == '2026-09-21'
-    assert closure['_school_calendar'] is True
-    assert closure['_editorial_layer'] == 'worth_knowing'
+    titles = [row.get('title') for row in out.get('events') or []]
+    assert 'Yom Kippur - school closed' not in titles
+    assert not any(
+        row.get('_school_calendar') for row in out.get('events') or [])
 
 
 def test_one_brain_empty_preview_does_not_reinject_stored_school_rows(
@@ -2085,7 +2087,7 @@ def test_one_brain_calendar_source_keeps_honest_disabled_source_control():
 
     from bs4 import BeautifulSoup
     row = BeautifulSoup(html, 'html.parser').select_one('[data-dn-one-brain-row]')
-    controls = row.select('a.dn-quiet-link, [aria-disabled="true"]')
+    controls = row.select('a.dn-quiet-link, a.dn-cal-link, a.dn-did-it, [aria-disabled="true"]')
     assert [control.get_text() for control in controls] == ['+Calendar', 'See source', 'Hide']
     assert controls[1].get('aria-disabled') == 'true'
     assert controls[1].get('title') == 'Published source unavailable'

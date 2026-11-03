@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 
 # The newest revision.  Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0063"
+HEAD = "0071"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -69,6 +69,23 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     assert script.get_revision("0061").down_revision == "0060"
     # Unsubscribe scopes (partner own-copy stop, address suppressions).
     assert script.get_revision("0062").down_revision == "0061"
+    assert script.get_revision("0063").down_revision == "0062"
+    # One permanent ID per letter item (ITEM_IDENTITY_ENABLED).
+    assert script.get_revision("0064").down_revision == "0063"
+
+    # Each stored school calendar belongs to one account.
+    assert script.get_revision("0065").down_revision == "0064"
+    assert script.get_revision("0066").down_revision == "0065"
+    # Copied screenshot days and shared date lists come off other accounts.
+    assert script.get_revision("0067").down_revision == "0066"
+    # Each stored day records whether this account fetched it.
+    assert script.get_revision("0068").down_revision == "0067"
+    # A blank older day stays blank. A calendar address does not fill it.
+    assert script.get_revision("0069").down_revision == "0068"
+    # Renewal outreach follows the already-shipped calendar ownership revisions.
+    assert script.get_revision("0070").down_revision == "0069"
+    assert script.get_revision("0071").down_revision == "0070"
+
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

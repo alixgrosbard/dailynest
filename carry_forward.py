@@ -75,6 +75,13 @@ _STILL_OWED_RE = re.compile(
     r'register|registration|enroll|enrollment|re-enroll)\b',
     re.I)
 
+
+def still_owed_after_day(task):
+    """True when a to-do is still owed once its day has passed (a form, a
+    payment, a signature). An RSVP, a reply, a confirm, a bring or a wear
+    is moot the day after. Shared by name with todo_cap."""
+    return bool(_STILL_OWED_RE.search(str(task or '')))
+
 # Link affordances that mark a row as shown in the letter body. The
 # Hidden footer's unhide links are deliberately not in this set.
 _SHOWN_AFFORDANCES = frozenset({
@@ -187,7 +194,7 @@ def closed_reason(row, kind, today_iso):
     else:
         deadline = _day(row.get('deadline'))
         if deadline and deadline < today_iso:
-            if not _STILL_OWED_RE.search(str(row.get('task') or '')):
+            if not still_owed_after_day(row.get('task')):
                 return 'date_passed'
             try:
                 cutoff = (datetime.strptime(today_iso, '%Y-%m-%d')

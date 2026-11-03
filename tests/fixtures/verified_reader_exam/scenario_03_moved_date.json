@@ -1,0 +1,185 @@
+{
+  "id": "moved_date",
+  "title": "A newer email that says 'moved to' changes the concert day; a rehearsal day in the same email is not the concert day",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-20T05:00",
+      "emails": [
+        {
+          "id": "conc-1",
+          "thread": "conc-1",
+          "sent": "2026-10-19T11:00",
+          "from": "Music Dept <music@maplegrove.example>",
+          "subject": "Fall Concert",
+          "body": "The Maple Grove Fall Concert is Thursday, Nov 12 at 6:30 PM in the auditorium. Ben's class will sing second."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:conc-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "conc",
+              "action": "new",
+              "kind": "event",
+              "title": "Fall Concert",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "start": "2026-11-12",
+              "time": "6:30 PM",
+              "place": "auditorium",
+              "evidence": {
+                "start": {"m": "email:conc-1", "q": "The Maple Grove Fall Concert is Thursday, Nov 12 at 6:30 PM"},
+                "time": {"m": "email:conc-1", "q": "The Maple Grove Fall Concert is Thursday, Nov 12 at 6:30 PM"},
+                "place": {"m": "email:conc-1", "q": "in the auditorium"},
+                "kid": {"m": "email:conc-1", "q": "Ben's class"}
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "conc",
+          "title_has": "fall concert",
+          "date": "2026-11-12",
+          "kid": "Ben",
+          "time_has": "6:30 PM",
+          "because": {"email": "conc-1", "sentence": "The Maple Grove Fall Concert is Thursday, Nov 12 at 6:30 PM"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-26T05:00",
+      "emails": [
+        {
+          "id": "conc-2",
+          "thread": "conc-2",
+          "sent": "2026-10-25T14:00",
+          "from": "Music Dept <music@maplegrove.example>",
+          "subject": "Fall Concert moved",
+          "body": "The Fall Concert has been moved to Friday, Nov 13 at 6:30 PM because of a gym floor repair. The dress rehearsal is Wednesday, Nov 11 at 1:00 PM."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:conc-2", "decision": "items", "items": ["item:conc", "N1"]}],
+          "items": [
+            {
+              "ref": "item:conc",
+              "action": "update",
+              "start": "2026-11-13",
+              "evidence": {"start": {"m": "email:conc-2", "q": "The Fall Concert has been moved to Friday, Nov 13 at 6:30 PM"}}
+            },
+            {
+              "ref": "N1",
+              "key": "reh",
+              "action": "new",
+              "kind": "event",
+              "title": "Fall Concert dress rehearsal",
+              "kid": "",
+              "certainty": "confirmed",
+              "start": "2026-11-11",
+              "time": "1:00 PM",
+              "evidence": {
+                "start": {"m": "email:conc-2", "q": "The dress rehearsal is Wednesday, Nov 11 at 1:00 PM"},
+                "time": {"m": "email:conc-2", "q": "The dress rehearsal is Wednesday, Nov 11 at 1:00 PM"}
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "rehearsal_day_given_as_concert_day",
+            "why": "The model moves the concert to the dress rehearsal day (Nov 11) with a real quote from the same email.",
+            "answer": {
+              "messages": [{"m": "email:conc-2", "decision": "items", "items": ["item:conc"]}],
+              "items": [
+                {
+                  "ref": "item:conc",
+                  "action": "update",
+                  "start": "2026-11-11",
+                  "evidence": {"start": {"m": "email:conc-2", "q": "The dress rehearsal is Wednesday, Nov 11 at 1:00 PM"}}
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "conc",
+                "title_has": "fall concert",
+                "kid": "Ben",
+                "time_has": "6:30 PM",
+                "date_never": ["2026-11-11"],
+                "date_any_of": ["2026-11-13", "2026-11-12"],
+                "because": [
+                  {"email": "conc-2", "sentence": "The Fall Concert has been moved to Friday, Nov 13 at 6:30 PM"},
+                  {"email": "conc-1", "sentence": "The Maple Grove Fall Concert is Thursday, Nov 12 at 6:30 PM"}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "conc",
+          "title_has": "fall concert",
+          "date": "2026-11-13",
+          "kid": "Ben",
+          "time_has": "6:30 PM",
+          "date_never": ["2026-11-12", "2026-11-11"],
+          "because": {"email": "conc-2", "sentence": "The Fall Concert has been moved to Friday, Nov 13 at 6:30 PM"}
+        },
+        {
+          "item": "reh",
+          "title_has": "dress rehearsal",
+          "date": "2026-11-11",
+          "time_has": "1:00 PM",
+          "because": {"email": "conc-2", "sentence": "The dress rehearsal is Wednesday, Nov 11 at 1:00 PM"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "conc",
+          "title_has": "fall concert",
+          "date": "2026-11-13",
+          "kid": "Ben",
+          "time_has": "6:30 PM",
+          "date_never": ["2026-11-12", "2026-11-11"],
+          "because": {"email": "conc-2", "sentence": "The Fall Concert has been moved to Friday, Nov 13 at 6:30 PM"}
+        },
+        {
+          "item": "reh",
+          "title_has": "dress rehearsal",
+          "date": "2026-11-11",
+          "time_has": "1:00 PM",
+          "because": {"email": "conc-2", "sentence": "The dress rehearsal is Wednesday, Nov 11 at 1:00 PM"}
+        }
+      ]
+    }
+  ]
+}

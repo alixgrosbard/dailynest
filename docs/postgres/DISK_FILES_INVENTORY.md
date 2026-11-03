@@ -65,9 +65,10 @@ where that is true.
 
 | Feature | Module | File(s) |
 |---|---|---|
-| Digest 2.0 shadow copies | `oneshot_digest.py` | **Moved to R2 (2026-10-01)**, `reports/oneshot_shadows/`. The disk folder is only the fallback while the R2 env vars are unset, and is still read for older copies. |
+| Digest 2.0 shadow copies | `oneshot_digest.py`, `simple_letter.py`, `verified_reader.py` | **Moved to R2 (2026-10-01)**, `reports/oneshot_shadows/`. The simple letter test (2026-10-23) saves its `.simple.json` run artifacts, which hold its source ledger, in the same place. The verified reader shadow (2026-10-28) saves its `.verified.json` run report and scrubbed store snapshot there too; its item store itself is an encrypted `app_state` row. The disk folder is only the fallback while the R2 env vars are unset, and is still read for older copies. |
 | Four-policy nightly gate | `digest_policy_gate.py` | **Moved to R2 (2026-10-01)**, `reports/digest_policy_gate/`; its nightly claims moved to `app_state`. |
 | Prompt cache and picture-reading benches | `prompt_cache_bench.py`, `image_effort_bench.py` | **Moved to R2 (2026-10-01)** with the shadow copies they are saved beside. |
+| Grader input captures (pilot families) | `grader_capture.py` | **On the disk on purpose (2026-10-15):** `grader_captures/<user_id>/*.json`, the emails a pilot letter was built from, for the offline grader. Customer email text, so kept off R2. 21 days, capped at 150 MB. Losing it only means those letters can't be graded; nothing a customer sees. Delete with the module when the grader's answer set is frozen. |
 
 ### Caches: safe to lose, they rebuild
 
@@ -86,6 +87,15 @@ where that is true.
 - **Modules that only open the database itself by path**, such as
   `attachment_transcripts.py` (a user-email lookup). They go with the
   database cutover and need nothing of their own.
+- **The letter facts check** (`letter_facts_eval.py`), a development harness
+  that runs on every pull request and never on the web service. It sets the
+  database location for each case's build to a temporary folder so the
+  pipeline's side files (shadow artifacts, parked rows, checkpoints) land
+  there and nothing is written beside the real database. Nothing to move.
+- **The verified reader's fixed exam** (`verified_reader_exam.py`), a
+  development harness that runs on every pull request and never on the web
+  service. Each run uses its own temporary database folder for the reader's
+  `app_state` rows. Nothing to move.
 - **The scheduler lock** (`/tmp/dailynest_scheduler.lock` in `web_server.py`).
   **Done 2026-10-01:** the file lock still picks the worker on one box; a
   database lease (`scheduler_lease.py`, key `lease:scheduler`, 90s TTL,

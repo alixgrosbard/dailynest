@@ -324,7 +324,11 @@ class TestReleasedLetters:
             [HOLDER], one_brain_parsed(), 1, dry_run=True)['html']
         text = f'Open Dashboard: {BASE}/dashboard\nUnsubscribe: {BASE}/unsubscribe'
         hold_id = world['db'].create_held_digest(
-            world['uid'], HOLDER, 'first_letter_freeze|{}', html,
+            world['uid'], HOLDER, 'first_letter_freeze|' + json.dumps({
+                'account_ownership': {
+                    'recipient': world['uid'], 'rows': 0, 'owners': [],
+                },
+            }), html,
             subject='Your daily briefing', text_body=text,
             recipients=json.dumps([HOLDER, COPARENT]))
         return world['db'].get_held_digest(hold_id)
@@ -924,6 +928,8 @@ SEND_SITE_FILES = {
     'business_report_repairs.py': 'FOUNDER',
     'coverage_sweep.py': 'FOUNDER',
     'digest_policy_gate.py': 'FOUNDER',
+    'simple_letter_daily.py': 'FOUNDER (simple test letter to NOTIFY_EMAIL)',
+    'verified_reader_daily.py': 'FOUNDER (verified-reader test letter copy to NOTIFY_EMAIL, never the family)',
 }
 
 _SEND_CALL = re.compile(
