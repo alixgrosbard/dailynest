@@ -47376,6 +47376,11 @@ _KNOWN_FLAGS = (
     #     SUNSET: permanent product rule; retire the switch after two
     #     clean weeks, keep the rule.
     ('RECONNECT_LETTER', 'killsw', None),
+    #   RENEWAL_TEXT (2026-11-03, kill switch, unset = ON) — one text, two
+    #     days before a REAL Google deadline, for a family who opted into
+    #     texting; never a second one. Still needs SMS_ENABLED and Twilio.
+    #     SUNSET: retire the switch after two clean cycles of texts.
+    ('RENEWAL_TEXT', 'killsw', None),
     #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
     #     which town the morning weather line is guessing, where the
     #     guess came from (her own typed ZIP, our best guess, or a

@@ -681,15 +681,18 @@ def _renewal_sent_history(item):
     sent = item.get("sent_days")
     if not isinstance(sent, Mapping) or not sent:
         return "no reminder email sent yet"
-    parts = []
-    for stage in sorted(sent, key=lambda s: int(s)):
-        day = _text(sent[stage])
+    def _pretty(day):
+        day = _text(day)
         try:
-            pretty = datetime.fromisoformat(day).strftime("%b %-d")
+            return datetime.fromisoformat(day).strftime("%b %-d")
         except (TypeError, ValueError):
-            pretty = day or "day unknown"
-        parts.append(f"{stage} on {pretty}")
-    return "emails sent: " + ", ".join(parts)
+            return day or "day unknown"
+    stages = [s for s in sent if str(s).isdigit()]
+    parts = [f"{stage} on {_pretty(sent[stage])}" for stage in sorted(stages, key=int)]
+    out = ("emails sent: " + ", ".join(parts)) if parts else "no reminder email sent yet"
+    if sent.get("text"):
+        out += f"; text sent {_pretty(sent['text'])}"
+    return out
 
 def _tomorrow_renewal_plan(db, now):
     observed = now or datetime.now(ET)
