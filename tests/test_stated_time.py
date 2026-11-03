@@ -7,7 +7,7 @@ PM in an Eastern family's letter. These are the same shapes, with no
 real inboxes. Nothing is remembered between calls.
 """
 import inspect
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -86,6 +86,234 @@ def test_a_newer_email_with_a_different_clock_wins():
     assert got['time'] == '11:00 a.m.'
 
 
+def test_a_newer_email_about_another_day_keeps_this_days_time():
+    """Tuesday soccer stays at Tuesday's time when a newer email states Thursday."""
+    tuesday = _row('Soccer', date='2026-10-13', gmail_id='msg-tue',
+                   source_subject='Soccer on Tuesday')
+    thursday = _row('Soccer', date='2026-10-15', gmail_id='msg-thu',
+                    source_subject='Soccer on Thursday')
+    tue_mail = _email(
+        'Soccer on Tuesday, October 13 at 4:00 PM on the field.',
+        'Soccer on Tuesday',
+        'Mon, 12 Oct 2026 09:00:00 -0400', gmail_id='msg-tue')
+    thu_mail = _email(
+        'Soccer on Thursday, October 15 at 5:30 PM on the field.',
+        'Soccer on Thursday',
+        'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-thu')
+    other = _email(
+        'Soccer on Tuesday, October 13 at 6:00 PM.',
+        'Soccer on Tuesday',
+        'Tue, 13 Oct 2026 08:00:00 -0400',
+        gmail_id='msg-other', mailbox='family-b')
+    emails = [tue_mail, thu_mail, other]
+    got_tue = _repair(tuesday, emails)
+    got_thu = _repair(thursday, emails)
+    assert got_tue['time'] == '4:00 PM'
+    assert '5:30' not in got_tue['time']
+    assert '6:00' not in got_tue['time']
+    assert got_thu['time'] == '5:30 PM'
+    assert '4:00' not in got_thu['time']
+
+
+def test_one_note_with_two_days_gives_each_day_its_own_time():
+    email = _email(
+        'Soccer is Tuesday, October 13 at 4:00 PM and '
+        'Thursday, October 15 at 5:30 PM.',
+        'Soccer this week',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13',
+                           source_subject='Soccer this week'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15',
+                            source_subject='Soccer this week'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+
+
+def test_a_weekday_with_no_calendar_date_stays_on_that_weekday():
+    tuesday = _row('Soccer', date='2026-10-13', gmail_id='msg-tue',
+                   source_subject='Soccer Tuesday')
+    thursday = _row('Soccer', date='2026-10-15', gmail_id='msg-thu',
+                    source_subject='Soccer Thursday')
+    tue_mail = _email(
+        'Soccer on Tuesday at 4:00 PM on the field.',
+        'Soccer Tuesday',
+        'Mon, 12 Oct 2026 09:00:00 -0400', gmail_id='msg-tue')
+    thu_mail = _email(
+        'Soccer on Thursday at 5:30 PM on the field.',
+        'Soccer Thursday',
+        'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-thu')
+    emails = [tue_mail, thu_mail]
+    assert _repair(tuesday, emails)['time'] == '4:00 PM'
+    assert _repair(thursday, emails)['time'] == '5:30 PM'
+
+
+def test_a_bare_weekday_is_the_next_one_on_or_after_the_email():
+    """Wed Oct 14 saying "Tuesday" means Oct 20, so Oct 13 keeps 4:00 PM."""
+    earlier = _row('Soccer', date='2026-10-13', gmail_id='msg-tue',
+                   source_subject='Soccer')
+    later = _row('Soccer', date='2026-10-20', gmail_id='msg-next',
+                 source_subject='Soccer')
+    dated = _email(
+        'Soccer on Tuesday, October 13 at 4:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400', gmail_id='msg-tue')
+    bare = _email(
+        'Soccer Tuesday at 6:00 PM.',
+        'Soccer',
+        'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-next')
+    emails = [dated, bare]
+    assert _repair(earlier, emails)['time'] == '4:00 PM'
+    assert _repair(later, emails)['time'] == '6:00 PM'
+
+
+def test_plural_weekdays_keep_each_day():
+    email = _email(
+        'Practice is Tuesdays at 4:00 PM and Thursdays at 5:30 PM.',
+        'Practice',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Practice', date='2026-10-13'), [email])
+    thursday = _repair(_row('Practice', date='2026-10-15'), [email])
+    later = _repair(_row('Practice', date='2026-10-20'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+    assert later['time'] == 'time to confirm'
+
+
+def test_sat_and_sun_as_ordinary_words_are_not_days():
+    """'sat' and 'sun' in a sentence are not Saturday and Sunday."""
+    saturday = _row('Soccer', date='2026-10-17', gmail_id='msg-sat',
+                    source_subject='Soccer')
+    following = _row('Soccer', date='2026-10-24', gmail_id='msg-next',
+                     source_subject='Soccer')
+    sunday = _row('Soccer', date='2026-10-18', gmail_id='msg-sun',
+                  source_subject='Soccer')
+    short = _email(
+        'Soccer on Sat. at 5:00 PM.',
+        'Soccer',
+        'Fri, 16 Oct 2026 09:00:00 -0400', gmail_id='msg-sat')
+    ordinary = _email(
+        'Soccer parents sat in the sun at 4:00 PM.',
+        'Soccer',
+        'Fri, 16 Oct 2026 18:00:00 -0400', gmail_id='msg-words')
+    assert _repair(saturday, [short, ordinary])['time'] == '5:00 PM'
+    assert _repair(following, [short, ordinary])['time'] == 'time to confirm'
+    assert _repair(sunday, [ordinary])['time'] == 'time to confirm'
+    alone = _row('Soccer', date='2026-10-17', source_subject='Soccer')
+    assert _repair(alone, [ordinary])['time'] == 'time to confirm'
+    after = _email(
+        'Soccer at 5:00 PM and parents sat in the gym.',
+        'Soccer',
+        'Fri, 16 Oct 2026 09:00:00 -0400')
+    kept = _row('Soccer', date='2026-10-17', source_subject='Soccer')
+    assert _repair(kept, [after])['time'] == '5:00 PM'
+
+
+def test_a_later_timed_day_does_not_steal_the_day_after_a_clock():
+    email = _email(
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday '
+        'and Friday at 6:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    friday = _repair(_row('Soccer', date='2026-10-16'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+    assert friday['time'] == '6:00 PM'
+
+
+def test_a_later_clock_can_introduce_the_next_day():
+    email = _email(
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+
+
+def test_two_clocks_on_the_named_day_stay_uncertain():
+    email = _email(
+        'Soccer Tuesday at 4:00 PM or 5:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    got = _repair(_row('Soccer', date='2026-10-13'), [email])
+    assert got['time'] == 'time to confirm'
+
+
+def test_a_second_clock_stays_on_its_day():
+    """Tuesday's other time does not knock out Thursday's."""
+    email = _email(
+        'Soccer Tuesday at 4:00 PM or 5:00 PM. Soccer Thursday at 6:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == 'time to confirm'
+    assert thursday['time'] == '6:00 PM'
+
+
+def test_a_clock_written_before_its_day_stays_with_that_day():
+    email = _email(
+        'Soccer at 4:00 PM on Tuesday or at 5:30 PM on Thursday.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+
+
+def test_the_same_clock_on_two_days_stays_on_both():
+    email = _email(
+        'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '4:00 PM'
+
+
+def test_a_weekday_uses_the_familys_evening_not_utc():
+    """Tuesday 9pm in New York is already Wednesday in UTC."""
+    morning = _email(
+        'Soccer on Tuesday at 4:00 PM.',
+        'Soccer',
+        'Tue, 13 Oct 2026 10:00:00 -0400', gmail_id='msg-am')
+    morning['received_at'] = str(int(
+        datetime(2026, 10, 13, 14, tzinfo=timezone.utc).timestamp() * 1000))
+    evening = _email(
+        'Soccer Tuesday at 6:00 PM.',
+        'Soccer',
+        'Wed, 14 Oct 2026 01:00:00 +0000', gmail_id='msg-pm')
+    evening['received_at'] = str(int(
+        datetime(2026, 10, 14, 1, tzinfo=timezone.utc).timestamp() * 1000))
+    emails = [morning, evening]
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), emails)
+    following = _repair(_row('Soccer', date='2026-10-20'), emails)
+    assert tuesday['time'] == '6:00 PM'
+    assert following['time'] == 'time to confirm'
+
+
+def test_next_week_does_not_fill_this_week():
+    this_week = _row('Soccer', date='2026-10-15', gmail_id='msg-this',
+                     source_subject='Soccer this Thursday')
+    next_week = _row('Soccer', date='2026-10-22', gmail_id='msg-next',
+                     source_subject='Soccer next Thursday')
+    emails = [
+        _email('Soccer this Thursday at 4:00 PM.',
+               'Soccer this Thursday',
+               'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-this'),
+        _email('Soccer next Thursday at 5:30 PM.',
+               'Soccer next Thursday',
+               'Wed, 14 Oct 2026 15:00:00 -0400', gmail_id='msg-next'),
+    ]
+    assert _repair(this_week, emails)['time'] == '4:00 PM'
+    assert _repair(next_week, emails)['time'] == '5:30 PM'
+
+
 def test_two_clocks_and_no_newer_email_stays_to_confirm():
     row = _row('Walkathon')
     email = _email(
@@ -130,7 +358,7 @@ def test_a_semicolon_does_not_give_this_event_the_other_clock():
 
 
 def test_a_comma_keeps_this_events_own_clock():
-    row = _row('Class party', source_subject='Class party')
+    row = _row('Class party', date='2026-10-03', source_subject='Class party')
     email = _email(
         'The class party is Saturday from 3:30–5:00 PM, dance at 6 PM.',
         'Class party',
@@ -205,7 +433,7 @@ def test_another_event_between_the_name_and_the_clock_is_not_ours():
 
 
 def test_this_events_own_clock_stays_beside_a_later_event():
-    row = _row('Class party', source_subject='Class party')
+    row = _row('Class party', date='2026-10-03', source_subject='Class party')
     email = _email(
         "The class party is Saturday at 2:00 PM, Sunday's dance starts at 6 PM.",
         'Class party',
@@ -214,14 +442,328 @@ def test_this_events_own_clock_stays_beside_a_later_event():
     assert got['time'] == '2:00 PM'
 
 
-def test_a_later_weekday_without_another_event_keeps_the_clock():
-    row = _row('Walkathon', source_subject='Walkathon')
+def test_days_listed_together_share_the_clock_that_follows():
+    """Saturday, Sunday at 10 is 10 for both days."""
     email = _email(
         'The Walkathon is Saturday, Sunday at 10:00 a.m.',
         'Walkathon',
         'Thu, 01 Oct 2026 09:00:00 -0400')
-    got = _repair(row, [email])
-    assert got['time'] == '10:00 a.m.'
+    saturday = _repair(_row('Walkathon', date='2026-10-03'), [email])
+    sunday = _repair(_row('Walkathon', date='2026-10-04'), [email])
+    assert saturday['time'] == '10:00 a.m.'
+    assert sunday['time'] == '10:00 a.m.'
+
+
+def test_a_shared_clock_covers_every_day_in_the_list():
+    email = _email(
+        'Soccer Tuesday and Thursday at 4:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '4:00 PM'
+
+
+def test_a_day_written_after_the_clock_does_not_need_on():
+    email = _email(
+        'Soccer at 4:00 PM Tuesday and at 5:30 PM Thursday.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+
+
+def test_a_zone_label_stays_with_the_day_it_was_written_for():
+    """Pacific sits on the clock, not between the clock and its day."""
+    email = _email(
+        'Soccer Tuesday at 4:00 PM Pacific and at 5:30 PM Pacific '
+        'on Thursday and Friday at 6:00 PM Pacific.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    friday = _repair(_row('Soccer', date='2026-10-16'), [email])
+    assert tuesday['time'] == '4:00 PM Pacific (7:00 PM ET)'
+    assert thursday['time'] == '5:30 PM Pacific (8:30 PM ET)'
+    assert friday['time'] == '6:00 PM Pacific (9:00 PM ET)'
+    unsure = _email(
+        'Soccer Tuesday at 4:00 PM Pacific or 5:00 PM Pacific.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    got = _repair(_row('Soccer', date='2026-10-13'), [unsure])
+    assert got['time'] == 'time to confirm'
+
+
+_MON = 'Mon, 12 Oct 2026 09:00:00 -0400'
+
+
+@pytest.mark.parametrize('body,expect,title,when', [
+    (
+        'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM or 5:00 PM. Soccer Thursday at 6:00 PM.',
+        {'2026-10-13': 'time to confirm', '2026-10-15': '6:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM or 5:00 PM.',
+        {'2026-10-13': 'time to confirm'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday '
+        'and Friday at 6:00 PM.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '5:30 PM',
+            '2026-10-16': '6:00 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday or at 5:30 PM on Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday and Thursday at 4:00 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday from 5:30 PM to '
+        '6:30 PM, Friday at 6:00 PM.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '5:30 PM to 6:30 PM',
+            '2026-10-16': '6:00 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday at 5:30 PM, '
+        'Friday at 6:00 PM.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '5:30 PM',
+            '2026-10-16': '6:00 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday and at 5:30 PM on Friday.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '4:00 PM',
+            '2026-10-16': '5:30 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday and Friday '
+        'and at 5:30 PM on Saturday.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '4:00 PM',
+            '2026-10-16': '4:00 PM',
+            '2026-10-17': '5:30 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday and at 5:30 PM '
+        'on Friday and Saturday.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '4:00 PM',
+            '2026-10-16': '5:30 PM',
+            '2026-10-17': '5:30 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM Tuesday and Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM Tuesday and at 5:30 PM Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM Pacific and at 5:30 PM Pacific '
+        'on Thursday and Friday at 6:00 PM Pacific.',
+        {
+            '2026-10-13': '4:00 PM Pacific (7:00 PM ET)',
+            '2026-10-15': '5:30 PM Pacific (8:30 PM ET)',
+            '2026-10-16': '6:00 PM Pacific (9:00 PM ET)',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM Pacific Tuesday and at 5:30 PM Pacific Thursday.',
+        {
+            '2026-10-13': '4:00 PM Pacific (7:00 PM ET)',
+            '2026-10-15': '5:30 PM Pacific (8:30 PM ET)',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM Pacific or 5:00 PM Pacific.',
+        {'2026-10-13': 'time to confirm'},
+        'Soccer', _MON,
+    ),
+    (
+        'The Walkathon is Saturday, Sunday at 10:00 a.m.',
+        {'2026-10-03': '10:00 a.m.', '2026-10-04': '10:00 a.m.'},
+        'Walkathon', 'Thu, 01 Oct 2026 09:00:00 -0400',
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Friday at 6:00 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-16': '6:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer is Monday at 3:00 PM, Wednesday at 4:00 PM, and Friday at 5:00 PM.',
+        {
+            '2026-10-12': '3:00 PM',
+            '2026-10-14': '4:00 PM',
+            '2026-10-16': '5:00 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer on Tuesday at 4:00 PM and on Thursday at 5:30 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM or 5:00 PM on Tuesday.',
+        {'2026-10-13': 'time to confirm'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Friday at 6:00 PM, Thursday at 5:30 PM, and Tuesday at 4:00 PM.',
+        {
+            '2026-10-16': '6:00 PM',
+            '2026-10-15': '5:30 PM',
+            '2026-10-13': '4:00 PM',
+        },
+        'Soccer', _MON,
+    ),
+])
+def test_each_clock_follows_the_day_nearest_to_it(body, expect, title, when):
+    email = _email(body, title, when)
+    for day, time in expect.items():
+        got = _repair(_row(title, date=day), [email])
+        assert got['time'] == time
+
+
+# Every realistic way a clock is written right after Thursday.
+# Tuesday keeps 4:00, Thursday keeps 5:30, Friday keeps 6:00.
+_THURSDAY_INTROS = [
+    ': 5:30 PM',
+    ' @ 5:30 PM',
+    ' - 5:30 PM',
+    ' starting at 5:30 PM',
+    ' starting 5:30 PM',
+    ' starts at 5:30 PM',
+    ' begins at 5:30 PM',
+    ' is at 5:30 PM',
+    ' will be at 5:30 PM',
+    ', starting at 5:30 PM',
+    ' beginning at 5:30 PM',
+    ' beginning 5:30 PM',
+    ' around 5:30 PM',
+    ' at about 5:30 PM',
+    ' at approximately 5:30 PM',
+]
+
+
+@pytest.mark.parametrize('intro', _THURSDAY_INTROS)
+def test_a_clock_written_after_a_day_stays_with_that_day(intro):
+    body = (
+        'Soccer at 4:00 PM on Tuesday and Thursday'
+        + intro
+        + ', Friday at 6:00 PM.')
+    email = _email(body, 'Soccer', _MON)
+    expect = {
+        '2026-10-13': '4:00 PM',
+        '2026-10-15': '5:30 PM',
+        '2026-10-16': '6:00 PM',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
+def test_a_range_written_after_a_day_stays_with_that_day():
+    email = _email(
+        'Soccer at 4:00 PM on Tuesday and Thursday: 5:30-6:30 PM, '
+        'Friday at 6:00 PM.',
+        'Soccer', _MON)
+    expect = {
+        '2026-10-13': '4:00 PM',
+        '2026-10-15': '5:30-6:30 PM',
+        '2026-10-16': '6:00 PM',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
+def test_a_bare_hour_does_not_borrow_the_next_days_clock():
+    email = _email(
+        'Soccer Tuesday at 4, 5:30 on Thursday, Friday at 6.',
+        'Soccer', _MON)
+    expect = {
+        '2026-10-13': 'time to confirm',
+        '2026-10-15': '5:30',
+        '2026-10-16': 'time to confirm',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
+def test_bare_hours_with_no_am_pm_stay_unconfirmed():
+    email = _email(
+        'Soccer is Monday at 3, Wednesday at 4, and Friday at 5.',
+        'Soccer', _MON)
+    for day in ('2026-10-12', '2026-10-14', '2026-10-16'):
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == 'time to confirm'
+
+
+def test_a_bare_hour_does_not_take_a_later_days_stated_time():
+    email = _email(
+        'Soccer is Monday at 3, Wednesday at 4, and Friday at 5:30 PM.',
+        'Soccer', _MON)
+    expect = {
+        '2026-10-12': 'time to confirm',
+        '2026-10-14': 'time to confirm',
+        '2026-10-16': '5:30 PM',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
 
 
 def test_the_named_event_keeps_the_clock_written_beside_it():
@@ -245,7 +787,7 @@ def test_a_room_between_the_name_and_the_clock_is_not_another_event():
 
 
 def test_a_shared_sentence_keeps_this_events_own_clock():
-    row = _row('Class party', source_subject='Class party')
+    row = _row('Class party', date='2026-10-03', source_subject='Class party')
     email = _email(
         'The class party is Saturday from 3:30–5:00 PM and the dance starts at 6 PM.',
         'Class party',
@@ -493,6 +1035,38 @@ def test_received_order_uses_the_inbox_clock_not_the_sender_date():
 # Oct 17: this pass ran for hours on long emails, pinned the web worker's
 # CPU from 2:12pm ET and held every evening letter. It must stop on time
 # and leave the letter as written.
+
+def test_an_unsplit_long_email_stops_on_time_and_leaves_the_row():
+    """One clause and thousands of clocks, with no comma to split on.
+
+    That note used to run past the stopwatch and still change the row.
+    The deadline was only checked between emails and between clauses,
+    and one unsplit email is a single clause.
+    """
+    import time as _time
+
+    body = 'Soccer practice at 9 AM ' * 3000
+    email = _email(body, 'Soccer practice', 'Thu, 15 Oct 2026 09:00:00 -0400')
+    row = _row('Soccer practice', date='2026-10-17')
+    parsed = {'events': [row]}
+    t0 = _time.monotonic()
+    st.repair_stated_times(
+        parsed, [email], 'America/New_York', budget_seconds=0.05)
+    assert _time.monotonic() - t0 < 5
+    assert row['time'] == 'time to confirm'
+
+
+def test_an_unsplit_long_email_keeps_the_time_when_there_is_time():
+    import time as _time
+
+    body = 'Soccer practice at 9 AM ' * 3000
+    email = _email(body, 'Soccer practice', 'Thu, 15 Oct 2026 09:00:00 -0400')
+    row = _row('Soccer practice', date='2026-10-17')
+    t0 = _time.monotonic()
+    got = _repair(row, [email])
+    assert _time.monotonic() - t0 < 5
+    assert got['time'] == '9 AM'
+
 
 def test_pass_stops_when_the_time_budget_is_spent():
     import time as _time

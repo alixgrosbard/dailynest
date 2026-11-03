@@ -12,6 +12,20 @@ handed to this call (this family's window, plus originals fetched for
 these rows in this same call). It keeps nothing afterward, and an email
 that names a different account is ignored.
 
+A clock applies only to the day it was stated for. The sentence is split
+into day names and clock times, in the order written. Days listed
+together share one clock, whether it is written after the list
+("Tuesday and Thursday at 4") or before it ("at 4 on Tuesday and
+Thursday"). A day that has its own clock does not take the next day's
+time. A day written directly after a clock belongs to that clock, with
+or without "on" ("at 4 Tuesday"). Two different
+clocks for one day stay uncertain. A newer email about another
+day's session does not lend its time. A bare weekday is the next such
+day on or after that email's own date, in the family's time zone.
+"Tuesdays" is that weekday. A short form such as "sat" counts only when
+it is capitalized, or followed by a period or a date. The same clock
+written on two days stays on both. A clock with no day still counts.
+
 A real clock the writer already chose is left alone, unless it is the
 same clock with the zone dropped. An empty time stays empty. A true tie
 stays "time to confirm".
@@ -19,6 +33,7 @@ stays "time to confirm".
 
 from __future__ import annotations
 
+import bisect
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -155,7 +170,7 @@ def _repair_rows(parsed, email_list, family_tz, deadline):
         if not phrase and not have:
             continue
         try:
-            readings = _readings(row, email_list, deadline)
+            readings = _readings(row, email_list, family_tz, deadline)
         except _OutOfTime:
             raise _OutOfTime(restored, labeled)
         chosen = _choose(readings)
@@ -190,7 +205,7 @@ def _check(deadline):
         raise _OutOfTime()
 
 
-def _readings(row, emails, deadline=None):
+def _readings(row, emails, family_tz='', deadline=None):
     out = []
     for email in emails:
         _check(deadline)
@@ -200,8 +215,11 @@ def _readings(row, emails, deadline=None):
         when = _received(email)
         # A clock counts only beside the event it belongs to. A comma,
         # a semicolon, or a joining word can start the next event.
+        # The whole sentence, not the comma-and split. "Monday at 3,
+        # Wednesday at 4, and Friday at 5" is one list of days. A second
+        # event in that sentence still splits below.
         clauses = []
-        for unit in dsr._units(text):
+        for unit in dsr._clauses(text):
             clauses.extend(_same_event_clauses(unit))
         tied = []
         for n, c in enumerate(clauses):
@@ -209,7 +227,8 @@ def _readings(row, emails, deadline=None):
                 _check(deadline)
             if _tied_to_row(c, row, text):
                 tied.append(c)
-        kind, stmt = _collect(tied, text, when, row)
+        kind, stmt = _for_this_day(
+            tied, text, when, row, _event_day(row), family_tz, deadline)
         if kind == 'tie':
             out.append(('tie', when, None))
         elif kind == 'one':
@@ -226,9 +245,16 @@ def _readings(row, emails, deadline=None):
 _EVENT_SEP_RE = re.compile(
     r'(?i)(;|,|\b(?:and|but|while|whereas|or)\b)')
 _ORDINAL_RE = re.compile(r'(?i)\b\d{1,2}(?:st|nd|rd|th)\b')
-_WEEKDAY_ALT = (
+_WEEKDAY_WORD = (
     r'monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
     r'mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun')
+# A plural ("Tuesdays") is that same weekday.
+_WEEKDAY_ALT = r'(?:' + _WEEKDAY_WORD + r')s?'
+_SHORT_WEEKDAYS = frozenset({
+    'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun'})
+_BARE_WEEKDAY_RE = re.compile(r'(?i)\b(' + _WEEKDAY_ALT + r')\b')
+_QUALIFIED_DAY_RE = re.compile(
+    r'(?i)\b(?:this|next|coming)\s+' + _WEEKDAY_ALT + r'\b')
 # Opens with a date or a clock. That alone does not keep the piece:
 # "Sunday's dance starts at 6 PM" opens with a day and names a dance.
 _CONTINUATION_RE = re.compile(
@@ -292,9 +318,20 @@ def _before_clock(piece):
     return piece[:match.start()] if match else (piece or '')
 
 
+# Words that only introduce a clock. They are not a second event.
+# "Thursday beginning at 5:30" is still Thursday. "Sunday's dance" is not.
+_CLOCK_INTRO_WORDS = frozenset({
+    'about', 'approximately', 'approx', 'around',
+    'begin', 'beginning', 'begins',
+    'start', 'starting', 'starts',
+    'from', 'will', 'is',
+})
+
+
 def _names_another_event(clause):
-    """True when this piece names an event. A date or a clock does not."""
-    return bool(_event_nouns(clause))
+    """True when this piece names an event. A date, a clock, or a word
+    that only introduces a clock does not."""
+    return bool(set(_event_nouns(clause)) - _CLOCK_INTRO_WORDS)
 
 
 def _event_nouns(clause):
@@ -318,22 +355,6 @@ def _tied_to_row(clause, row, email_text):
     return len(title) >= 3 and title in dsr._norm(clause)
 
 
-def _collect(units, email_text, when, row):
-    found = []
-    for unit in units:
-        got = _unit_statement(unit, email_text, when, row)
-        if got == 'tie':
-            return 'tie', None
-        if got:
-            found.append(got)
-    clocks = {s['hhmm'] for s in found}
-    if len(clocks) > 1:
-        return 'tie', None
-    if len(clocks) == 1:
-        return 'one', _best(found)
-    return None, None
-
-
 # date_second_read's clock pattern ends on a word boundary, which falls
 # before the last period of "a.m." / "p.m.". The gap then starts with "."
 # so "5:30 p.m. to 7:30 p.m." looks like two starts, and the copy drops
@@ -355,11 +376,14 @@ def _abbr_period(text, end, matched):
     return end
 
 
-def _with_zone(text, start, end):
+def _clock_end(text, end):
+    """A clock token runs through its zone label ("5:30 PM Pacific")."""
     zone = _ZONE_TAIL.match(text[end:])
-    if zone:
-        end += zone.end()
-    return text[start:end].strip()
+    return end + zone.end() if zone else end
+
+
+def _with_zone(text, start, end):
+    return text[start:_clock_end(text, end)].strip()
 
 
 # A name that sits in front of a clock belongs to whatever event that
@@ -427,60 +451,157 @@ def _clock_belongs(text, clock_start, clock_end, row):
     """A clock is this row's only when no other event sits between the
     row's name and the clock. No name, or another event in every gap,
     leaves the time to confirm."""
-    anchors = _anchors(text, row)
+    return _belongs_at(_belongs_scan(text, row), clock_start, clock_end)
+
+
+def _belongs_scan(text, row, deadline=None):
+    """One pass over the clause. Each later clock asks this instead of
+    rereading the words in front of it."""
+    _check(deadline)
+    return (
+        _anchors(text, row),
+        _false_short_spans(text, deadline),
+        _foreign_spans(text, row, deadline),
+    )
+
+
+def _belongs_at(scan, clock_start, clock_end, deadline=None):
+    anchors, false_days, foreign = scan
     if not anchors:
         return False
-    for a_start, a_end in anchors:
+    for n, (a_start, a_end) in enumerate(anchors):
+        if n % 32 == 0:
+            _check(deadline)
         if a_end <= clock_start:
-            gap = text[a_end:clock_start]
+            lo, hi = a_end, clock_start
         elif clock_end <= a_start:
-            gap = text[clock_end:a_start]
+            lo, hi = clock_end, a_start
         else:
             continue
-        if not _foreign_event_between(gap, row):
-            return True
+        if _gap_has_false_short(false_days, lo, hi):
+            continue
+        if _gap_has_foreign(foreign, lo, hi):
+            continue
+        return True
     return False
 
 
-def _unit_statement(unit, email_text, when, row):
-    """A clock counts only inside the clause that names this event."""
-    clauses = [c for c in _same_event_clauses(unit)
-               if _tied_to_row(c, row, email_text)]
-    found = []
-    for clause in clauses:
-        got = _clocks_of_clause(clause, email_text, when, row)
-        if got == 'tie':
-            return 'tie'
-        if got:
-            found.append(got)
-    clocks = {s['hhmm'] for s in found}
-    if len(clocks) > 1:
-        return 'tie'
-    if len(clocks) == 1:
-        return _best(found)
-    return None
+def _gap_has_false_short(spans, lo, hi):
+    """A lowercase short weekday blocks this gap unless the date after
+    it sits wholly inside the gap. The old check only saw the gap, so a
+    date that runs past the clock does not excuse the word."""
+    if not spans:
+        return False
+    starts = [start for start, _word_end, _date_end in spans]
+    i = bisect.bisect_left(starts, lo)
+    while i < len(spans) and spans[i][0] < hi:
+        _start, word_end, date_end = spans[i]
+        if word_end <= hi and (date_end is None or date_end > hi):
+            return True
+        i += 1
+    return False
 
 
-def _clocks_of_clause(unit, email_text, when, row):
+def _gap_has_foreign(spans, lo, hi):
+    """Another event blocks the gap only when the whole naming sits
+    inside it. A match that began before the gap is not this gap's."""
+    if not spans:
+        return False
+    starts = [start for start, _end in spans]
+    i = bisect.bisect_left(starts, lo)
+    while i < len(spans) and spans[i][0] < hi:
+        if spans[i][1] <= hi:
+            return True
+        i += 1
+    return False
+
+
+def _false_short_spans(text, deadline=None):
+    """Lowercase 'sat' and 'sun' that are not a real day by themselves.
+
+    (start, end, date_end or None). A date glued on afterwards is kept
+    so a later gap can excuse the word only when it contains that date.
+    """
+    raw = text or ''
+    spans = []
+    seen = 0
+    for match in _BARE_WEEKDAY_RE.finditer(raw):
+        stem = _weekday_stem(match.group(1))
+        if stem not in _SHORT_WEEKDAYS:
+            continue
+        if match.group(0)[:1].isupper():
+            continue
+        if raw[match.end():match.end() + 1] == '.':
+            continue
+        if seen % 32 == 0:
+            _check(deadline)
+        seen += 1
+        spans.append((
+            match.start(), match.end(), _immediate_date_end(raw, match.end())))
+    return spans
+
+
+def _immediate_date_end(text, end):
+    """Where the date right after `end` finishes, or None."""
+    rest = text[end:]
+    gap = re.match(r'^[\s,.]*', rest)
+    skip = gap.end() if gap else 0
+    hits = dsr.find_dates(rest[skip:], anchor=datetime(2000, 1, 1).date())
+    if not hits or int(hits[0].get('start') or 0) != 0:
+        return None
+    return end + skip + len(str(hits[0].get('raw') or ''))
+
+
+def _foreign_spans(text, row, deadline=None):
+    """(start, end) of other events named in this clause, in order.
+
+    A curly apostrophe is folded without shifting any later index, the
+    same way the gap check used to read the stretch between two points.
+    """
+    raw = text or ''
+    norm = raw.replace('\u2019', "'").replace('\u2018', "'")
+    spans = []
+    seen = 0
+    for match in _EVENT_NAMING_RE.finditer(norm):
+        if seen % 32 == 0:
+            _check(deadline)
+        seen += 1
+        word = match.group(1) or ''
+        if not _is_foreign_noun(word, row):
+            continue
+        if (_DET_START_RE.match(match.group(0) or '')
+                and _LOCATIVE_BEFORE_RE.search(norm[:match.start()])):
+            continue
+        spans.append((match.start(), match.end()))
+    return spans
+
+
+def _clocks_of_clause(unit, email_text, when, row, deadline=None):
     # Two events in one string have no single clock. The caller passes
     # one event's clause. A clock counts only when no other event is
-    # named between this row and that clock.
+    # named between this row and that clock. The same time on a later
+    # day is a second clock, so this keeps every position. A session
+    # folds repeats of one time after the days are assigned.
     if len(_same_event_clauses(unit)) != 1:
-        return None
+        return []
     text = unit or ''
-    starts = []
-    spans = {}
+    _check(deadline)
+    scan = _belongs_scan(text, row, deadline)
+    pieces = []
     covered = []
-    for (a, b), start, _end in dsr._shared_meridiem_ranges(text):
+    for n, ((a, b), start, _end) in enumerate(dsr._shared_meridiem_ranges(text)):
+        if n % 32 == 0:
+            _check(deadline)
         b = _abbr_period(text, b, text[a:b])
         covered.append((a, b))
-        if not _clock_belongs(text, a, b, row):
+        if not _belongs_at(scan, a, b, deadline):
             continue
-        if start not in spans:
-            starts.append(start)
-            spans[start] = (a, b)
+        pieces.append((a, b, start))
     prev_end = None
-    for match in _CLOCK_SPAN_RE.finditer(text):
+    last_plain = None
+    for n, match in enumerate(_CLOCK_SPAN_RE.finditer(text)):
+        if n % 32 == 0:
+            _check(deadline)
         if any(a <= match.start() < b for a, b in covered):
             continue
         end = _abbr_period(text, match.end(), match.group(1))
@@ -496,39 +617,478 @@ def _clocks_of_clause(unit, email_text, when, row):
             is_end = True
         # Another event between this row and this clock: the clock is
         # not this row's. Leave it out rather than guess.
-        if not _clock_belongs(text, match.start(), end, row):
+        if not _belongs_at(scan, match.start(), end, deadline):
             prev_end = None
             continue
-        prev_end = end
         if is_end:
-            if starts:
-                left, _right = spans[starts[-1]]
-                spans[starts[-1]] = (left, end)
+            if last_plain is not None:
+                left, _right, start_hhmm = pieces[last_plain]
+                pieces[last_plain] = (left, end, start_hhmm)
+            prev_end = end
             continue
-        if hhmm not in spans:
-            starts.append(hhmm)
-            spans[hhmm] = (match.start(), end)
+        pieces.append((match.start(), end, hhmm))
+        last_plain = len(pieces) - 1
+        prev_end = end
+    # A zone named once for the whole email ("all times Pacific") is the
+    # same on every clock, so it is read once.
+    global_zone = _global_zone_phrase(email_text) if pieces else ''
+    found = []
+    for n, (left, right, hhmm) in enumerate(pieces):
+        if n % 32 == 0:
+            _check(deadline)
+        verbatim = _with_zone(text, left, right)
+        if not verbatim:
+            continue
+        stmt = _decorate(verbatim, when, hhmm, global_zone)
+        stmt['start'] = left
+        stmt['end'] = _clock_end(text, right)
+        found.append(stmt)
+    found.extend(_bare_hours(text, found, when, row, scan, deadline))
+    return found
+
+
+# "at 4" and "Friday at 6" are clocks even with no minutes and no AM/PM.
+# A date ("October 17") and a minutes clock ("4:00") are not this.
+_BARE_HOUR_RE = re.compile(
+    r'(?i)(?:\b(?:at|from|around|about|approximately)|[@:])\s*'
+    r'(\d{1,2})\b(?!\s*[:.]\d)(?!\s*[ap]\.?\s*m\b)')
+
+
+def _bare_hours(text, found, when, row, scan, deadline=None):
+    """Bare hours keep their place so a later clock cannot move onto them.
+
+    With no AM or PM the hour is not a time we can show. It still belongs
+    to the day it follows.
+    """
+    covered = [(int(c.get('start') or 0), int(c.get('end') or 0)) for c in found]
+    out = []
+    for n, match in enumerate(_BARE_HOUR_RE.finditer(text or '')):
+        if n % 32 == 0:
+            _check(deadline)
+        start, end = match.start(1), match.end(1)
+        if any(a <= start < b for a, b in covered):
+            continue
+        try:
+            hour = int(match.group(1))
+        except ValueError:
+            continue
+        if not 1 <= hour <= 12:
+            continue
+        if not _belongs_at(scan, start, end, deadline):
+            continue
+        out.append({
+            'hhmm': '',
+            'verbatim': match.group(1),
+            'zone': '',
+            'spec': None,
+            'when': when,
+            'start': start,
+            'end': end,
+            'unclear': True,
+        })
+    return out
+
+
+def _for_this_day(clauses, email_text, when, row, event_day, family_tz='',
+                  deadline=None):
+    """Clocks in this email that were stated for this row's day.
+
+    A written date has to be that exact day. A bare weekday is the next
+    such day on or after this email's own date in the family's time zone,
+    so a later week does not fit an earlier row. A clock with no day still
+    counts, unless this email states the event only on other days. Nothing
+    is stored, and the caller has already dropped every other account's mail.
+    """
+    email_day = _local_day(when, family_tz)
+    anchor = email_day or event_day
+    kept = []
+    saw_tie = False
+    saw_this = False
+    saw_other = False
+    undated = []
+    undated_tie = False
+    for clause in clauses:
+        _check(deadline)
+        for session in _sessions(
+                clause, email_text, when, row, anchor, email_day, deadline):
+            clocks = session['clocks']
+            fit = _fits(session['days'], event_day)
+            distinct = {c['hhmm'] for c in clocks}
+            if fit is None:
+                if clocks and all(c.get('unclear') for c in clocks):
+                    continue
+                if len(distinct) > 1:
+                    undated_tie = True
+                elif clocks:
+                    undated.append(_best(clocks))
+                continue
+            if not fit:
+                saw_other = True
+                continue
+            if clocks and all(c.get('unclear') for c in clocks):
+                # "Tuesday at 4" with no AM/PM. The day keeps the blank
+                # rather than a clock that was written for another day.
+                saw_this = True
+                continue
+            saw_this = True
+            if len(distinct) > 1:
+                saw_tie = True
+            elif clocks:
+                kept.append(_best(clocks))
+    if event_day is not None and saw_other and not saw_this:
+        undated = []
+        undated_tie = False
+    kept.extend(undated)
+    if undated_tie:
+        saw_tie = True
+    if saw_tie:
+        return 'tie', None
+    distinct = {c['hhmm'] for c in kept}
+    if len(distinct) > 1:
+        return 'tie', None
+    if len(distinct) == 1:
+        return 'one', _best(kept)
+    return None, None
+
+
+def _sessions(clause, email_text, when, row, anchor, email_day, deadline=None):
+    """One session per day, with the clocks written for that day.
+
+    Day names and clock times are tokens in written order. Days listed
+    together before a clock, with no clock between them, share that
+    clock. A day written directly after a clock, with or without "on",
+    belongs to that clock when no earlier day is still waiting. A clock
+    written right after a waiting day stays with that day ("Thursday
+    at 5:30, Friday at 6"). Further
+    days listed with it, and no clock of their own, share that clock
+    ("at 4 on Tuesday and Thursday"). Another clock before the next day
+    stays with those same days ("4 or 5"). A day that already has a
+    clock does not take the next one. Clocks with no
+    day stay together. Two different clocks on one day stay in that
+    session so the caller can leave the time unconfirmed.
+    """
+    text = str(clause or '')
+    _check(deadline)
+    days = [
+        {'start': start, 'end': end, 'kind': kind, 'value': value}
+        for start, end, kind, value in _day_marks(clause, anchor, email_day)
+    ]
+    _check(deadline)
+    clocks = _clocks_of_clause(clause, email_text, when, row, deadline)
+    tokens = [('day', day['start'], day) for day in days]
+    tokens.extend(
+        ('clock', int(clock.get('start') or 0), clock) for clock in clocks)
+    tokens.sort(key=lambda item: (item[1], 0 if item[0] == 'day' else 1))
+    grouped = {}
+    order = []
+    undated = []
+    pending = []
+    opened = set()
+    # The days that took the previous clock. A later clock with no day
+    # of its own stays with them ("Tuesday at 4 or 5").
+    last = []
+
+    def _give(day, clock):
+        key = (day['kind'], day['value'])
+        if key not in grouped:
+            grouped[key] = {
+                'days': [(day['kind'], day['value'])],
+                'clocks': [],
+            }
+            order.append(key)
+        grouped[key]['clocks'].append(clock)
+
+    for n, (kind, _pos, payload) in enumerate(tokens):
+        if n % 32 == 0:
+            _check(deadline)
+        if kind == 'day':
+            if payload['start'] in opened:
+                continue
+            pending.append(payload)
+            continue
+        follow = _following_day(text, payload, days)
+        sitting = [
+            day for day in pending if _clock_sits_on(text, payload, day)]
+        if sitting:
+            # "Thursday at 5:30, Friday at 6": the 5:30 sits on Thursday.
+            # A comma makes Friday look like this clock's day, but Thursday
+            # already has the clock. Days still waiting from the earlier
+            # list, with no clock of their own, keep that earlier time.
+            head = sitting[0]
+            before = [day for day in pending if day['start'] < head['start']]
+            if before and last and _listed_together(text, last[-1], before[0]):
+                before = _share_listed(text, before, last, grouped, _give)
+            owners = before + sitting
+            for day in owners:
+                _give(day, payload)
+            last = list(owners)
+            pending = [
+                day for day in pending
+                if day['start'] > sitting[-1]['start']]
+            continue
+        if follow is not None and not pending:
+            _give(follow, payload)
+            opened.add(follow['start'])
+            last = [follow]
+            continue
+        if follow is not None and pending and last:
+            # "at 4 on Tuesday and Thursday and at 5:30 on Friday":
+            # Thursday is still in the earlier list. Finish that list
+            # before this clock opens Friday. A day that is still
+            # waiting for its own clock keeps this one instead.
+            pending = _share_listed(text, pending, last, grouped, _give)
+            if not pending:
+                _give(follow, payload)
+                opened.add(follow['start'])
+                last = [follow]
+                continue
+        if pending:
+            for day in pending:
+                _give(day, payload)
+            last = list(pending)
+            pending = []
+            continue
+        if last:
+            for day in last:
+                _give(day, payload)
+            continue
+        undated.append(payload)
+    _share_listed(text, pending, last, grouped, _give)
+    sessions = [grouped[key] for key in order]
+    if undated:
+        sessions.append({'days': [], 'clocks': undated})
+    for session in sessions:
+        session['clocks'] = _one_clock_each(session['clocks'])
+    return sessions
+
+
+def _clock_sits_on(text, clock, day):
+    """True when this clock follows this day, before the next day.
+
+    The words between them ("at", "from", "starting", "around", a colon,
+    a dash) only introduce the time. "and" or "or", or another day,
+    means the clock was written for what comes after.
+    """
+    if int(clock.get('start') or 0) < int(day['end']):
+        return False
+    gap = text[int(day['end']):int(clock.get('start') or 0)]
+    if _BARE_WEEKDAY_RE.search(gap):
+        return False
+    if re.search(r'(?i)\b(?:and|or)\b', gap):
+        return False
+    return True
+
+
+def _share_listed(text, pending, last, grouped, give):
+    """A waiting day only a comma or "and" away from the day that just
+    took a clock shares that clock. The rest stay waiting."""
+    prev = last[-1] if last else None
+    rest = []
+    sharing = True
+    for day in pending:
+        if sharing and prev is not None and _listed_together(text, prev, day):
+            key = (prev['kind'], prev['value'])
+            for clock in list(grouped.get(key, {}).get('clocks') or []):
+                give(day, clock)
+            prev = day
         else:
-            left, right = spans[hhmm]
-            if end - match.start() > right - left:
-                spans[hhmm] = (match.start(), end)
-    if len(starts) > 1:
-        return 'tie'
-    if len(starts) != 1:
-        return None
-    left, right = spans[starts[0]]
-    verbatim = _with_zone(text, left, right)
-    if not verbatim:
-        return None
-    return _decorate(verbatim, email_text, when, starts[0])
+            sharing = False
+            rest.append(day)
+    return rest
 
 
-def _decorate(verbatim, email_text, when, hhmm):
+def _listed_together(text, earlier, later):
+    """True when only a comma, "and", "or", or "on" sits between two days."""
+    if int(later['start']) < int(earlier['end']):
+        return False
+    gap = text[int(earlier['end']):int(later['start'])]
+    return bool(re.match(
+        r'(?i)^[\s,]*(?:(?:and|or)\b\s*)?(?:on\s+)?$', gap))
+
+
+def _following_day(text, clock, days):
+    """The day written directly after this clock, with or without "on".
+
+    Only space, a comma, or "on" may sit between them. A timezone label
+    is already part of the clock. "and Thursday" is a later day, not
+    this clock's.
+    """
+    end = int(clock.get('end') or 0)
+    tail = _ZONE_TAIL.match(text[end:])
+    at = end + tail.end() if tail else end
+    gap = re.match(r'(?i)^[\s,]*(?:on\s+)?', text[at:])
+    if not gap:
+        return None
+    return _day_at(text, days, at + gap.end())
+
+
+def _day_at(text, days, at):
+    """The day token at this index. A weekday that only labels the date
+    after it ("on Thursday, October 15") resolves to that date."""
+    if at is None:
+        return None
+    for day in days:
+        if day['start'] == at:
+            return day
+    later = [day for day in days if day['start'] > at]
+    if not later:
+        return None
+    nxt = min(later, key=lambda day: day['start'])
+    gap = text[at:nxt['start']]
+    if re.match(r'(?i)^(?:' + _WEEKDAY_ALT + r')?[\s,.]*$', gap):
+        return nxt
+    return None
+
+
+def _one_clock_each(clocks):
+    """One copy of each time inside a session. The same time on another
+    day is a different session and stays."""
+    grouped = {}
+    order = []
+    for clock in clocks or []:
+        hhmm = clock.get('hhmm')
+        if hhmm not in grouped:
+            order.append(hhmm)
+            grouped[hhmm] = []
+        grouped[hhmm].append(clock)
+    return [_best(grouped[hhmm]) for hhmm in order]
+
+
+def _local_day(when, family_tz):
+    """The calendar day of this email where the family lives.
+
+    A receipt stamp is UTC, so Tuesday evening in New York is already
+    Wednesday there. Weekdays use this day. Which email is newer still
+    uses the original stamp.
+    """
+    if when is None:
+        return None
+    zone = str(family_tz or '').strip()
+    if zone and when.tzinfo is not None:
+        try:
+            return when.astimezone(ZoneInfo(zone)).date()
+        except Exception:
+            pass
+    return when.date()
+
+
+def _fits(days, event_day):
+    """True when these days include the row's day, False when they are
+    other days, None when no day was stated. A row with no day of its own
+    is not refused a clock."""
+    if event_day is None:
+        return True
+    if not days:
+        return None
+    explicit = [value for kind, value in days if kind == 'date']
+    if explicit:
+        return event_day in explicit
+    return event_day.weekday() in [value for kind, value in days if kind == 'weekday']
+
+
+def _weekday_stem(word):
+    text = str(word or '').lower()
+    if text.endswith('s') and text[:-1] in dsr._READER_WEEKDAYS:
+        text = text[:-1]
+    return text if text in dsr._READER_WEEKDAYS else ''
+
+
+def _next_weekday(email_day, week_index):
+    """The next such weekday on or after this email's own date."""
+    return email_day + timedelta(days=(week_index - email_day.weekday()) % 7)
+
+
+def _date_follows(text, end, date_at):
+    """True when only space, a comma, or a period sits before that date."""
+    return bool(re.match(r'^[\s,.]*$', text[end:date_at]))
+
+
+def _followed_by_date(text, end):
+    return _immediate_date_end(text, end) is not None
+
+
+def _false_short_day_in(text):
+    """'sat' and 'sun' inside a sentence are not Saturday and Sunday."""
+    for match in _BARE_WEEKDAY_RE.finditer(text or ''):
+        stem = _weekday_stem(match.group(1))
+        if stem not in _SHORT_WEEKDAYS:
+            continue
+        if match.group(0)[:1].isupper():
+            continue
+        if text[match.end():match.end() + 1] == '.':
+            continue
+        if _followed_by_date(text, match.end()):
+            continue
+        return True
+    return False
+
+
+def _day_marks(clause, anchor, email_day):
+    """(start, end, 'date'|'weekday', value) for days this clause states.
+
+    A weekday that only labels the date after it ("Saturday, October 17")
+    is not a second day. A bare weekday, including a plural, is the next
+    such day on or after this email's own date. "this Thursday" and
+    "next Thursday" are that exact day.
+    """
+    text = str(clause or '')
+    explicit = []
+    if anchor is not None:
+        for hit in dsr.find_dates(text, anchor=anchor):
+            day = dsr._day_of(hit.get('date'))
+            raw = str(hit.get('raw') or '')
+            if day is None or not raw:
+                continue
+            start = int(hit.get('start') or 0)
+            explicit.append((start, start + len(raw), day))
+        from date_reader import to_iso
+        for match in _QUALIFIED_DAY_RE.finditer(text):
+            if any(a <= match.start() < b or a < match.end() <= b
+                   for a, b, _day in explicit):
+                continue
+            day = dsr._day_of(to_iso(match.group(0), anchor=anchor))
+            if day is None:
+                continue
+            explicit.append((match.start(), match.end(), day))
+    covered = [(a, b) for a, b, _day in explicit]
+    marks = [(start, end, 'date', day) for start, end, day in explicit]
+    for match in _BARE_WEEKDAY_RE.finditer(text):
+        start, end = match.start(), match.end()
+        if any(a <= start < b or a < end <= b for a, b in covered):
+            continue
+        # "Sunday's dance" names the event. It is not a session on Sunday.
+        if re.match(r"(?i)^['\u2019]s\b", text[end:]):
+            continue
+        stem = _weekday_stem(match.group(1))
+        week = dsr._READER_WEEKDAYS.get(stem)
+        if week is None:
+            continue
+        followed = False
+        later = [item for item in explicit if item[0] >= end]
+        if later:
+            nxt = min(later)
+            followed = _date_follows(text, end, nxt[0])
+        # "sat" inside a sentence is not Saturday. A capital, a period
+        # ("Sat."), or a written date after it is.
+        if stem in _SHORT_WEEKDAYS and not (
+                match.group(0)[:1].isupper()
+                or text[end:end + 1] == '.'
+                or followed):
+            continue
+        if followed:
+            continue
+        if email_day is None:
+            continue
+        marks.append((start, end, 'date', _next_weekday(email_day, week)))
+    marks.sort(key=lambda item: item[0])
+    return marks
+
+
+def _decorate(verbatim, when, hhmm, global_zone=''):
     zone = _zone_phrase(verbatim)
-    if not zone:
-        zone = _global_zone_phrase(email_text)
-        if zone:
-            verbatim = f'{verbatim} {zone}'
+    if not zone and global_zone:
+        zone = global_zone
+        verbatim = f'{verbatim} {zone}'
     return {
         'hhmm': hhmm,
         'verbatim': verbatim.strip(),

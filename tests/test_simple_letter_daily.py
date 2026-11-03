@@ -1596,16 +1596,15 @@ class TestSendShadowContract:
         assert run['persist'] is False and run['model'] == sld.WRITER_MODEL
         assert real_shadow['alerts'] == []
 
-    def test_a_failed_build_also_raises_the_shadow_failure_alert(
+    def test_a_failed_build_sends_only_this_lanes_note(
             self, world, real_shadow):
-        """Known and kept: send_shadow_digest emails the founder its own
-        '2.0 shadow failed' alert on an engine error, beside this lane's
-        short note."""
+        """A practice copy that fails never emails the founder the
+        '2.0 shadow failed' alert (it only logs); this lane's short note
+        is the only email."""
         assert tick()['results'][FOUNDER] == 'sent'
         real_shadow['result'] = {'error': 'RuntimeError: boom'}
         assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
-        assert real_shadow['alerts'] == [
-            f'DailyNest: 2.0 shadow failed for {FOUNDER}']
+        assert real_shadow['alerts'] == []
         assert world['sent'][-1]['subject'] == (
             CURRENT_PREFIX + 'could not be built today')
 

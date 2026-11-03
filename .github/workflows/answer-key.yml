@@ -10,7 +10,11 @@
 name: answer-key
 
 on:
+  # A pull request already checks the letters. A second push run for
+  # that same branch was cancelled and listed as a failed check. Main
+  # still runs on push.
   push:
+    branches: [main]
   pull_request:
 
 concurrency:

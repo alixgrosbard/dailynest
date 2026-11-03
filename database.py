@@ -11131,6 +11131,44 @@ class Database:
         from digest_control_rows import persist_control_row
         return persist_control_row(self, user_id, kind, row, proposed_id)
 
+    def get_action_first_seen(self, user_id: str, item_ids=(),
+                              source_ids=()) -> Dict:
+        """When each to-do, and each source email, was first saved
+        (action_items.created_at, UTC text). Read-only, scoped to the user,
+        any status. {'items': {item_id: created_at}, 'sources':
+        {source_email_id: earliest created_at}, 'ok': True}; 'ok' is False
+        when the read failed, so a caller can tell failure from none."""
+        out = {'items': {}, 'sources': {}, 'ok': True}
+        item_ids = [str(i) for i in item_ids or () if i][:500]
+        source_ids = [str(i) for i in source_ids or () if i][:500]
+        if not user_id or not (item_ids or source_ids):
+            return out
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if item_ids:
+                    marks = ','.join('?' * len(item_ids))
+                    cursor.execute(
+                        f"SELECT item_id, created_at FROM action_items "
+                        f"WHERE user_id = ? AND item_id IN ({marks})",
+                        [user_id] + item_ids)
+                    out['items'] = {str(r[0]): str(r[1] or '')
+                                    for r in cursor.fetchall()}
+                if source_ids:
+                    marks = ','.join('?' * len(source_ids))
+                    cursor.execute(
+                        f"SELECT source_email_id, MIN(created_at) "
+                        f"FROM action_items WHERE user_id = ? "
+                        f"AND source_email_id IN ({marks}) "
+                        f"GROUP BY source_email_id",
+                        [user_id] + source_ids)
+                    out['sources'] = {str(r[0]): str(r[1] or '')
+                                      for r in cursor.fetchall()}
+        except Exception as e:
+            print(f'[todo-cap] first-seen read failed (non-fatal): {e}')
+            return {'items': {}, 'sources': {}, 'ok': False}
+        return out
+
     def get_action_item(self, item_id: str) -> Optional[Dict]:
         """Get an action item by ID."""
         with self._connection() as conn:

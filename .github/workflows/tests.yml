@@ -29,13 +29,16 @@
 name: tests
 
 on:
+  # A pull request already runs this suite. A second push run for that
+  # same branch was cancelled and listed as a failed check. Main still
+  # runs on push. A newer commit on the pull request still cancels the
+  # older run of that pull request.
   push:
+    branches: [main]
   pull_request:
 
-# One in-flight run per branch. Push + pull_request on the same SHA used
-# to start two jobs that both died at the 15-minute wall. Key by branch
-# name (head_ref on PRs, ref_name on push) so the pair shares a group
-# and the later event cancels the loser.
+# One in-flight run per branch. A newer commit cancels the older run so
+# two full suites do not both die at the time limit.
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
