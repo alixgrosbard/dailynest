@@ -1798,7 +1798,7 @@ def _start_scheduler():
         # alone, labelled as a test. Her real letter is untouched and
         # nothing is saved to her account. The tick is cheap: it does
         # nothing outside 04:00-05:59 on her own clock, and a day claim in
-        # app_state keeps it to one run a day. Kill switch
+        # app_state keeps it to one run a day. Switch
         # SIMPLE_LETTER_DAILY (unset = OFF since 2026-11-03; 1 = on).
         def _simple_letter_daily_tick():
             try:
