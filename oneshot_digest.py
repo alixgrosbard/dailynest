@@ -6707,6 +6707,17 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False,
     handed to Resend.
     """
     body = scrub_failclosed_error(body)
+    try:
+        import founder_quiet_accounts as _fqa
+        _acct = re.search(r'for\s+([^\s]+@[^\s]+)$', str(subject or '').strip())
+        if _acct and _fqa.is_quiet(_acct.group(1)):
+            # A founder test account neither emails her nor counts toward
+            # the outage pager's second-family rule.
+            print(f'[oneshot] fail-closed alert muted: founder test account '
+                  f'{_acct.group(1)}')
+            return False
+    except Exception:
+        pass
     if automatic_recovery and _transient_failclosed_error(body):
         print(f'[oneshot] fail-closed alert muted; automatic '
               f'recovery remains responsible: {subject}')
