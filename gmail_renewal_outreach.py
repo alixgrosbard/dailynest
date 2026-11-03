@@ -505,6 +505,14 @@ def _sent_days(db, user, expiry, zone):
         if record and record.get('send_status') == 'sent' and record.get('provider_message_id'):
             day = _local_sent_day(record, zone or timezone.utc)
             out[stage] = day.isoformat() if day else 'day unknown'
+    try:
+        from gmail_renewal_text import _record as _text_record
+        text = _text_record(db, user['id'], expiry)
+    except Exception:                           # noqa: BLE001
+        text = None
+    if text and text.get('send_status') == 'sent':
+        day = _local_sent_day(text, zone or timezone.utc)
+        out['text'] = day.isoformat() if day else 'day unknown'
     return out
 
 
@@ -745,6 +753,13 @@ def scheduled_send():
     result = send_due_renewals()
     if result['sent'] or result['held']:
         print(f"[GmailRenewal] sent={result['sent']} held={result['held']}")
+    try:
+        from gmail_renewal_text import send_due_texts
+        texts = send_due_texts()
+        if texts['sent'] or texts['held']:
+            print(f"[GmailRenewal] texts sent={texts['sent']} held={texts['held']}")
+    except Exception as exc:                    # noqa: BLE001
+        print(f"[GmailRenewal] text pass failed open: {type(exc).__name__}: {exc}")
 
 
 def reconcile_prior_email_1(db, *, user_id, expiry_date, provider_message_id,
