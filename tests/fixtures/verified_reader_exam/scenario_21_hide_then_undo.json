@@ -1,0 +1,345 @@
+{
+  "id": "hide_then_undo",
+  "title": "A to-do she hides stays hidden; when she taps Undo it comes back the next morning, and a form she finished stays finished",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": [
+        "Ava",
+        "Ben",
+        "Maple Grove"
+      ],
+      "children": [
+        {
+          "name": "Ava",
+          "school": "Maple Grove Elementary",
+          "current_grade": "3"
+        },
+        {
+          "name": "Ben",
+          "school": "Maple Grove Elementary",
+          "current_grade": "1"
+        }
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-27T05:00",
+      "emails": [
+        {
+          "id": "hid-1",
+          "thread": "hid-1",
+          "sent": "2026-10-26T08:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Library and field trip",
+          "body": "Ben needs to return his library books by Nov 6. Ava's class must also sign and return the field trip form by Nov 6."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:hid-1",
+              "decision": "items",
+              "items": [
+                "N1",
+                "N2"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "books",
+              "action": "new",
+              "kind": "todo",
+              "title": "Return library books",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-06",
+                "type": "by"
+              },
+              "evidence": {
+                "deadline": {
+                  "m": "email:hid-1",
+                  "q": "Ben needs to return his library books by Nov 6"
+                },
+                "kid": {
+                  "m": "email:hid-1",
+                  "q": "Ben needs"
+                }
+              }
+            },
+            {
+              "ref": "N2",
+              "key": "ftform",
+              "action": "new",
+              "kind": "todo",
+              "title": "Sign field trip form",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "deadline": {
+                "date": "2026-11-06",
+                "type": "by"
+              },
+              "evidence": {
+                "deadline": {
+                  "m": "email:hid-1",
+                  "q": "sign and return the field trip form by Nov 6"
+                },
+                "kid": {
+                  "m": "email:hid-1",
+                  "q": "Ava's class"
+                }
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "books",
+          "title_has": "return library books",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "hid-1",
+            "sentence": "Ben needs to return his library books by Nov 6"
+          }
+        },
+        {
+          "item": "ftform",
+          "title_has": "sign field trip form",
+          "date": "2026-11-06",
+          "kid": "Ava",
+          "because": {
+            "email": "hid-1",
+            "sentence": "sign and return the field trip form by Nov 6"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-28T05:00",
+      "max_model_calls": 0,
+      "reader": {
+        "correct": null,
+        "variants": []
+      },
+      "expect": [],
+      "expect_absent": [
+        {
+          "title_has": "return library books",
+          "because": {
+            "parent_action": "hid",
+            "title": "Return library books"
+          }
+        },
+        {
+          "title_has": "sign field trip form",
+          "because": {
+            "parent_action": "done",
+            "title": "Sign field trip form"
+          }
+        }
+      ],
+      "parent_actions": [
+        {
+          "what": "hid",
+          "title": "Return library books",
+          "kid": "Ben",
+          "date": "2026-11-06",
+          "when": "2026-10-27"
+        },
+        {
+          "what": "done",
+          "title": "Sign field trip form",
+          "kid": "Ava",
+          "date": "2026-11-06",
+          "when": "2026-10-27"
+        }
+      ],
+      "parent_actions_complete": true
+    },
+    {
+      "family": "a",
+      "local": "2026-10-29T05:00",
+      "max_model_calls": 0,
+      "reader": {
+        "correct": null,
+        "variants": []
+      },
+      "expect": [],
+      "expect_absent": [
+        {
+          "title_has": "return library books",
+          "because": {
+            "parent_action": "hid",
+            "title": "Return library books"
+          }
+        },
+        {
+          "title_has": "sign field trip form",
+          "because": {
+            "parent_action": "done",
+            "title": "Sign field trip form"
+          }
+        }
+      ],
+      "parent_actions": [
+        {
+          "what": "hid",
+          "title": "Return library books",
+          "kid": "Ben",
+          "date": "2026-11-06",
+          "when": "2026-10-27"
+        },
+        {
+          "what": "done",
+          "title": "Sign field trip form",
+          "kid": "Ava",
+          "date": "2026-11-06",
+          "when": "2026-10-27"
+        }
+      ],
+      "parent_actions_complete": true
+    },
+    {
+      "family": "a",
+      "local": "2026-10-30T05:00",
+      "emails": [
+        {
+          "id": "hid-2",
+          "thread": "hid-2",
+          "sent": "2026-10-29T09:00",
+          "from": "Office <office@maplegrove.example>",
+          "subject": "Reminder: field trip form",
+          "body": "Reminder: please sign and return the field trip form by Nov 6."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [
+            {
+              "m": "email:hid-2",
+              "decision": "items",
+              "items": [
+                "N1"
+              ]
+            }
+          ],
+          "items": [
+            {
+              "ref": "N1",
+              "action": "same_as",
+              "same_as": "item:ftform",
+              "kind": "todo",
+              "title": "Sign field trip form",
+              "kid": "Ava",
+              "evidence": {
+                "deadline": {
+                  "m": "email:hid-2",
+                  "q": "please sign and return the field trip form by Nov 6"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "reminder_brings_back_the_finished_form",
+            "why": "The model reads the reminder as a new to-do, worded a little differently, for the form she already finished.",
+            "answer": {
+              "messages": [
+                {
+                  "m": "email:hid-2",
+                  "decision": "items",
+                  "items": [
+                    "N1"
+                  ]
+                }
+              ],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "ftform2",
+                  "action": "new",
+                  "kind": "todo",
+                  "title": "Return the field trip form",
+                  "kid": "Ava",
+                  "certainty": "confirmed",
+                  "deadline": {
+                    "date": "2026-11-06",
+                    "type": "by"
+                  },
+                  "evidence": {
+                    "deadline": {
+                      "m": "email:hid-2",
+                      "q": "please sign and return the field trip form by Nov 6"
+                    },
+                    "kid": {
+                      "m": "email:hid-1",
+                      "q": "Ava's class"
+                    }
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "books",
+                "title_has": "return library books",
+                "date": "2026-11-06",
+                "kid": "Ben",
+                "because": {
+                  "email": "hid-1",
+                  "sentence": "Ben needs to return his library books by Nov 6"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "books",
+          "title_has": "return library books",
+          "date": "2026-11-06",
+          "kid": "Ben",
+          "because": {
+            "email": "hid-1",
+            "sentence": "Ben needs to return his library books by Nov 6"
+          }
+        }
+      ],
+      "expect_absent": [
+        {
+          "title_has": "sign field trip form",
+          "because": {
+            "parent_action": "done",
+            "title": "Sign field trip form"
+          }
+        }
+      ],
+      "parent_actions": [
+        {
+          "what": "done",
+          "title": "Sign field trip form",
+          "kid": "Ava",
+          "date": "2026-11-06",
+          "when": "2026-10-27"
+        }
+      ],
+      "parent_actions_complete": true
+    }
+  ]
+}

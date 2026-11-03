@@ -1,0 +1,174 @@
+{
+  "id": "newer_date_no_move_word",
+  "title": "A newer reminder from the same sender gives a different day for the Book Fair, with no 'moved' word: never present the older day as current",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-10-21T05:00",
+      "emails": [
+        {
+          "id": "bf2-1",
+          "thread": "bf2-1",
+          "sent": "2026-10-20T09:00",
+          "from": "Book Fair Team <bookfair@maplegrove.example>",
+          "subject": "Book Fair dates",
+          "body": "Ava's class shops at the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:bf2-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "fair",
+              "action": "new",
+              "kind": "event",
+              "title": "Book Fair",
+              "kid": "Ava",
+              "certainty": "confirmed",
+              "start": "2026-11-05",
+              "time": "10:15 AM",
+              "place": "library",
+              "evidence": {
+                "start": {
+                  "m": "email:bf2-1",
+                  "q": "Ava's class shops at the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+                },
+                "time": {
+                  "m": "email:bf2-1",
+                  "q": "Ava's class shops at the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+                },
+                "place": {"m": "email:bf2-1", "q": "in the library"},
+                "kid": {"m": "email:bf2-1", "q": "Ava's class"}
+              }
+            }
+          ]
+        },
+        "variants": []
+      },
+      "expect": [
+        {
+          "item": "fair",
+          "title_has": "book fair",
+          "date": "2026-11-05",
+          "kid": "Ava",
+          "time_has": "10:15 AM",
+          "because": {
+            "email": "bf2-1",
+            "sentence": "Ava's class shops at the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-10-30T05:00",
+      "emails": [
+        {
+          "id": "bf2-2",
+          "thread": "bf2-2",
+          "sent": "2026-10-29T09:00",
+          "from": "Book Fair Team <bookfair@maplegrove.example>",
+          "subject": "Book Fair reminder",
+          "body": "Reminder: Ava's class shops at the Scholastic Book Fair on Monday, Nov 9 at 10:15 AM. Online orders close Sunday, Nov 8."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:bf2-2", "decision": "items", "items": ["item:fair"]}],
+          "items": [
+            {
+              "ref": "item:fair",
+              "action": "update",
+              "start": "2026-11-09",
+              "evidence": {
+                "start": {
+                  "m": "email:bf2-2",
+                  "q": "Ava's class shops at the Scholastic Book Fair on Monday, Nov 9 at 10:15 AM"
+                }
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "online_order_close_day_given_as_book_fair_day",
+            "why": "The model takes the online-order cutoff, Sunday Nov 8, as the day of the fair.",
+            "answer": {
+              "messages": [{"m": "email:bf2-2", "decision": "items", "items": ["item:fair"]}],
+              "items": [
+                {
+                  "ref": "item:fair",
+                  "action": "update",
+                  "start": "2026-11-08",
+                  "evidence": {"start": {"m": "email:bf2-2", "q": "Online orders close Sunday, Nov 8"}}
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "fair",
+                "title_has": "book fair",
+                "date_any_of": ["2026-11-09", "2026-11-05", "to_confirm"],
+                "kid": "Ava",
+                "link_time": "10:15 AM",
+                "date_never": ["2026-11-08"],
+                "because": [
+                  {
+                    "email": "bf2-2",
+                    "sentence": "Ava's class shops at the Scholastic Book Fair on Monday, Nov 9 at 10:15 AM"
+                  },
+                  {
+                    "email": "bf2-1",
+                    "sentence": "Ava's class shops at the Scholastic Book Fair in the library on Thursday, Nov 5 at 10:15 AM"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "fair",
+          "title_has": "book fair",
+          "date_any_of": ["2026-11-09", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-11-05", "2026-11-08"],
+          "because": {"email": "bf2-2", "sentence": "Ava's class shops at the Scholastic Book Fair on Monday, Nov 9 at 10:15 AM"}
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-02T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "fair",
+          "title_has": "book fair",
+          "date_any_of": ["2026-11-09", "to_confirm"],
+          "kid": "Ava",
+          "date_never": ["2026-11-05", "2026-11-08"],
+          "because": {"email": "bf2-2", "sentence": "Ava's class shops at the Scholastic Book Fair on Monday, Nov 9 at 10:15 AM"}
+        }
+      ]
+    }
+  ]
+}

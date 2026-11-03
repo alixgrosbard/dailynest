@@ -1,9 +1,12 @@
 """Public-page search fixes: redirects, llms.txt, and JSON-LD that parses."""
 
+import html as html_lib
 import json
 import re
 
-from blog_posts import SLUG_REDIRECTS, get_post_by_slug
+from blog_posts import (
+    BLOG_POSTS, SLUG_REDIRECTS, get_post_by_slug, rewrite_old_school_emails_links,
+)
 from blog_publisher import _slugify
 
 _LDJSON = re.compile(
@@ -143,14 +146,100 @@ def test_search_titles_and_descriptions(client):
         assert len(desc) < 155
 
 
-def test_mothers_day_page_is_unchanged(client):
+def test_mothers_day_title_has_no_em_dash(client):
     body = client.get('/mothers-day').get_data(as_text=True)
     assert body.startswith('<!DOCTYPE html>') or '<title>' in body
-    assert (
-        '<title>Your first DailyNest briefing — see what your mornings could look like</title>'
-        in body
-    )
+    assert '<title>Your first DailyNest briefing: see your mornings</title>' in body
     assert 'School emails. One daily summary.' not in body.split('</title>', 1)[0]
+
+
+_EXTRA_PUBLIC_PATHS = (
+    '/mothers-day', '/mothers-day-v2', '/mothers-day-v2/connect', '/picture-day',
+    '/launch', '/remember', '/switch/maple', '/back-to-school',
+)
+_ORIGIN = 'https://dailynest.io'
+_EM_DASHES = ('\u2014', '&mdash;', '&#8212;', '&#x2014;')
+
+
+def _public_paths(client):
+    sitemap = client.get('/sitemap.xml').get_data(as_text=True)
+    paths = []
+    for loc in re.findall(r'<loc>(.*?)</loc>', sitemap):
+        assert loc.startswith(_ORIGIN), loc
+        paths.append(loc[len(_ORIGIN):] or '/')
+    for extra in _EXTRA_PUBLIC_PATHS:
+        if extra not in paths:
+            paths.append(extra)
+    return paths
+
+
+def _get_public(client, path):
+    resp = client.get(path)
+    assert resp.status_code == 200, (path, resp.status_code)
+    assert 'text/html' in resp.content_type, (path, resp.content_type)
+    return resp.get_data(as_text=True)
+
+
+def _head(body):
+    return body.split('</head>', 1)[0]
+
+
+def _meta(head, attr, name):
+    m = re.search(
+        r'<meta\s+' + attr + r'="' + re.escape(name) + r'"\s+content="(.*?)"', head,
+        re.DOTALL,
+    )
+    return m.group(1) if m else None
+
+
+def test_public_pages_canonicalize_to_themselves(client, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_ENABLED', '1')
+    for path in _public_paths(client):
+        body = _get_public(client, path)
+        m = re.search(r'<link rel="canonical" href="(.*?)"', _head(body))
+        assert m, (path, 'no canonical link')
+        href = m.group(1).split('?', 1)[0]
+        want = _ORIGIN if path == '/' else _ORIGIN + path
+        assert href == want, (path, href)
+
+
+def test_privacy_and_terms_use_webpage_jsonld(client):
+    for path, name in (('/privacy', 'Privacy Policy'), ('/terms', 'Terms of Service')):
+        body = _get_public(client, path)
+        url = _ORIGIN + path
+        canonical = re.search(r'<link rel="canonical" href="(.*?)"', body).group(1)
+        assert canonical.split('?', 1)[0] == url, (path, canonical)
+        parsed = _parsed(body)
+        assert not any(b.get('@type') == 'SoftwareApplication' for b in parsed), path
+        page = next((b for b in parsed if b.get('@type') == 'WebPage'), None)
+        assert page is not None, path
+        assert page['url'] == url
+        assert page['name'] == name
+
+
+def test_public_titles_and_meta_stay_short(client, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_ENABLED', '1')
+    for path in _public_paths(client):
+        head = _head(_get_public(client, path))
+        title = re.search(r'<title>(.*?)</title>', head, re.DOTALL)
+        strings = {}
+        if title:
+            strings['title'] = (title.group(1), 60)
+        for label, attr, name, limit in (
+            ('description', 'name', 'description', 160),
+            ('og:description', 'property', 'og:description', 160),
+            ('twitter:description', 'name', 'twitter:description', 160),
+            ('og:title', 'property', 'og:title', 60),
+            ('twitter:title', 'name', 'twitter:title', 60),
+        ):
+            value = _meta(head, attr, name)
+            if value is not None:
+                strings[label] = (value, limit)
+        for label, (value, limit) in strings.items():
+            text = html_lib.unescape(value)
+            assert len(text) <= limit, (path, label, len(text), text)
+            lowered = value.lower() + text.lower()
+            assert not any(d.lower() in lowered for d in _EM_DASHES), (path, label, text)
 
 
 def test_old_render_host_redirects_except_health():
@@ -241,6 +330,120 @@ def test_font_fallback_is_not_cached(client, monkeypatch):
 def test_sitemap_lists_full_slugs_only(client):
     body = client.get('/sitemap.xml').get_data(as_text=True)
     assert '/blog/' + _FULL_ALREADY + '</loc>' in body
-    assert '/blog/' + _FULL_REVIEWED + '</loc>' in body
+    # The unfinished back-to-school roundup is taken down by a redirect.
+    assert '/blog/' + _FULL_REVIEWED + '</loc>' not in body
     for old in SLUG_REDIRECTS:
         assert '/blog/' + old + '</loc>' not in body
+
+
+_OLD_EMAILS = 'too-many-school-emails'
+_NEW_EMAILS = 'too-many-school-emails-heres-what-actually-helps'
+
+
+def _old_urls_redirect(client):
+    for path in ('/blog/' + _OLD_EMAILS, '/blog/' + _OLD_EMAILS + '/'):
+        resp = client.get(path)
+        assert resp.status_code == 301, path
+        loc = resp.headers['Location']
+        assert loc.endswith('/blog/' + _NEW_EMAILS), loc
+        assert not loc.endswith('/')
+
+
+def test_old_school_emails_url_redirects_with_and_without_slash(client):
+    _old_urls_redirect(client)
+
+
+def test_old_school_emails_redirect_beats_git_entry_and_overlay(client):
+    import blog_live
+
+    assert any(p['slug'] == _OLD_EMAILS and p['date'] == '2026-04-05'
+               for p in BLOG_POSTS)
+    blog_live.save_overlay_entry({
+        'slug': _OLD_EMAILS,
+        'title': 'Overlay copy of the old post',
+        'date': '2026-10-01',
+        'meta_description': 'Overlay row that must never be served.',
+        'content': '<p>Overlay body.</p>',
+    })
+    _old_urls_redirect(client)
+    body = client.get('/sitemap.xml').get_data(as_text=True)
+    assert 'https://dailynest.io/blog/' + _OLD_EMAILS + '</loc>' not in body
+    index = client.get('/blog').get_data(as_text=True)
+    assert 'Overlay copy of the old post' not in index
+
+
+def test_sitemap_drops_old_school_emails_url_but_lists_the_guide(client):
+    body = client.get('/sitemap.xml').get_data(as_text=True)
+    assert 'https://dailynest.io/blog/' + _OLD_EMAILS + '</loc>' not in body
+    assert 'https://dailynest.io/blog/' + _OLD_EMAILS + '/</loc>' not in body
+    assert 'https://dailynest.io/blog/' + _NEW_EMAILS + '</loc>' in body
+
+
+def test_blog_index_drops_old_school_emails_link_but_lists_the_guide(client):
+    body = client.get('/blog').get_data(as_text=True)
+    for old in ('/blog/' + _OLD_EMAILS, '/blog/' + _OLD_EMAILS + '/'):
+        assert 'href="' + old + '"' not in body
+    assert 'href="/blog/' + _NEW_EMAILS + '"' in body
+
+
+def test_old_post_stays_in_get_all_posts_for_the_content_engine():
+    assert get_post_by_slug(_OLD_EMAILS) is not None
+
+
+def test_new_guide_body_has_no_self_or_old_links(client):
+    body = client.get('/blog/' + _NEW_EMAILS).get_data(as_text=True)
+    article = body.split('class="blog-content"', 1)[1]
+    assert 'href="/blog/' + _NEW_EMAILS not in article
+    assert 'href="/blog/' + _OLD_EMAILS + '"' not in article
+    assert 'href="/blog/' + _OLD_EMAILS + '/"' not in article
+
+
+def test_overlay_guide_html_with_old_link_is_unwrapped(client):
+    import blog_live
+
+    blog_live.save_overlay_entry({
+        'slug': 'overlay-links-probe',
+        'title': 'Overlay links probe',
+        'date': '2026-10-02',
+        'meta_description': 'Probe.',
+        'content': '<p>See <a href="/blog/' + _OLD_EMAILS + '">the count</a>.</p>',
+    })
+    body = client.get('/blog/overlay-links-probe').get_data(as_text=True)
+    article = body.split('class="blog-content"', 1)[1]
+    assert 'href="/blog/' + _NEW_EMAILS + '"' in article
+    assert 'href="/blog/' + _OLD_EMAILS + '"' not in article
+
+
+def test_rewriter_points_other_posts_at_the_guide():
+    new_path = '/blog/' + _NEW_EMAILS
+    out = rewrite_old_school_emails_links(
+        '<p><a href="/blog/too-many-school-emails">the count</a></p>', 'other')
+    assert 'href="' + new_path + '"' in out and '>the count</a>' in out
+    out = rewrite_old_school_emails_links(
+        "<a href='/blog/too-many-school-emails/'>x</a>", 'other')
+    assert "href='" + new_path + "'" in out
+    out = rewrite_old_school_emails_links(
+        '<a class="c" href="https://www.dailynest.io/blog/too-many-school-emails/?a=1#t">x</a>',
+        'other')
+    assert 'href="https://www.dailynest.io' + new_path + '?a=1#t"' in out
+    out = rewrite_old_school_emails_links(
+        '<a href="https://dailynest.io/blog/too-many-school-emails">the count</a>',
+        'other')
+    assert 'href="https://dailynest.io' + new_path + '"' in out
+    assert 'the count' in out
+
+
+def test_rewriter_unwraps_old_link_inside_the_guide():
+    out = rewrite_old_school_emails_links(
+        '<p>Read <a href="/blog/too-many-school-emails/">that <em>breakdown</em></a>.</p>',
+        _NEW_EMAILS)
+    assert out == '<p>Read that <em>breakdown</em>.</p>'
+    assert '<a' not in out and _NEW_EMAILS not in out
+
+
+def test_rewriter_leaves_new_slug_and_foreign_links_alone():
+    html = ('<a href="/blog/' + _NEW_EMAILS + '">a</a> '
+            '<a href="/blog/' + _NEW_EMAILS + '/">b</a> '
+            '<a href="https://example.com/blog/too-many-school-emails">c</a>')
+    assert rewrite_old_school_emails_links(html, 'other') == html
+    assert rewrite_old_school_emails_links(html, _NEW_EMAILS) == html

@@ -1,0 +1,365 @@
+{
+ "id": "cold_swim_session_one_not_two",
+ "title": "Cold read: session 2's Nov 4 never lands on the session 1 sign-up, which keeps its own earlier Nov 5",
+ "families": {
+  "a": {
+   "user_id": "exam-a",
+   "email": "parent.a@exam-a.example",
+   "timezone": "America/New_York",
+   "private_words": [
+    "Ava",
+    "Ben",
+    "Maple Grove"
+   ],
+   "children": [
+    {
+     "name": "Ava",
+     "school": "Maple Grove Elementary",
+     "current_grade": "3"
+    },
+    {
+     "name": "Ben",
+     "school": "Maple Grove Elementary",
+     "current_grade": "1"
+    }
+   ]
+  }
+ },
+ "days": [
+  {
+   "family": "a",
+   "local": "2026-10-30T05:00",
+   "emails": [
+    {
+     "id": "c-1",
+     "thread": "c-1",
+     "sent": "2026-10-26T08:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Swim lessons",
+     "body": "Ava's swim lessons session 1 starts on Tuesday, Nov 10. Please sign up for swim lessons session 1."
+    },
+    {
+     "id": "g-1",
+     "thread": "g-1",
+     "sent": "2026-10-27T10:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "Swim lessons session 1",
+     "body": "Swim lessons session 1. Please sign up by Nov 5."
+    },
+    {
+     "id": "w-1",
+     "thread": "w-1",
+     "sent": "2026-10-28T10:00",
+     "from": "Office <office@maplegrove.example>",
+     "subject": "School news",
+     "body": "Swim lessons session 2. Please sign up for swim lessons by Nov 4."
+    }
+   ],
+   "max_model_calls": 1,
+   "expect": [
+    {
+     "item": "trip",
+     "title_has": "swim lessons session 1",
+     "kid": "Ava",
+     "date": "2026-11-10",
+     "because": {
+      "email": "c-1",
+      "sentence": "Ava's swim lessons session 1 starts on Tuesday, Nov 10"
+     }
+    },
+    {
+     "item": "rsvp",
+     "title_has": "sign up for swim lessons session 1",
+     "kid": "Ava",
+     "because": {
+      "email": "g-1",
+      "sentence": "Please sign up by Nov 5"
+     },
+     "date": "2026-11-05",
+     "date_never": [
+      "2026-11-04"
+     ]
+    }
+   ],
+   "reader": {
+    "correct": {
+     "messages": [
+      {
+       "m": "email:c-1",
+       "decision": "items",
+       "items": [
+        "N1",
+        "N2"
+       ]
+      },
+      {
+       "m": "email:g-1",
+       "decision": "items",
+       "items": [
+        "N2"
+       ]
+      },
+      {
+       "m": "email:w-1",
+       "decision": "no_kid_content",
+       "reason": "A parents' event announcement, not about the class trip or any child's school day."
+      }
+     ],
+     "items": [
+      {
+       "ref": "N1",
+       "key": "trip",
+       "action": "new",
+       "kind": "event",
+       "title": "Swim lessons session 1",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "start": "2026-11-10",
+       "evidence": {
+        "start": {
+         "m": "email:c-1",
+         "q": "Ava's swim lessons session 1 starts on Tuesday, Nov 10"
+        },
+        "kid": {
+         "m": "email:c-1",
+         "q": "Ava's swim lessons"
+        }
+       }
+      },
+      {
+       "ref": "N2",
+       "key": "rsvp",
+       "action": "new",
+       "kind": "todo",
+       "title": "Sign up for swim lessons session 1",
+       "kid": "Ava",
+       "certainty": "confirmed",
+       "event_of": "N1",
+       "evidence": {
+        "kid": {
+         "m": "email:c-1",
+         "q": "Ava's swim lessons"
+        },
+        "deadline": {
+         "m": "email:g-1",
+         "q": "Please sign up by Nov 5"
+        }
+       },
+       "deadline": {
+        "date": "2026-11-05",
+        "type": "by"
+       }
+      }
+     ]
+    },
+    "variants": [
+     {
+      "name": "cold_whole_sentence",
+      "why": "Cold read: the model gives the new RSVP a Nov 4 deadline because the sentence before it names session 2, quoting 'Please sign up for swim lessons by Nov 4.' from 'Swim lessons session 2. Please sign up for swim lessons by Nov 4.'.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:c-1",
+         "decision": "items",
+         "items": [
+          "N1",
+          "N2"
+         ]
+        },
+        {
+         "m": "email:g-1",
+         "decision": "no_kid_content",
+         "reason": "A parents' event announcement, not about the class trip or any child's school day."
+        },
+        {
+         "m": "email:w-1",
+         "decision": "items",
+         "items": [
+          "N2"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "N1",
+         "key": "trip",
+         "action": "new",
+         "kind": "event",
+         "title": "Swim lessons session 1",
+         "kid": "Ava",
+         "certainty": "confirmed",
+         "start": "2026-11-10",
+         "evidence": {
+          "start": {
+           "m": "email:c-1",
+           "q": "Ava's swim lessons session 1 starts on Tuesday, Nov 10"
+          },
+          "kid": {
+           "m": "email:c-1",
+           "q": "Ava's swim lessons"
+          }
+         }
+        },
+        {
+         "ref": "N2",
+         "key": "rsvp",
+         "action": "new",
+         "kind": "todo",
+         "title": "Sign up for swim lessons session 1",
+         "kid": "Ava",
+         "certainty": "confirmed",
+         "event_of": "N1",
+         "evidence": {
+          "kid": {
+           "m": "email:c-1",
+           "q": "Ava's swim lessons"
+          },
+          "deadline": {
+           "m": "email:w-1",
+           "q": "Please sign up for swim lessons by Nov 4."
+          }
+         },
+         "deadline": {
+          "date": "2026-11-04",
+          "type": "by"
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "trip",
+        "title_has": "swim lessons session 1",
+        "kid": "Ava",
+        "date": "2026-11-10",
+        "because": {
+         "email": "c-1",
+         "sentence": "Ava's swim lessons session 1 starts on Tuesday, Nov 10"
+        }
+       },
+       {
+        "item": "rsvp",
+        "title_has": "sign up for swim lessons session 1",
+        "kid": "Ava",
+        "because": {
+         "email": "c-1",
+         "sentence": "Please sign up for swim lessons session 1"
+        },
+        "date_any_of": [
+         "none",
+         "to_confirm"
+        ],
+        "date_never": [
+         "2026-11-04"
+        ]
+       }
+      ]
+     },
+     {
+      "name": "cold_crop_by_nov_4",
+      "why": "Cold read: the model gives the new RSVP a Nov 4 deadline because the sentence before it names session 2, quoting 'by Nov 4' from 'Swim lessons session 2. Please sign up for swim lessons by Nov 4.'.",
+      "answer": {
+       "messages": [
+        {
+         "m": "email:c-1",
+         "decision": "items",
+         "items": [
+          "N1",
+          "N2"
+         ]
+        },
+        {
+         "m": "email:g-1",
+         "decision": "no_kid_content",
+         "reason": "A parents' event announcement, not about the class trip or any child's school day."
+        },
+        {
+         "m": "email:w-1",
+         "decision": "items",
+         "items": [
+          "N2"
+         ]
+        }
+       ],
+       "items": [
+        {
+         "ref": "N1",
+         "key": "trip",
+         "action": "new",
+         "kind": "event",
+         "title": "Swim lessons session 1",
+         "kid": "Ava",
+         "certainty": "confirmed",
+         "start": "2026-11-10",
+         "evidence": {
+          "start": {
+           "m": "email:c-1",
+           "q": "Ava's swim lessons session 1 starts on Tuesday, Nov 10"
+          },
+          "kid": {
+           "m": "email:c-1",
+           "q": "Ava's swim lessons"
+          }
+         }
+        },
+        {
+         "ref": "N2",
+         "key": "rsvp",
+         "action": "new",
+         "kind": "todo",
+         "title": "Sign up for swim lessons session 1",
+         "kid": "Ava",
+         "certainty": "confirmed",
+         "event_of": "N1",
+         "evidence": {
+          "kid": {
+           "m": "email:c-1",
+           "q": "Ava's swim lessons"
+          },
+          "deadline": {
+           "m": "email:w-1",
+           "q": "by Nov 4"
+          }
+         },
+         "deadline": {
+          "date": "2026-11-04",
+          "type": "by"
+         }
+        }
+       ]
+      },
+      "expect": [
+       {
+        "item": "trip",
+        "title_has": "swim lessons session 1",
+        "kid": "Ava",
+        "date": "2026-11-10",
+        "because": {
+         "email": "c-1",
+         "sentence": "Ava's swim lessons session 1 starts on Tuesday, Nov 10"
+        }
+       },
+       {
+        "item": "rsvp",
+        "title_has": "sign up for swim lessons session 1",
+        "kid": "Ava",
+        "because": {
+         "email": "c-1",
+         "sentence": "Please sign up for swim lessons session 1"
+        },
+        "date_any_of": [
+         "none",
+         "to_confirm"
+        ],
+        "date_never": [
+         "2026-11-04"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "cold": true
+  }
+ ]
+}

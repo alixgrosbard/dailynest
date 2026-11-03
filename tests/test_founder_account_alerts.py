@@ -442,3 +442,207 @@ def test_recovery_plan_reports_submission_with_delivery_unknown(temp_db):
     assert 'submitted' in plan.lower()
     assert 'delivery is unconfirmed' in plan.lower()
     assert 'was sent' not in plan.lower()
+
+
+# The production change these regressions detect is replacing account-specific
+# recovery ownership/history with a global enabled flag or a blanket no-mail claim.
+def _recovery_account(db, *, entitled=True):
+    user = _user(db, email='recovery-plan@example.com', google_id='google:plan')
+    _set_user_fields(db, user['id'], onboarding_complete=1,
+                     reauth_required_at='2026-10-30T01:38:00Z',
+                     timezone='America/New_York', trial_ends_at='2020-01-01',
+                     stripe_subscription_id='sub_test' if entitled else None)
+    return db.get_user(user['id'])
+
+
+def _access_receipt(db, user, *, campaign='gmail_renewal', step='email_3',
+                    episode='2026-10-30', at='2026-10-28T14:00:00Z',
+                    provider='access-final', status='sent'):
+    assert db.insert_lifecycle_send_if_absent(
+        id=f'{campaign}-{step}-{episode}', user_id=user['id'], campaign=campaign,
+        step=step, episode_id=episode, send_status=status, created_at=at,
+        provider_message_id=provider, template_version='oct9_v1', trigger='test')
+
+
+def _access_event(db, user, *, provider='access-final', event='email.delivered',
+                  recipient=None, bound=True, suffix='1'):
+    with db._connection() as conn:
+        conn.execute('INSERT INTO email_events(resend_event_id,resend_message_id,event_type,user_id,recipient_email,occurred_at) VALUES(?,?,?,?,?,?)',
+                     (event+suffix,provider,event,user['id'] if bound else None,
+                      recipient,'2026-10-28T14:00:10Z'))
+
+
+def test_disconnect_plan_distinguishes_prior_preventive_delivery_and_new_recovery(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user = _recovery_account(temp_db)
+    _access_receipt(temp_db,user)
+    _access_event(temp_db,user,recipient=user['email'])
+    _access_event(temp_db,user,event='email.opened',recipient=user['email'])
+    plan = fn.recovery_plan(temp_db,user,'established_disconnected',
+                            now=datetime(2026,10,30,12,tzinfo=timezone.utc))
+    assert 'preventive renewal email_3' in plan
+    assert 'provider accepted' in plan and 'delivery confirmed' in plan
+    assert 'reported opens: 1' in plan
+    assert 'No provider-accepted reconnect for this disconnect episode' in plan
+    assert 'Renewal recovery owns this account' in plan
+    assert 'Oct 30, 2026' in plan and '10:00 through 10:09' in plan
+    assert 'conditional' in plan and 'not a scheduled send' in plan
+    assert 'No bound completion recorded for this disconnect episode' in plan
+    assert 'reminders remain enabled' not in plan
+
+
+def test_service_hold_explains_separate_legacy_route_and_local_window(temp_db, monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    monkeypatch.setenv('REAUTH_RESCUE_ENABLED','1')
+    monkeypatch.delenv('CRM_MONEY_PROTECTION_ENABLED',raising=False)
+    monkeypatch.delenv('REAUTH_RESCUE_ACCOUNTS',raising=False)
+    user = _recovery_account(temp_db,entitled=False)
+    monkeypatch.setattr(temp_db,'has_continuing_service_for_outreach',lambda uid:False)
+    plan = fn.recovery_plan(temp_db,user,'established_disconnected',
+                            now=datetime(2026,10,30,3,tzinfo=timezone.utc))
+    assert 'service_not_active' in plan
+    assert 'Legacy reconnect route' in plan
+    assert '10:00 through 11:59' in plan
+    assert 'Oct 30, 2026' in plan
+    assert 'No prior access-email receipt recorded' in plan
+    assert 'not a scheduled send' in plan
+
+
+def test_recovery_plan_rejects_wrong_recipient_delivery_and_prior_episode_callback(
+        temp_db,monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user = _recovery_account(temp_db)
+    _access_receipt(temp_db,user)
+    _access_event(temp_db,user,recipient='other@example.com',bound=False)
+    _access_event(temp_db,user,event='email.opened',recipient='other@example.com')
+    with temp_db._connection() as conn:
+        conn.execute('INSERT INTO gmail_renewal_outreach(user_id,expiry_date,consent_completed_at) VALUES(?,?,?)',
+                     (user['id'],'2026-10-29','2026-10-29T23:00:00Z'))
+    plan = fn.recovery_plan(temp_db,user,'established_disconnected',
+                            now=datetime(2026,10,30,12,tzinfo=timezone.utc))
+    assert 'delivery unmeasured' in plan and 'reported opens: unmeasured' in plan
+    assert 'No bound completion recorded for this disconnect episode' in plan
+    # A missing recipient remains compatible only with an exact account binding.
+    _access_event(temp_db,user,recipient=None,bound=True,suffix='2')
+    assert 'delivery confirmed' in fn.recovery_plan(
+        temp_db,user,'established_disconnected',now=datetime(2026,10,30,12,tzinfo=timezone.utc))
+
+
+def test_recovery_plan_exposes_account_reservation_and_does_not_count_it_as_email(
+        temp_db,monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user = _recovery_account(temp_db)
+    _access_receipt(temp_db,user,campaign='gmail_access_reservation',step='delivery',
+                    episode='account',provider=None,status='unknown')
+    plan = fn.recovery_plan(temp_db,user,'established_disconnected',
+                            now=datetime(2026,10,30,12,tzinfo=timezone.utc))
+    assert 'access_reservation_needs_review' in plan
+    assert 'No prior access-email receipt recorded' in plan
+    assert 'Next recovery held' in plan
+
+
+def test_recovery_plan_after_window_uses_next_business_day_and_is_read_only(
+        temp_db,monkeypatch):
+    from contextlib import contextmanager
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user = _recovery_account(temp_db)
+    original = temp_db._connection
+    statements=[]
+    @contextmanager
+    def tracked():
+        with original() as conn:
+            conn.set_trace_callback(statements.append)
+            yield conn
+    monkeypatch.setattr(temp_db,'_connection',tracked)
+    plan = fn.recovery_plan(temp_db,user,'established_disconnected',
+                            now=datetime(2026,10,30,15,tzinfo=timezone.utc))
+    assert 'Nov 2, 2026' in plan
+    assert not any(sql.lstrip().upper().startswith(('INSERT','UPDATE','DELETE','CREATE','ALTER','REPLACE')) for sql in statements)
+
+
+def test_new_disconnect_alert_assigns_operations_and_frozen_retry_stays_identical(
+        temp_db,monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user = _recovery_account(temp_db)
+    sender,calls = _sender([RuntimeError('offline'),{'id':'retried'}])
+    assert fn.queue_gmail_status_alert(temp_db,user,status='established_disconnected',sender=sender)=='failed'
+    frozen=temp_db.get_lifecycle_send(user['id'],fn.ACCOUNT_ALERT_CAMPAIGN,'gmail_status',user['reauth_required_at'])
+    payload=json.loads(frozen['eligibility'])
+    assert 'Internal follow-up: DailyNest operations' in payload['_text_body']
+    assert 'Review the account in Admin if the customer needs help' not in payload['_text_body']
+    _access_receipt(temp_db,user)
+    assert fn.process_account_alert_retries(temp_db,sender=sender)=={'sent':1}
+    assert calls[0]==calls[1]
+
+
+def test_recovery_plan_refreshes_stale_episode_and_separates_bound_callback(
+        temp_db,monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user = _recovery_account(temp_db)
+    stale = dict(user)
+    _access_receipt(temp_db,user,campaign='gmail_renewal_recovery',step='recovery_1',
+                    episode=stale['reauth_required_at'],at='2026-10-30T02:00:00Z',provider='old-recovery')
+    _set_user_fields(temp_db,user['id'],reauth_required_at='2026-10-30T11:08:03Z')
+    with temp_db._connection() as conn:
+        conn.execute('INSERT INTO gmail_renewal_outreach(user_id,expiry_date,consent_completed_at) VALUES(?,?,?)',
+                     (user['id'],'2026-10-30','2026-10-30T11:00:00Z'))
+    plan=fn.recovery_plan(temp_db,stale,'established_disconnected',
+                          now=datetime(2026,10,30,12,tzinfo=timezone.utc))
+    assert 'No provider-accepted reconnect for this disconnect episode' in plan
+    assert 'No bound completion recorded for this disconnect episode' in plan
+    # Fresh exact account/local-date completion after this marker is separate
+    # positive evidence. It must not be called an open, a delivered email or Gmail read.
+    with temp_db._connection() as conn:
+        conn.execute('UPDATE gmail_renewal_outreach SET consent_completed_at=? WHERE user_id=?',
+                     ('2026-10-30T11:15:00Z',user['id']))
+    plan=fn.recovery_plan(temp_db,stale,'established_disconnected',
+                          now=datetime(2026,10,30,12,tzinfo=timezone.utc))
+    assert 'Bound completion recorded for this disconnect episode' in plan
+    assert 'renewal_completed' in plan
+    assert 'Gmail access verified' not in plan
+
+
+def test_recovery_plan_read_failure_is_explicit_unknown_without_clean_history_claim(
+        temp_db,monkeypatch):
+    user=_recovery_account(temp_db)
+    def broken(*args):raise RuntimeError('read unavailable')
+    monkeypatch.setattr(temp_db,'_connection',broken)
+    plan=fn.recovery_plan(temp_db,user,'established_disconnected')
+    assert 'could not verify' in plan and 'operations must review' in plan
+    assert 'No prior' not in plan and 'reminders remain enabled' not in plan
+
+
+def test_disconnect_callers_personal_followup_hint_is_assigned_to_operations(temp_db):
+    user=_recovery_account(temp_db)
+    sender,calls=_sender()
+    assert fn.queue_gmail_status_alert(
+        temp_db,user,status='established_disconnected',sender=sender,
+        next_step='Review Admin if the customer needs a personal follow-up.')=='sent'
+    assert 'Internal follow-up: DailyNest operations:' in calls[0]['text_body']
+    assert 'What you need to do:' not in calls[0]['text_body']
+    assert 'No founder action is requested.' in calls[0]['text_body']
+
+
+def test_recovery_plan_requires_verified_nonfuture_event_time(temp_db,monkeypatch):
+    """Removing the event clock check would falsely confirm unmeasured evidence."""
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED','1')
+    user=_recovery_account(temp_db)
+    _access_receipt(temp_db,user)
+    for event in ('email.delivered','email.opened','email.clicked'):
+        _access_event(temp_db,user,event=event,recipient=user['email'])
+    now=datetime(2026,10,30,12,tzinfo=timezone.utc)
+    for unverified_at in ('bad-time',None,'','2026-10-30T12:00:01Z'):
+        with temp_db._connection() as conn:
+            conn.execute('UPDATE email_events SET occurred_at=?',(unverified_at,))
+        plan=fn.recovery_plan(temp_db,user,'established_disconnected',now=now)
+        assert 'delivery unmeasured' in plan
+        assert 'delivery confirmed' not in plan
+        assert 'reported opens: unmeasured' in plan
+        assert 'reported link clicks: unmeasured' in plan
+        assert 'provider accepted' in plan  # Durable accepted receipt is separate.
+    with temp_db._connection() as conn:
+        conn.execute('UPDATE email_events SET occurred_at=?',('2026-10-30T12:00:00Z',))
+    plan=fn.recovery_plan(temp_db,user,'established_disconnected',now=now)
+    assert 'delivery confirmed' in plan
+    assert 'reported opens: 1' in plan and 'reported link clicks: 1' in plan

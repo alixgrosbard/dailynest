@@ -1,0 +1,177 @@
+{
+  "id": "weekly_repeat",
+  "title": "A weekly practice is one item that shows its next Tuesday, not a pile of dated copies, and ends after its last day",
+  "families": {
+    "a": {
+      "user_id": "exam-a",
+      "email": "parent.a@exam-a.example",
+      "timezone": "America/New_York",
+      "private_words": ["Ava", "Ben", "Maple Grove"],
+      "children": [
+        {"name": "Ava", "school": "Maple Grove Elementary", "current_grade": "3"},
+        {"name": "Ben", "school": "Maple Grove Elementary", "current_grade": "1"}
+      ]
+    }
+  },
+  "days": [
+    {
+      "family": "a",
+      "local": "2026-11-04T05:00",
+      "emails": [
+        {
+          "id": "soc-1",
+          "thread": "soc-1",
+          "sent": "2026-11-02T18:00",
+          "from": "Sunny Soccer <coach@sunnysoccer.example>",
+          "subject": "Tuesday practice",
+          "body": "Ben's soccer practice is every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15."
+        }
+      ],
+      "max_model_calls": 1,
+      "reader": {
+        "correct": {
+          "messages": [{"m": "email:soc-1", "decision": "items", "items": ["N1"]}],
+          "items": [
+            {
+              "ref": "N1",
+              "key": "soc",
+              "action": "new",
+              "kind": "event",
+              "title": "Ben's soccer practice",
+              "kid": "Ben",
+              "certainty": "confirmed",
+              "time": "4:30 PM",
+              "place": "Field 3",
+              "repeat": {"weekdays": ["Tue"], "from": "2026-11-03", "until": "2026-12-15"},
+              "evidence": {
+                "time": {"m": "email:soc-1", "q": "every Tuesday at 4:30 PM"},
+                "place": {"m": "email:soc-1", "q": "at Field 3"},
+                "repeat": {"m": "email:soc-1", "q": "every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"},
+                "kid": {"m": "email:soc-1", "q": "Ben's soccer practice"}
+              }
+            }
+          ]
+        },
+        "variants": [
+          {
+            "name": "a_second_weekday_added",
+            "why": "The model adds Thursday, a day the email never mentions.",
+            "answer": {
+              "messages": [{"m": "email:soc-1", "decision": "items", "items": ["N1"]}],
+              "items": [
+                {
+                  "ref": "N1",
+                  "key": "soc",
+                  "action": "new",
+                  "kind": "event",
+                  "title": "Ben's soccer practice",
+                  "kid": "Ben",
+                  "certainty": "confirmed",
+                  "time": "4:30 PM",
+                  "place": "Field 3",
+                  "repeat": {"weekdays": ["Tue", "Thu"], "from": "2026-11-03", "until": "2026-12-15"},
+                  "evidence": {
+                    "time": {"m": "email:soc-1", "q": "every Tuesday at 4:30 PM"},
+                    "place": {"m": "email:soc-1", "q": "at Field 3"},
+                    "repeat": {"m": "email:soc-1", "q": "every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"},
+                    "kid": {"m": "email:soc-1", "q": "Ben's soccer practice"}
+                  }
+                }
+              ]
+            },
+            "expect": [
+              {
+                "item": "soc",
+                "title_has": "soccer practice",
+                "date": "2026-11-10",
+                "kid": "Ben",
+                "time_has": "4:30 PM",
+                "text_has": ["Field 3"],
+                "one_row": true,
+                "date_never": ["2026-11-05"],
+                "because": {
+                  "email": "soc-1",
+                  "sentence": "Ben's soccer practice is every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "item": "soc",
+          "title_has": "soccer practice",
+          "date": "2026-11-10",
+          "kid": "Ben",
+          "time_has": "4:30 PM",
+          "text_has": ["Field 3"],
+          "one_row": true,
+          "date_never": ["2026-11-05"],
+          "because": {
+            "email": "soc-1",
+            "sentence": "Ben's soccer practice is every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-11T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "soc",
+          "title_has": "soccer practice",
+          "date": "2026-11-17",
+          "kid": "Ben",
+          "time_has": "4:30 PM",
+          "text_has": ["Field 3"],
+          "one_row": true,
+          "because": {
+            "email": "soc-1",
+            "sentence": "Ben's soccer practice is every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-11-17T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [
+        {
+          "item": "soc",
+          "title_has": "soccer practice",
+          "date": "2026-11-17",
+          "kid": "Ben",
+          "time_has": "4:30 PM",
+          "text_has": ["Field 3"],
+          "one_row": true,
+          "because": {
+            "email": "soc-1",
+            "sentence": "Ben's soccer practice is every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"
+          }
+        }
+      ]
+    },
+    {
+      "family": "a",
+      "local": "2026-12-16T05:00",
+      "max_model_calls": 0,
+      "reader": {"correct": null, "variants": []},
+      "expect": [],
+      "expect_absent": [
+        {
+          "title_has": "soccer practice",
+          "because": {
+            "email": "soc-1",
+            "sentence": "Ben's soccer practice is every Tuesday at 4:30 PM at Field 3, starting Nov 3 through Dec 15"
+          }
+        }
+      ]
+    }
+  ]
+}
