@@ -14,7 +14,7 @@ def _env(monkeypatch):
     monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
     monkeypatch.setenv('SMS_ENABLED', '1')
     monkeypatch.setenv('SECRET_KEY', 'test-secret')
-    monkeypatch.delenv('RENEWAL_TEXT', raising=False)
+    monkeypatch.setenv('RENEWAL_TEXT', '1')
 
 
 class TextDB(FakeDB):
@@ -138,7 +138,11 @@ def test_switches_off_mean_no_text(monkeypatch):
     sent = _texts(monkeypatch)
     monkeypatch.setenv('RENEWAL_TEXT', '0')
     assert rt.send_due_texts(_google_db(), now=NOW) == {'sent': 0, 'held': 0, 'enabled': False}
+    # Alix 2026-11-03: no more reconnect texts. Unset means OFF.
     monkeypatch.delenv('RENEWAL_TEXT')
+    assert rt.enabled() is False
+    assert rt.send_due_texts(_google_db(), now=NOW)['enabled'] is False
+    monkeypatch.setenv('RENEWAL_TEXT', '1')
     monkeypatch.setenv('SMS_ENABLED', '0')
     assert rt.send_due_texts(_google_db(), now=NOW)['enabled'] is False
     assert sent == []

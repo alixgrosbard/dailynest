@@ -26,7 +26,7 @@ pass unseen in an inbox. Rules, each pinned by test:
 - Sends inside the family's own 10:10-10:19 local window, ten minutes
   after the email window, so the email lands first.
 
-Kill switch RENEWAL_TEXT (unset = ON; '0' = off). The global SMS_ENABLED
+Switch RENEWAL_TEXT (unset = OFF since 2026-11-03; '1' = on). The global SMS_ENABLED
 switch and Twilio credentials still govern the actual send.
 """
 
@@ -46,8 +46,14 @@ BODY = ('DailyNest: You need to reauthorize Gmail access by {day} to keep '
 
 
 def enabled():
+    """OFF unless RENEWAL_TEXT is set to 1/true/yes/on.
+
+    Alix 2026-11-03, the night it went live: "no more texts to customers
+    re: reconnecting please." The default lives in code because Render's
+    env list is full; set the variable to turn the text back on.
+    """
     value = (os.environ.get(FLAG) or '').strip().lower()
-    return value not in ('0', 'false', 'no', 'off')
+    return value in ('1', 'true', 'yes', 'on')
 
 
 def text_day(expiry):
