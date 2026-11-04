@@ -1798,8 +1798,8 @@ def _start_scheduler():
         # alone, labelled as a test. Her real letter is untouched and
         # nothing is saved to her account. The tick is cheap: it does
         # nothing outside 04:00-05:59 on her own clock, and a day claim in
-        # app_state keeps it to one run a day. Kill switch
-        # SIMPLE_LETTER_DAILY (unset = ON).
+        # app_state keeps it to one run a day. Switch
+        # SIMPLE_LETTER_DAILY (unset = OFF since 2026-11-03; 1 = on).
         def _simple_letter_daily_tick():
             try:
                 import simple_letter_daily as _sld
@@ -47021,15 +47021,15 @@ _KNOWN_FLAGS = (
     #   SUNSET: delete the switch after two clean fleet weeks graded off
     #   delivered Resend HTML, or delete the judge if the fleet says no.
     ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
-    #   SIMPLE_LETTER_DAILY -- kill switch, unset = ON (2026-10-26). Once
-    #   a day, 04:00-05:59 on the founder's own clock and only in the bake-off
-    #   quiet hours, the simple letter (simple_letter.py) is built from her
-    #   inbox and emailed to her alone, labelled as a test. Never beside a
-    #   real letter or a bake-off; nothing is saved to her account.
-    #   SIMPLE_LETTER_DAILY_ACCOUNTS may only narrow the founder-only list.
-    #   Set 0 to stop. SUNSET: delete after the founder picks a winner
-    #   between the simple letter and today's letter.
-    ('SIMPLE_LETTER_DAILY', 'killsw', None),
+    #   SIMPLE_LETTER_DAILY -- unset = OFF since 2026-11-03 (ran unset = ON
+    #   from 2026-10-26). Set 1 to resume: once a day, 04:00-05:59 on the
+    #   founder's own clock and only in the bake-off quiet hours, the simple
+    #   letter (simple_letter.py) and the Claude-written copy of today's
+    #   letter are built from her inbox and emailed to her alone, labelled
+    #   as tests. Paused by the Nov 3 CEO review so the verified reader is
+    #   the one test letter she grades. SIMPLE_LETTER_DAILY_ACCOUNTS may
+    #   only narrow the founder-only list. SUNSET: delete with the module.
+    ('SIMPLE_LETTER_DAILY', 'bool', None),
     #   VERIFIED_READER_SHADOW -- kill switch, unset = ON (2026-11-01; was
     #   default OFF). Phase 1 of the verified reader (verified_reader.py): the
     #   founder, two friendlies and the five busiest other families (picked

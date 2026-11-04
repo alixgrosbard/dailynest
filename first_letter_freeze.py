@@ -458,6 +458,38 @@ def _user_for_dst(db, user_id):
         return None
 
 
+# A real parked letter waits for a slot hours away, never days. The
+# longest honest park is a letter built the evening before for tomorrow's
+# slot (under a day). A hold parked further out than this is not waiting
+# for a slot: it is stuck, and nothing should treat it as "scheduled".
+# jfasbender, Oct 19 - Nov 1 2026: a source-contract review hold parked a
+# year out exempted her from the missed-letter alarm for 13 days.
+PARK_HORIZON_HOURS = 36
+
+
+def parked_too_far_out(reason, now=None) -> bool:
+    """True when this hold cannot be an ordinary letter waiting for its
+    slot: a source-contract review hold, or a release time more than
+    PARK_HORIZON_HOURS away. Unreadable release times are left to
+    freeze_overdue_by (which already calls them overdue)."""
+    meta = freeze_meta(reason)
+    if meta.get('source_contract_hold'):
+        return True
+    stamp = meta.get('release_at')
+    if not stamp:
+        return False
+    try:
+        release_at = datetime.fromisoformat(str(stamp))
+        if release_at.tzinfo is None:
+            release_at = release_at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return release_at > now + timedelta(hours=PARK_HORIZON_HOURS)
+
+
 def freeze_overdue_by(reason, minutes, now=None, user=None) -> bool:
     """True when a freeze/advance-snapshot hold's OWN release_at is more
     than `minutes` in the past. Unlike `freeze_due` (which only asks

@@ -6626,6 +6626,20 @@ def _transient_failclosed_error(err):
             or bool(re.search(r'\b(?:429|500|502|503|504|520|521|522|523|524)\b', text)))
 
 
+def _retryable_empty_letter(err):
+    """True when the build held an empty letter rather than breaking.
+
+    An empty result is usually the writer coming back thin on one run
+    (maisiedority 2026-09-29: the 6:33am ET pre-build found nothing, the
+    rebuild two minutes later found a row and mailed at her 10am slot).
+    It is safe to leave to automatic recovery exactly like a provider
+    blip; when the retry is also empty, recovery is spent and she is
+    emailed as before."""
+    text = str(err or '')
+    return (EMPTY_LETTER_HOLD_ERROR in text
+            or EMPTY_LETTER_RESCUE_ERROR in text)
+
+
 def _actionable_failclosed_email(subject, body):
     """Turn an internal failure into a short founder action request."""
     match = re.search(r'for\s+([^\s]+@[^\s]+)$', str(subject or '').strip())
@@ -6707,7 +6721,19 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False,
     handed to Resend.
     """
     body = scrub_failclosed_error(body)
-    if automatic_recovery and _transient_failclosed_error(body):
+    try:
+        import founder_quiet_accounts as _fqa
+        _acct = re.search(r'for\s+([^\s]+@[^\s]+)$', str(subject or '').strip())
+        if _acct and _fqa.is_quiet(_acct.group(1)):
+            # A founder test account neither emails her nor counts toward
+            # the outage pager's second-family rule.
+            print(f'[oneshot] fail-closed alert muted: founder test account '
+                  f'{_acct.group(1)}')
+            return False
+    except Exception:
+        pass
+    if automatic_recovery and (_transient_failclosed_error(body)
+                               or _retryable_empty_letter(body)):
         print(f'[oneshot] fail-closed alert muted; automatic '
               f'recovery remains responsible: {subject}')
         return False
@@ -16059,11 +16085,13 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
             persist=False, base_url=base_url, model=model,
             caller_prefix='oneshot_digest.shadow')
         if parsed.get('error'):
-            print(f'[oneshot-shadow] fail-closed for {user_email}: '
-                  f'{parsed["error"]}')
-            maybe_alert_failclosed(
-                f'DailyNest: 2.0 shadow failed for {user_email}',
-                parsed['error'])
+            # A shadow is a practice copy (the writer bake-off, the
+            # founder-only 2.0 copy). Nobody misses a letter when it
+            # fails, so it logs and never emails the founder or starts
+            # the outage pager (founder 2026-10-05, after a ChatGPT 500
+            # in the bake-off read as "Jordan got no briefing").
+            print(f'[oneshot-shadow] fail-closed for {user_email} '
+                  f'(practice copy, no alert): {parsed["error"]}')
             return parsed
 
         html, text, subject = render_oneshot_html(

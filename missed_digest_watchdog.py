@@ -306,7 +306,12 @@ def _check_household(db, household: dict, now_utc: datetime):
         _open_hold = db.get_open_hold_for_user(primary_uid)
         if _open_hold and _flf_mdw.is_freeze_hold(_open_hold.get('reasons')):
             _reason = _open_hold.get('reasons')
-            if _llg_mdw.enabled():
+            if _llg_mdw.enabled() and _flf_mdw.parked_too_far_out(
+                    _reason, now=now_utc):
+                # Parked days out (or a source-contract review hold): not
+                # a letter waiting for its slot, so it never exempts.
+                _still_fine = False
+            elif _llg_mdw.enabled():
                 _still_fine = not _flf_mdw.freeze_overdue_by(
                     _reason, _llg_mdw.LATE_PARK_GRACE_MINUTES, now=now_utc,
                     user=(_flf_mdw._user_for_dst(db, primary_uid)
@@ -372,6 +377,15 @@ def _check_household(db, household: dict, now_utc: datetime):
     try:
         email = (db.get_user(primary_uid) or {}).get('email') or ''
     except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+
+    # The founder's own test accounts never page her (2026-11-01: "you keep
+    # emailing me about alix@luckieluckie which was a test account").
+    try:
+        import founder_quiet_accounts as _fqa
+        if _fqa.is_quiet(email):
+            return {'_skip': 'founder_test_account'}
+    except Exception:                             # noqa: BLE001 — fail-open
         pass
 
     # Intentional-quiet states, checked LAST (cheapest path first; these run

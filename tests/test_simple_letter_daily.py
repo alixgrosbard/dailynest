@@ -119,6 +119,9 @@ def _user(tz='America/New_York', **extra):
 def world(monkeypatch, tmp_path):
     for name in ('SIMPLE_LETTER_DAILY', 'SIMPLE_LETTER_DAILY_ACCOUNTS'):
         monkeypatch.delenv(name, raising=False)
+    # Unset is OFF since 2026-11-03; the world switches it on so every test
+    # below exercises the lanes. TestSwitch covers the default itself.
+    monkeypatch.setenv('SIMPLE_LETTER_DAILY', '1')
     monkeypatch.setenv('NOTIFY_EMAIL', RECIPIENT)
     # The day's run state lives in app_state, inside DATABASE_PATH; the
     # run files fall back to the folder beside it.
@@ -228,8 +231,14 @@ def at(minutes):
 # --------------------------------------------------------------------------
 
 class TestSwitch:
-    def test_unset_is_on(self):
-        assert sld.enabled() is True
+    def test_unset_is_off(self, monkeypatch, world):
+        monkeypatch.delenv('SIMPLE_LETTER_DAILY', raising=False)
+        assert sld.enabled() is False
+        db = FakeDb()
+        out = tick(db=db)
+        assert out['status'] == 'off'
+        assert world['built'] == [] and world['sent'] == []
+        assert db.lookups == []
 
     @pytest.mark.parametrize('value', ['0', 'false', 'No', 'OFF'])
     def test_off_values_stop_everything(self, monkeypatch, world, value):
@@ -243,9 +252,14 @@ class TestSwitch:
         assert db.lookups == []
         assert st() is None
 
-    def test_other_values_leave_it_on(self, monkeypatch):
-        monkeypatch.setenv('SIMPLE_LETTER_DAILY', '1')
+    @pytest.mark.parametrize('value', ['1', 'true', 'Yes', 'ON'])
+    def test_on_values_turn_it_on(self, monkeypatch, value):
+        monkeypatch.setenv('SIMPLE_LETTER_DAILY', value)
         assert sld.enabled() is True
+
+    def test_garbage_is_off(self, monkeypatch):
+        monkeypatch.setenv('SIMPLE_LETTER_DAILY', 'maybe')
+        assert sld.enabled() is False
 
 
 class TestAllowlist:
@@ -1596,16 +1610,15 @@ class TestSendShadowContract:
         assert run['persist'] is False and run['model'] == sld.WRITER_MODEL
         assert real_shadow['alerts'] == []
 
-    def test_a_failed_build_also_raises_the_shadow_failure_alert(
+    def test_a_failed_build_sends_only_this_lanes_note(
             self, world, real_shadow):
-        """Known and kept: send_shadow_digest emails the founder its own
-        '2.0 shadow failed' alert on an engine error, beside this lane's
-        short note."""
+        """A practice copy that fails never emails the founder the
+        '2.0 shadow failed' alert (it only logs); this lane's short note
+        is the only email."""
         assert tick()['results'][FOUNDER] == 'sent'
         real_shadow['result'] = {'error': 'RuntimeError: boom'}
         assert tick(now=at(15))['results'][FOUNDER] == 'current:noted'
-        assert real_shadow['alerts'] == [
-            f'DailyNest: 2.0 shadow failed for {FOUNDER}']
+        assert real_shadow['alerts'] == []
         assert world['sent'][-1]['subject'] == (
             CURRENT_PREFIX + 'could not be built today')
 
@@ -1621,8 +1634,9 @@ def _source(name):
 
 
 class TestWiring:
-    def test_the_switch_is_registered_as_a_kill_switch(self):
-        assert "('SIMPLE_LETTER_DAILY', 'killsw', None)" in _source(
+    def test_the_switch_is_registered_as_default_off(self):
+        # Unset = OFF since 2026-11-03, so /admin/flags reads it as a bool.
+        assert "('SIMPLE_LETTER_DAILY', 'bool', None)" in _source(
             'web_server.py')
 
     def test_the_scheduler_runs_it_every_fifteen_minutes(self):

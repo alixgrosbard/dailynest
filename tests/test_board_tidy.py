@@ -205,10 +205,50 @@ def test_roadmap_done_but_not_shipped_is_reported():
     assert change is None and 'In progress' in flag
 
 
-def test_roadmap_stale_project_is_reported():
-    change, flag = bt.decide_roadmap({'Status': 'Building', 'Done': False},
-                                     ago(45), NOW)
-    assert change is None and '45 days' in flag
+def test_quiet_roadmap_row_is_not_reported():
+    # The Roadmap is the list of projects for later (2026-10-12).
+    assert bt.decide_roadmap({'Status': 'Building', 'Done': False},
+                             ago(45), NOW) == (None, None)
+
+
+# ---------------------------------------------------------- project cards ---
+
+def project(column, who, where='Live', prs='632 (open); 627 (live)'):
+    return {'Column': column, "Who's on it": who, 'Where it is': where,
+            'PRs': prs, 'Link': 'https://github.com/alixgrosbard/dailynest/pull/631'}
+
+
+def test_project_card_is_not_done_when_one_pr_merges():
+    pr = {'number': 631, 'state': 'merged', 'date': '2026-10-11', 'live': True}
+    assert bt.decide_card(project('In progress', 'Codex', 'Not merged — tested'),
+                          ago(1), pr, NOW) == (None, None)
+
+
+def test_project_card_is_not_parked_when_one_pr_closes():
+    pr = {'number': 631, 'state': 'closed', 'date': '2026-10-11', 'live': None}
+    assert bt.decide_card(project('In progress', 'Codex'), ago(1), pr,
+                          NOW) == (None, None)
+
+
+def test_project_card_costs_no_github_call():
+    assert not bt._needs_pr(project('In progress', 'Codex'))
+
+
+def test_untouched_project_card_with_nobody_is_parked():
+    change, _ = bt.decide_card(project('In progress', 'Nobody right now'),
+                               ago(15), None, NOW)
+    assert change['set']['Column'] == ('select', 'Parked')
+
+
+def test_recent_project_card_is_left_alone():
+    assert bt.decide_card(project('In progress', 'Nobody right now'),
+                          ago(3), None, NOW) == (None, None)
+
+
+def test_project_waiting_on_you_a_month_is_reported():
+    change, flag = bt.decide_card(project('Waiting on you', 'Codex', 'On hold'),
+                                  ago(31), None, NOW)
+    assert change is None and '31 days' in flag
 
 
 def test_roadmap_backlog_is_quiet():

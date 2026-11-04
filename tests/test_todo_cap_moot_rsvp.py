@@ -225,11 +225,14 @@ def test_letter_keeps_new_teacher_asks(monkeypatch):
                   OLD_ASKS + [CARNIVAL, NEW_LUNCH, NEW_MYSTERY])]}
     shown = _tasks(sender._one_brain_chronological_sections(parsed)[-1][1])
     assert NEW_LUNCH['task'] in shown and NEW_MYSTERY['task'] in shown
-    # A carried copy of the same ask is not new.
+    # A carried copy of an ask first seen more than a week ago is not new
+    # (2026-10-14: a new ask is protected for a week, tests/
+    # test_new_asks_for_a_week.py).
     sender2 = _sender()
     sender2._since_yesterday_note = None
     sender2._since_yesterday_since = LAST_LETTER
-    carried = dict(NEW_LUNCH, _carried=True)
+    carried = dict(NEW_LUNCH, _carried=True,
+                   _source_received_at='2026-10-01T12:00:00+00:00')
     parsed2 = {'_one_brain_two_layer': True, 'events': [],
                'action_items': [dict(a) for a in (
                    OLD_ASKS + [CARNIVAL, carried])]}

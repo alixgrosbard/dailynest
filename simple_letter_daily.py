@@ -61,8 +61,10 @@ What it is, and what it refuses to be:
   fails too the letter says so and a recovery copy is kept in app_state,
   restored by the next run.
 
-Kill switch `SIMPLE_LETTER_DAILY` (unset = ON, `0/false/no/off` = off),
-read at call time. `SIMPLE_LETTER_DAILY_ACCOUNTS` (comma list) may only
+Switch `SIMPLE_LETTER_DAILY` (unset = OFF since 2026-11-03; set `1` to
+run), read at call time. It ran unset = ON from 2026-10-26 to 2026-11-03;
+the Nov 3 CEO review paused both test lanes so the verified reader is the
+one test letter the founder grades. `SIMPLE_LETTER_DAILY_ACCOUNTS` (comma list) may only
 narrow the allowlist. Every failure is logged as `[simple-letter-daily]`
 and swallowed: nothing here may ever raise into the scheduler.
 """
@@ -147,14 +149,15 @@ CURRENT = _Lane('current', CURRENT_SUBJECT_PREFIX,
 LANES = (SIMPLE, CURRENT)
 
 _OFF_VALUES = ('0', 'false', 'no', 'off')
+_ON_VALUES = ('1', 'true', 'yes', 'on')
 _DEFAULT_ZONE = 'America/New_York'
 
 
 def enabled():
-    """Kill switch: unset = ON; 0/false/no/off turns it off. Read at call
-    time."""
+    """Unset = OFF (paused 2026-11-03); 1/true/yes/on turns it on. Read at
+    call time."""
     raw = (os.environ.get('SIMPLE_LETTER_DAILY') or '').strip().lower()
-    return raw not in _OFF_VALUES
+    return raw in _ON_VALUES
 
 
 def allowed_emails():

@@ -358,3 +358,20 @@ def test_bakeoff_gives_up_if_letters_never_stop(monkeypatch):
         None, None, families=[('u1', 'a@b.com')])
     t.join(5)
     assert ran == []
+
+
+def test_a_failed_practice_copy_never_emails_the_founder(monkeypatch):
+    """Founder 2026-10-05: a ChatGPT 500 inside the bake-off sent an
+    alert saying Jordan got no briefing. A shadow is a practice copy;
+    its failure logs and never reaches the alert or the outage pager."""
+    alerts = []
+    monkeypatch.setattr(oneshot_digest, 'maybe_alert_failclosed',
+                        lambda *a, **k: alerts.append(a) or True)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *a, **k: {'error': 'brief_chunks chunk 4 failed: Error '
+                                  'code: 500 server_error'})
+    parsed = oneshot_digest.send_shadow_digest(
+        None, 1, 'family@example.com', model='gpt-6.1-sol', send=False)
+    assert parsed.get('error')
+    assert alerts == []
