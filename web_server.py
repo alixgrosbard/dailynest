@@ -1962,6 +1962,26 @@ def _start_scheduler():
             replace_existing=True,
         )
 
+        # A connected inbox whose last letters all read zero emails emails
+        # the founder once per episode (safety_net_alarms.py). Kill switch
+        # SAFETY_NET_ALARMS.
+        def _safety_net_quiet_inbox_tick():
+            try:
+                import safety_net_alarms
+                result = safety_net_alarms.run_quiet_inbox_tick(Database())
+                if result.get('status') not in ('complete', 'disabled'):
+                    print(f"[Scheduler] safety net quiet inbox: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] safety net quiet inbox failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_safety_net_quiet_inbox_tick, 'safety_net_quiet_inbox'),
+            trigger=IntervalTrigger(minutes=60),
+            id='safety_net_quiet_inbox',
+            name='Alarm when a connected inbox reads zero emails',
+            replace_existing=True,
+        )
+
         # The existing job id is retained so deploys replace the former QA
         # sender in place. It runs every 15 minutes from 09:00 to 11:45 ET;
         # the time gate below makes 09:30 ET the primary send and later ticks
@@ -11406,6 +11426,15 @@ def resend_webhook():
         # Exceptions can contain private payloads or bound recipient values.
         print("[resend_webhook] event save failed")
         return {'error': 'event not saved'}, 503
+    # A letter that bounces after Resend accepted it used to change
+    # nothing: the job stayed "success" and nobody was told which family
+    # got no letter (safety_net_alarms.py). Never affects this response.
+    try:
+        import safety_net_alarms
+        safety_net_alarms.note_delivery_event(
+            db, event_type, primary_recipient, resend_message_id, payload)
+    except Exception:
+        print("[resend_webhook] delivery alarm skipped")
     return {'ok': True}
 
 
@@ -44822,6 +44851,12 @@ _ENUM_FLAGS = {
         'the second read of dates and times before a letter sends: act = '
         'proven corrections are applied (the default), shadow = read and '
         'log only, off = no model call'),
+    'MISSED_ITEM_CHECK': (
+        'missed_item_check', 'scope',
+        ('off', 'shadow', 'act'), 'shadow',
+        'the second pass that looks for items the letter left out before it '
+        'sends: shadow = look and report only (the default), act = add what '
+        'is proven missing, off = no model call'),
     'SAME_FACT_JUDGE_ENABLED': (
         'same_fact_judge', 'scope',
         ('off', 'pilot', 'fleet'), 'fleet',
@@ -47003,6 +47038,16 @@ _KNOWN_FLAGS = (
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
     #   the Business Report line stays. SUNSET: permanent kill switch.
     ('LETTER_CHANGE_ALARM', 'killsw', None),
+    #   SAFETY_NET_ALARMS -- KILL SWITCH, unset = ON (2026-11-10). Emails the
+    #   founder when a customer letter bounces after Resend accepted it, and
+    #   when a connected inbox's last letters all read zero emails
+    #   (safety_net_alarms.py). Set 0 to stop both. SUNSET: permanent.
+    ('SAFETY_NET_ALARMS', 'killsw', None),
+    #   MISSED_ITEM_CHECK -- THREE states, default shadow (2026-11-10). A
+    #   second pass before sending that looks for items in the day's emails
+    #   that the letter left out (missed_item_check.py). shadow = look and
+    #   report only, act = add them, off = no model call.
+    ('MISSED_ITEM_CHECK', 'enum', None),
     #   WEEKLY_REPEAT_FOLD -- unset = ON (2026-10-09). A weekly class
     #   printed once a week, or one to-do written on two dates, prints once
     #   on its soonest date with "Every Sunday through Nov 8." / "Also due

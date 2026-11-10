@@ -252,3 +252,91 @@ def test_switch_off_sends_the_old_report(monkeypatch):
     monkeypatch.setenv("MORNING_NOTE", "0")
     monkeypatch.setattr(br, "build_business_report", lambda db, **kw: ("old", "", ""))
     assert br._build_founder_email(object())[0] == "old"
+
+
+# ---- delivery failures and the second pass (2026-11-10) -------------------
+
+def _ev_with_delivery(rows):
+    ev = _ev()
+    ev["data"]["delivery"] = {"delivered": 53, "submitted": 54, "failed": len(rows),
+                              "rows": rows}
+    return ev
+
+
+def test_a_bounced_letter_is_its_own_problem_and_sorts_first():
+    db = FakeDB()
+    hid = db.add_letter("u9", "bounce.mom@x.com", LETTER, receipt="rcpt-9")
+    letters = mn.letters_for_day(db, DAY)
+    findings = [{"email": "jp@x.com", "category": "wrong_date", "summary": "Picnic moved",
+                 "receipt_id": "none", "evidence": {}}]
+    ev = _ev_with_delivery([
+        {"id": hid, "email": "bounce.mom@x.com", "delivery_status": "bounced"},
+        {"id": 99, "email": "fine@x.com", "delivery_status": "delivered"}])
+    ev["quality"] = {"status": "complete", "findings": findings}
+    problems = mn.build_problems(ev, [], letters, DAY)
+    assert problems[0]["id"] == "not_delivered"
+    assert problems[0]["families"] == 1
+    ex = problems[0]["examples"][0]
+    assert ex["what"] == "The letter bounced and did not reach bounce.mom."
+    assert ex["digest_history_id"] == hid
+    f = mn.facts(ev, problems, {}, [], DAY.isoformat())
+    assert f["letters"]["not_delivered_to"] == ["bounce.mom"]
+    assert "bounce.mom's letter did not arrive." in mn.fallback_opening(f)
+
+
+def test_second_pass_items_become_a_possibly_missed_problem(monkeypatch):
+    import sys
+    import types
+    stub = types.ModuleType("missed_item_check")
+    stub.note_examples = lambda db, day: {
+        "checked": 40, "could_not_check": 2,
+        "items": [{"email": "jp@x.com", "user_id": "u1", "title": "Picture day",
+                   "date": "2026-10-20", "urgent": True, "quote": "Picture day is Oct 20",
+                   "gmail_id": "g7", "subject": "Fall photos", "mode": "shadow",
+                   "added": False}]}
+    monkeypatch.setitem(sys.modules, "missed_item_check", stub)
+    db = FakeDB()
+    db.add_letter("u1", "jp@x.com", LETTER)
+    letters = mn.letters_for_day(db, DAY)
+    ev = _ev()
+    ev["_db"] = db
+    problems = mn.build_problems(ev, [], letters, DAY)
+    p = next(x for x in problems if x["id"] == "possibly_missed")
+    assert p["label"] == "Possibly left out of the letter (second pass, watching only)"
+    assert problems[0]["id"] == "possibly_missed"
+    ex = p["examples"][0]
+    assert ex["what"] == ('"Picture day" on 2026-10-20 is in the email "Fall photos" '
+                          "but was not in the letter.")
+    assert (ex["source_id"], ex["mailbox"], ex["quote"]) == ("g7", "u1", "Picture day is Oct 20")
+    stub_added = dict(stub.note_examples(None, None))
+    stub_added["items"][0]["added"] = True
+    stub.note_examples = lambda db, day: stub_added
+    p2 = next(x for x in mn.build_problems(ev, [], letters, DAY) if x["id"] == "possibly_missed")
+    assert p2["label"] == "Items the second pass found missing"
+    assert p2["examples"][0]["what"].endswith("It was added before sending.")
+    # compose() puts the counts in the facts without changing facts()'s signature
+    note = mn.compose(ev, db, DAY.isoformat(), writer=lambda prompt: None)
+    assert note["facts"]["second_pass_before_sending"] == {
+        "letters_checked": 40, "could_not_check": 2, "possible_missed_items": 1}
+
+
+def test_lookups_that_raise_leave_the_note_as_it_was(monkeypatch):
+    import sys
+    import types
+    stub = types.ModuleType("missed_item_check")
+
+    def boom(*a, **k):
+        raise RuntimeError("model down")
+    stub.note_examples = boom
+    monkeypatch.setitem(sys.modules, "missed_item_check", stub)
+    db = FakeDB()
+    db.add_letter("u1", "jp@x.com", LETTER)
+    letters = mn.letters_for_day(db, DAY)
+    ev = _ev()
+    ev["_db"] = db
+    baseline = mn.build_problems(_ev(), [], letters, DAY)
+    assert mn.build_problems(ev, [], letters, DAY) == baseline
+    monkeypatch.setitem(sys.modules, "safety_net_alarms", types.ModuleType("safety_net_alarms"))
+    note = mn.compose(_ev(), db, DAY.isoformat(), writer=lambda prompt: None)
+    assert "second_pass_before_sending" not in note["facts"]
+    assert "connected_inboxes_gone_quiet" not in note["facts"]

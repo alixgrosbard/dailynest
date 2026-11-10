@@ -38,7 +38,8 @@ BASELINE_DAYS = 7
 EXAMPLES_PER_LETTER = 5
 
 _NAMES = {'date_check': 'the date check',
-          'second_read': 'the second read of dates and times'}
+          'second_read': 'the second read of dates and times',
+          'missed_item_check': 'the missed-item check'}
 
 
 def alarm_enabled():
@@ -219,6 +220,8 @@ _SWITCHES = {
     'date_check': 'the date check: unset LETTER_DATE_PROOF (watch-only).',
     'second_read': 'the second read of dates and times: set '
                    'DATE_SECOND_READ=shadow (watch-only) or 0 (off).',
+    'missed_item_check': 'the missed-item check: set MISSED_ITEM_CHECK '
+                         'back to shadow (watch-only) or 0 (off).',
 }
 
 

@@ -15470,6 +15470,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                 {'parsed': parsed})
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
+            # A SECOND PASS BEFORE EVERY SEND (founder 2026-11-10: "zero
+            # missed important dates or reminders"). Every other reader
+            # looks only at rows already in the letter; this one asks what
+            # the emails state that the letter does not. Watch-only unless
+            # MISSED_ITEM_CHECK=act; live builds only; fail-open. An opening
+            # letter already had the fuller second read above.
+            if (persist and not strict_shadow and not emails_injected
+                    and not (isinstance(parsed, dict)
+                             and parsed.get('_second_read'))):
+                try:
+                    import missed_item_check as _missed
+                    if _missed.scope() != 'off':
+                        _missed.check_letter(
+                            db, parsed, emails or [], children, today_iso,
+                            user_id=user_id, user_email=user_email)
+                except Exception as _mic_e:  # noqa: BLE001
+                    print(f'[missed-item-check] skipped (fail-open): {_mic_e}')
             # Checkpoint restoration serializes parsed data and therefore
             # cannot retain the process-local amendment proof.  Rebuild it
             # from the fetched source and current stored state before any
