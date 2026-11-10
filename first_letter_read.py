@@ -271,7 +271,7 @@ def _already_in_letter(parsed, kind, title, date_value):
             try:
                 probe = ({'title': title, 'date': date_value} if kind == 'event'
                          else {'task': title, 'deadline': date_value})
-                if are_duplicates(kind, row, probe):
+                if are_duplicates(row, probe, kind):
                     return True
             except Exception:
                 pass

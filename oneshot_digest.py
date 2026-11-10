@@ -5897,14 +5897,22 @@ def _html_to_plain(html, max_chars=REMEMBER_BRIEFING_CHARS):
 
 def _yesterday_sent_html(db, user_id, today_iso):
     """Most recent digest sent BEFORE today — not this morning's old-pipeline
-    send (feeding that in would be composing from the junk tables)."""
+    send (feeding that in would be composing from the junk tables).
+    "Before today" is the family's own day, not the UTC day."""
     try:
         rows = db.get_user_digest_history(user_id, limit=5) or []
     except Exception as e:
         print(f'[oneshot] digest_history read failed (non-fatal): {e}')
         return ''
+    try:
+        import carry_forward as _cf
+        zone = _cf.family_zone(db, user_id)
+        day_of = lambda s: _cf.sent_local_day(s, zone)  # noqa: E731
+    except Exception:
+        day_of = lambda s: s[:10]  # noqa: E731
     for row in rows:
-        sent = str((row or {}).get('sent_at') or '')[:10]
+        raw = str((row or {}).get('sent_at') or '')
+        sent = day_of(raw)
         if sent and sent < today_iso:
             return (row or {}).get('digest_content') or ''
     return ''
