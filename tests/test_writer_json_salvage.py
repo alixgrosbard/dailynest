@@ -169,3 +169,30 @@ class _FakeClient:
 
 def _fake_client_and_resp(text):
     return _FakeClient([]), _FakeResp(text)
+
+
+# ------------------------------------------------- the cut-off marker
+
+def test_marker_is_set_only_by_a_truncated_salvage():
+    oneshot_digest._reset_reply_cut()
+    assert oneshot_digest._reply_was_cut() is False
+    oneshot_digest._extract_json('{"events": [], "action_items": []}')
+    assert oneshot_digest._reply_was_cut() is False
+    # comma-only repair is not a cut-off
+    oneshot_digest._extract_json(
+        '{"events": [{"a": 1}\n{"a": 2}], "action_items": []}')
+    assert oneshot_digest._reply_was_cut() is False
+    oneshot_digest._extract_json('{"events": [{"title": "A"}, {"title": "B')
+    assert oneshot_digest._reply_was_cut() is True
+    oneshot_digest._reset_reply_cut()
+    assert oneshot_digest._reply_was_cut() is False
+
+
+def test_reply_ended_normally_reads_the_stop_reason():
+    class R:
+        def __init__(self, reason):
+            self.stop_reason = reason
+    ended = oneshot_digest._reply_ended_normally
+    assert ended(R('end_turn')) and ended(R('STOP')) and ended(R('stop_sequence'))
+    assert not ended(R('max_tokens')) and not ended(R('length'))
+    assert not ended(R(None)) and not ended(object())

@@ -35,7 +35,8 @@ def summary_for_day(db, report_day) -> dict:
     out = {'status': 'complete', 'report_day': report_day.isoformat(),
            'letters': 0, 'emails_in': 0, 'emails_read': 0, 'dropped': 0,
            'shortened': 0, 'letters_dropping': 0, 'letters_shortening': 0,
-           'fallbacks': 0, 'most_chunks': 0}
+           'fallbacks': 0, 'most_chunks': 0, 'reply_cut': 0,
+           'reply_cut_split': 0, 'letters_reply_cut': 0}
     for (detail,) in rows:
         try:
             plan = json.loads(detail or '{}')
@@ -53,6 +54,16 @@ def summary_for_day(db, report_day) -> dict:
             out['letters_dropping'] += 1
         if int(plan.get('shortened') or 0) > 0:
             out['letters_shortening'] += 1
+        for key in ('reply_cut', 'reply_cut_split'):
+            try:
+                out[key] += int(plan.get(key) or 0)
+            except (TypeError, ValueError):
+                pass
+        try:
+            if int(plan.get('reply_cut') or 0) > 0:
+                out['letters_reply_cut'] += 1
+        except (TypeError, ValueError):
+            pass
         if plan.get('fallback'):
             out['fallbacks'] += 1
         out['most_chunks'] = max(out['most_chunks'], int(plan.get('chunks') or 0))
@@ -83,4 +94,14 @@ def report_lines(summary) -> list:
         lines.append("%d letter%s used the smallest email size because the normal "
                      "plan failed." % (summary['fallbacks'],
                                        '' if summary['fallbacks'] == 1 else 's'))
+    if summary.get('letters_reply_cut'):
+        lines.append("The AI's answer was cut off before it finished in %d "
+                     "letter%s. What it had written was kept; anything after "
+                     "that point was not."
+                     % (summary['letters_reply_cut'],
+                        '' if summary['letters_reply_cut'] == 1 else 's'))
+    if summary.get('reply_cut_split'):
+        lines.append("%d long answer%s cut off and asked again in two halves."
+                     % (summary['reply_cut_split'],
+                        ' was' if summary['reply_cut_split'] == 1 else 's were'))
     return lines

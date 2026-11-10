@@ -67,3 +67,23 @@ def test_the_report_reads_both_from_the_database_when_not_given(temp_db):
         fix_check={'status': 'unavailable'})
     assert 'Letter standard: no delivered letters were graded.' in text
     assert 'No letter recorded how much of its mail' in text
+
+
+def test_cut_off_lines_appear_only_when_non_zero(temp_db):
+    uid = temp_db.create_user(email='y@example.com', google_id='g-y')
+    _event(temp_db, uid, {'emails_in': 10, 'emails_read': 10, 'dropped': 0,
+                          'shortened': 0, 'chunks': 1})
+    s = wpr.summary_for_day(temp_db, date(2026, 9, 26))
+    assert s['reply_cut'] == 0 and s['letters_reply_cut'] == 0
+    assert not any('cut off' in ln for ln in wpr.report_lines(s))
+    _event(temp_db, uid, {'emails_in': 40, 'emails_read': 40, 'dropped': 0,
+                          'shortened': 0, 'chunks': 1, 'reply_cut': 1,
+                          'reply_cut_split': 1})
+    _event(temp_db, uid, {'emails_in': 40, 'emails_read': 40, 'dropped': 0,
+                          'shortened': 0, 'chunks': 2, 'reply_cut_split': 1})
+    s = wpr.summary_for_day(temp_db, date(2026, 9, 26))
+    assert (s['reply_cut'], s['reply_cut_split'], s['letters_reply_cut']) == (1, 2, 1)
+    lines = wpr.report_lines(s)
+    assert any("cut off before it finished in 1 letter." in ln for ln in lines)
+    assert any('2 long answers were cut off and asked again in two halves'
+               in ln for ln in lines)

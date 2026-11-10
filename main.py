@@ -1141,7 +1141,9 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         source_kwargs = ({'live_source_loader': source_loader}
                          if source_loader is not None else {})
         parsed = oneshot_digest.run_oneshot_digest(
-            db, user_id, days=2, persist=True, base_url=base_url,
+            db, user_id, days=(oneshot_digest.read_window_days(db, user_id)
+                  if source_loader is None else 2),
+            persist=True, base_url=base_url,
             caller_prefix='oneshot_digest',
             first_double_check=True,
             may1_first=may1_first,

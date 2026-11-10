@@ -47043,6 +47043,12 @@ _KNOWN_FLAGS = (
     #   when a connected inbox's last letters all read zero emails
     #   (safety_net_alarms.py). Set 0 to stop both. SUNSET: permanent.
     ('SAFETY_NET_ALARMS', 'killsw', None),
+    #   READ_WINDOW_FROM_LAST_LETTER -- KILL SWITCH, unset = ON (2026-11-10).
+    #   A daily letter reads back to the last letter that read the inbox
+    #   (2 to 14 days) instead of always 2, so a gap (cut off, paused,
+    #   failing) does not lose the mail in it. SUNSET: delete after two
+    #   clean fleet weeks, or keep as a never-widen kill switch.
+    ('READ_WINDOW_FROM_LAST_LETTER', 'killsw', None),
     #   MISSED_ITEM_CHECK -- THREE states, default shadow (2026-11-10). A
     #   second pass before sending that looks for items in the day's emails
     #   that the letter left out (missed_item_check.py). shadow = look and
