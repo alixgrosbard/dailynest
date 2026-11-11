@@ -354,9 +354,24 @@ class PostgresDatabase:
             return None
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
-            cursor.execute("SELECT * FROM users WHERE phone = %s", (phone,))
+            cursor.execute(
+                "SELECT * FROM users WHERE phone = %s "
+                "ORDER BY (sms_opted_in_at IS NULL), sms_opted_in_at DESC, id "
+                "LIMIT 1", (phone,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def phone_in_use_by_other_user(self, phone: str, user_id: str) -> bool:
+        """True when a different users row already stores this phone."""
+        phone = (phone or '').strip()
+        if not phone:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM users WHERE phone = %s AND id != %s LIMIT 1",
+                (phone, user_id))
+            return cursor.fetchone() is not None
 
     def get_user_by_google_id(self, google_id: str) -> Optional[Dict]:
         """Get a user by Google ID."""
@@ -10584,8 +10599,7 @@ class PostgresDatabase:
 
     def set_user_sms_optin(self, user_id: str, phone: str) -> bool:
         """Record explicit SMS consent: store the E.164 phone + stamp
-        sms_opted_in_at. Also clears any prior STOP opt-out for this
-        phone."""
+        sms_opted_in_at. A prior STOP opt-out is NOT cleared (only START does)."""
         phone = (phone or '').strip()
         if not user_id or not phone:
             return False
@@ -10596,7 +10610,6 @@ class PostgresDatabase:
                     "UPDATE users SET phone = %s, "
                     "sms_opted_in_at = CURRENT_TIMESTAMP WHERE id = %s",
                     (phone, user_id))
-                cursor.execute("DELETE FROM sms_optouts WHERE phone = %s", (phone,))
             return True
         except Exception as e:
             print(f"[sms] set opt-in failed (non-fatal): {e}")

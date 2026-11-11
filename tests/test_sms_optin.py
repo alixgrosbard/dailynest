@@ -62,13 +62,13 @@ def test_optin_roundtrip(temp_db):
     assert temp_db.get_user(uid)['sms_opted_in_at'] is None
 
 
-def test_optin_clears_prior_stop(temp_db):
+def test_optin_keeps_prior_stop(temp_db):
     uid = _make_onboarded_user(temp_db)
     temp_db.add_sms_optout('+12053907434')
     assert temp_db.is_phone_opted_out('+12053907434') is True
-    # explicit web-form opt-in supersedes an earlier STOP
+    # A web-form save must NOT undo a STOP; only a START text does.
     temp_db.set_user_sms_optin(uid, '+12053907434')
-    assert temp_db.is_phone_opted_out('+12053907434') is False
+    assert temp_db.is_phone_opted_out('+12053907434') is True
 
 
 # ---- section gating (dark by default) ------------------------------------

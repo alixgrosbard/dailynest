@@ -886,6 +886,26 @@ def get_user_credentials(user_id: str = None,
     return token_manager.get_credentials(user_id)
 
 
+def _normalize_invite_email(email) -> str:
+    """Lowercase/strip; Gmail dots and +tags do not make a different person."""
+    e = (email or '').strip().lower()
+    if '@' not in e:
+        return e
+    local, _, domain = e.rpartition('@')
+    if domain in ('gmail.com', 'googlemail.com'):
+        domain = 'gmail.com'
+        local = local.split('+', 1)[0].replace('.', '')
+    return f'{local}@{domain}'
+
+
+def _mask_invite_email(email) -> str:
+    e = (email or '').strip()
+    local, _, domain = e.partition('@')
+    if not local or not domain:
+        return 'the invited address'
+    return f'{local[0]}***@{domain}'
+
+
 def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict:
     """OAuth-callback branch for household-pairing flow.
 
@@ -915,6 +935,15 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
     partner_email = (user_info.get('email') or '').strip().lower()
     if not partner_email:
         raise ValueError("Google didn't return an email address.")
+
+    # The invite belongs to the address it was sent to. A forwarded link must
+    # not let a different Google account join the family. Refuse before
+    # anything is written.
+    invited_email = invite.get('partner_email')
+    if _normalize_invite_email(invited_email) != _normalize_invite_email(partner_email):
+        raise ValueError(
+            f"This invite was sent to {_mask_invite_email(invited_email)}. "
+            "Sign in with that Google account, or ask them to send a new invite.")
 
     # Race-condition guard: don't silently merge an existing customer into someone else's household
     if db.get_user_by_email(partner_email):

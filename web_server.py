@@ -8264,12 +8264,29 @@ def settings_sms():
               'error')
         return redirect(_back)
 
+    try:
+        _taken = db.phone_in_use_by_other_user(phone, user_id)
+    except Exception as e:
+        print(f"[sms] phone duplicate check failed u={user_id}: {e}")
+        _taken = True  # fail closed: do not save a number we could not vet
+    if _taken:
+        flash("That number is already on another DailyNest account. "
+              "Use a different number, or email hi@dailynest.io.", 'error')
+        return redirect(_back)
+
     # Confirmation text goes out only on a NEW opt-in (fresh consent or a
     # changed number) — re-saving the same state must not re-text.
     newly_opted = not (prior.get('sms_opted_in_at')
                        and (prior.get('phone') or '') == phone)
 
     db.set_user_sms_optin(user_id, phone)
+
+    if db.is_phone_opted_out(phone):
+        # They texted STOP. Keep the number and consent on file, send nothing;
+        # only a START text from the phone turns texts back on.
+        flash("This number asked us to stop texting it. "
+              "Text START to our number to turn texts back on.", 'success')
+        return redirect(_done)
 
     if newly_opted:
         # CTIA best practice: confirm the opt-in on the phone itself.
@@ -9133,7 +9150,7 @@ def delete_child(child_id):
     flash('Child removed.', 'success')
 
     # Redirect back to wherever we came from
-    next_url = request.referrer or url_for('settings_children')
+    next_url = _safe_redirect_target(request.referrer, url_for('settings_children'))
     return redirect(next_url)
 
 
@@ -9148,7 +9165,7 @@ def delete_sender(sender_id):
     db.delete_watched_sender(sender_id)
     flash('Sender removed.', 'success')
 
-    next_url = request.referrer or url_for('settings_senders')
+    next_url = _safe_redirect_target(request.referrer, url_for('settings_senders'))
     return redirect(next_url)
 
 
@@ -11111,6 +11128,12 @@ def billing_success():
             checkout_session = stripe.checkout.Session.retrieve(session_id)
             customer_id = checkout_session.get('customer')
             subscription_id = checkout_session.get('subscription')
+            if (checkout_session.get('client_reference_id') != str(user_id)
+                    or checkout_session.get('status') != 'complete'):
+                print(f"[Billing] Skipped success-URL link for user {user_id}: "
+                      "checkout session is not this account's completed checkout")
+                customer_id = None
+                subscription_id = None
             if customer_id:
                 db.update_user_billing(
                     user_id,
@@ -13625,6 +13648,44 @@ def fix_item_undo_series(item_kind,item_id,decision_id):
     return redirect('https://dailynest.io/dashboard')
 
 
+_SAFE_REDIRECT_HOSTS = ('dailynest.io', 'www.dailynest.io', 'join.dailynest.io')
+
+
+def _safe_redirect_target(value, default='/dashboard', external_hosts=()):
+    """Return value only if it is a safe redirect target, else default.
+
+    Absolute URLs: https and host exactly dailynest.io / www / join, the
+    request host, or one of external_hosts. Relative: starts with a single
+    '/', no backslash, no control characters or leading whitespace."""
+    from urllib.parse import urlparse
+    try:
+        raw = value if isinstance(value, str) else ''
+        if not raw:
+            return default
+        if any(ord(c) < 32 or ord(c) == 127 for c in raw) or raw[0].isspace():
+            return default
+        if '\\' in raw:
+            return default
+        if raw.startswith('/'):
+            return default if raw.startswith('//') else raw
+        parsed = urlparse(raw)
+        if parsed.scheme != 'https' or not parsed.hostname:
+            return default
+        host = parsed.hostname.lower()
+        allowed = set(_SAFE_REDIRECT_HOSTS) | {h.lower() for h in external_hosts}
+        try:
+            req_host = (request.host or '').split(':')[0].lower()
+            if req_host:
+                allowed.add(req_host)
+        except Exception:
+            pass
+        if host in allowed and parsed.username is None:
+            return raw
+    except Exception:
+        pass
+    return default
+
+
 @app.route('/track', methods=['GET'])
 def track_click_route():
     """Click telemetry redirector. Wraps every Dismiss / Edit / Who's
@@ -13664,21 +13725,8 @@ def track_click_route():
     # to /dashboard so a leaked /track link can't be repurposed as an
     # open redirector to attacker-controlled hosts.
     TRACK_EXTERNAL_HOSTS = ('calendar.google.com', 'mail.google.com')
-    safe_next = '/dashboard'
-    if next_url:
-        from urllib.parse import urlparse
-        try:
-            parsed = urlparse(next_url)
-            if not parsed.netloc:
-                # Relative path — keep as-is
-                safe_next = next_url
-            elif parsed.netloc.endswith('dailynest.io'):
-                safe_next = next_url
-            elif parsed.netloc in TRACK_EXTERNAL_HOSTS:
-                safe_next = next_url
-            # else: external URL, fall through to /dashboard
-        except Exception:
-            pass
+    safe_next = _safe_redirect_target(
+        next_url, '/dashboard', external_hosts=TRACK_EXTERNAL_HOSTS)
 
     # +Calendar short-link (2026-06-05): the email no longer embeds the full
     # Google Calendar URL in `next` (it was ~700 chars per event row). Rebuild it
@@ -22159,10 +22207,23 @@ def admin_household_unpair():
     primary_user_id = hh.get('primary_user_id')
     members = db.fetch_active_users_for_household(household_id)
     removed_ids = []
+    new_household_ids = {}
     for m in members:
         if m['id'] != primary_user_id:
+            # The removed partner leaves with a household of their own, so the
+            # shared household_id (and what it unlocks) no longer reaches them.
+            pu = db.get_user(m['id']) or m
+            new_hh = db.insert_household(
+                m['id'], 'individual', None,
+                pu.get('timezone') or 'America/New_York',
+                pu.get('digest_time') or '07:00',
+                pu.get('digest_frequency') or 'daily',
+                pu.get('digest_days') or 'everyday')
+            db.update_user(m['id'], household_id=new_hh, role='primary')
+            db.deactivate_household_and_members(new_hh)
             db.update_user(m['id'], is_active=0)
             removed_ids.append(m['id'])
+            new_household_ids[m['id']] = new_hh
 
     from billing import revert_to_individual
     try:
@@ -22175,6 +22236,7 @@ def admin_household_unpair():
         'ok': True,
         'household_id': household_id,
         'partner_user_ids_removed': removed_ids,
+        'new_household_ids': new_household_ids,
     }, 200
 
 
@@ -26837,26 +26899,11 @@ def admin_sql():
                 'detach', 'replace', 'pragma', 'vacuum', 'reindex', 'create'):
         if _re_sql.search(r'\b' + _kw + r'\b', ql):
             return {'error': f'forbidden keyword: {_kw}'}, 400
-    import db_backend as _dbb_ro
     try:
-        with Database()._connection() as conn:
-            if _dbb_ro.is_postgres():
-                # The first statement of the transaction makes it read-only;
-                # the server then rejects any write, however it is spelled.
-                conn.execute('SET TRANSACTION READ ONLY')
-                conn.execute('SET LOCAL statement_timeout = 15000')
-            else:
-                # SQLite: the engine's own authorizer refuses everything
-                # except reading (same effect as opening with ?mode=ro).
-                # 20 READ, 21 SELECT, 31 FUNCTION, 33 RECURSIVE.
-                conn.set_authorizer(
-                    lambda action, *_a: 0 if action in (20, 21, 31, 33) else 1)
-            cur = conn.cursor()
-            cur.execute(q)
-            cols = [d[0] for d in cur.description or []]
-            out = [{c: (v if v is None or isinstance(v, (str, int, float, bool))
-                        else str(v)) for c, v in zip(cols, r)}
-                   for r in cur.fetchmany(5000)]
+        cols, fetched = _run_read_only_sql(Database(), q, fetch='many', limit=5000)
+        out = [{c: (v if v is None or isinstance(v, (str, int, float, bool))
+                    else str(v)) for c, v in zip(cols, r)}
+               for r in fetched]
         return jsonify({'count': len(out), 'truncated': len(out) >= 5000,
                         'rows': out})
     except Exception as e:  # noqa: BLE001
@@ -29504,6 +29551,47 @@ def admin_sender_bindings_aggregate():
     return summary, 200
 
 
+def _run_read_only_sql(db, sql, fetch='one', limit=5000, timeout_ms=15000):
+    """The one guard for running SQL that came from outside the code
+    (admin SQL box, Notion-sourced nightly checks, drilldown).
+
+    Only reads are possible: one statement, must start with SELECT/WITH, and
+    the engine itself refuses anything else (SQLite authorizer: no write,
+    ATTACH, PRAGMA; Postgres: READ ONLY transaction). Returns
+    (columns, rows). Raises ValueError for a refused query."""
+    import db_backend as _dbb
+    q = (sql or '').strip().rstrip(';').strip()
+    if not q:
+        raise ValueError('empty query')
+    if ';' in q:
+        raise ValueError('single statement only')
+    first = q.split(None, 1)[0].lower()
+    if first not in ('select', 'with'):
+        raise ValueError('Query must start with SELECT or WITH')
+    with db._connection() as conn:
+        if _dbb.is_postgres():
+            conn.execute('SET TRANSACTION READ ONLY')
+            conn.execute('SET LOCAL statement_timeout = %d' % int(timeout_ms))
+        else:
+            # 20 READ, 21 SELECT, 31 FUNCTION, 33 RECURSIVE. Everything else
+            # (INSERT/UPDATE/DELETE/ATTACH/PRAGMA/DDL) is denied.
+            conn.set_authorizer(
+                lambda action, *_a: 0 if action in (20, 21, 31, 33) else 1)
+        try:
+            cur = conn.cursor()
+            cur.execute(q)
+            cols = [d[0] for d in cur.description or []]
+            if fetch == 'one':
+                row = cur.fetchone()
+                rows = [row] if row is not None else []
+            else:
+                rows = cur.fetchmany(limit) if limit else cur.fetchall()
+        finally:
+            if not _dbb.is_postgres():
+                conn.set_authorizer(None)
+    return cols, rows
+
+
 def _run_all_regression_checks():
     """Pull every row's 'Recurrence check' SQL from the Production Log,
     run each against the live SQLite, return a list of check dicts.
@@ -29542,12 +29630,10 @@ def _run_all_regression_checks():
             checks.append(check)
             continue
         try:
-            with db._connection() as conn:
-                cur = conn.cursor()
-                cur.execute(sql)
-                result = cur.fetchone()
-                check['count'] = int(result[0]) if result and result[0] is not None else 0
-                check['healthy'] = check['count'] == 0
+            _cols, _rows = _run_read_only_sql(db, sql, fetch='one')
+            result = _rows[0] if _rows else None
+            check['count'] = int(result[0]) if result and result[0] is not None else 0
+            check['healthy'] = check['count'] == 0
         except Exception as e:
             check['error'] = f'{type(e).__name__}: {e}'
         checks.append(check)
@@ -32199,12 +32285,9 @@ def admin_regression_check_drilldown():
         else:
             try:
                 db = Database()
-                with db._connection() as conn:
-                    cur = conn.cursor()
-                    cur.execute(drill_sql)
-                    fetched = cur.fetchall()
-                    columns = [d[0] for d in (cur.description or [])]
-                    rows_data = [list(r) for r in fetched]
+                columns, fetched = _run_read_only_sql(
+                    db, drill_sql, fetch='all', limit=0)
+                rows_data = [list(r) for r in fetched]
             except Exception as e:
                 error = f'{type(e).__name__}: {e}'
 
@@ -49044,7 +49127,7 @@ def kid_timeline_edit_item(item_id):
 
     if not existing:
         flash("That timeline item doesn't exist or doesn't belong to you.", "error")
-        return redirect(request.referrer or url_for('history'))
+        return redirect(_safe_redirect_target(request.referrer, url_for('history')))
 
     # Pull form fields, fall back to existing values
     new_title = (request.form.get('title') or '').strip() or existing['title']
@@ -49072,7 +49155,7 @@ def kid_timeline_edit_item(item_id):
         )
 
     flash("Updated.", "success")
-    return redirect(request.referrer or url_for('kid_timeline', name=(new_kid or 'family').split()[0].lower()))
+    return redirect(_safe_redirect_target(request.referrer, url_for('kid_timeline', name=(new_kid or 'family').split()[0].lower())))
 
 
 @app.route('/k/item/<item_id>/delete', methods=['POST'])
@@ -49092,7 +49175,7 @@ def kid_timeline_delete_item(item_id):
         flash("Removed from timeline.", "success")
     else:
         flash("That item couldn't be removed.", "error")
-    return redirect(request.referrer or url_for('history'))
+    return redirect(_safe_redirect_target(request.referrer, url_for('history')))
 
 
 @app.route('/api/history')
@@ -49222,11 +49305,29 @@ def _is_date_only(dt_str: str) -> bool:
     return len(dt_str) <= 10
 
 
+def _calendar_feed_token(user_id):
+    """Per-account feed token: first 32 hex of HMAC-SHA256(SECRET_KEY, ...).
+    Returns '' when SECRET_KEY is missing (no default fallback)."""
+    import hmac as _hmac
+    import hashlib as _hashlib
+    secret = os.environ.get('SECRET_KEY') or ''
+    if not secret:
+        return ''
+    msg = f'calendar-feed:v1:{user_id}'.encode('utf-8')
+    return _hmac.new(secret.encode('utf-8'), msg, _hashlib.sha256).hexdigest()[:32]
+
+
 @app.route('/calendar/<user_id>/feed.ics')
 def calendar_feed(user_id):
     """Generate an iCalendar (.ics) feed for a user's events.
-    No login required — the user_id (UUID) acts as a secret token.
+    No login required, but the link needs the per-account token `t`.
     Calendar apps can subscribe to this URL to auto-sync events."""
+    import hmac as _hmac
+    expected = _calendar_feed_token(user_id)
+    supplied = request.args.get('t') or ''
+    if not expected or not _hmac.compare_digest(
+            expected.encode('utf-8'), supplied.encode('utf-8')):
+        return Response('Not found', status=404, content_type='text/plain')
     db = Database()
 
     # Verify the user exists
@@ -49328,7 +49429,10 @@ def calendar_feed(user_id):
 def calendar_feed_url():
     """Return the calendar feed URL for the logged-in user."""
     user_id = get_current_user_id()
-    feed_path = f'/calendar/{user_id}/feed.ics'
+    token = _calendar_feed_token(user_id)
+    if not token:
+        return jsonify({'error': 'Calendar feed is unavailable'}), 503
+    feed_path = f'/calendar/{user_id}/feed.ics?t={token}'
     feed_url = request.host_url.rstrip('/') + feed_path
     return jsonify({
         'url': feed_url,
