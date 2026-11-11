@@ -1503,7 +1503,7 @@ def build_founder_checkin_email(first_name: str = 'there',
                              _signoff_alix)
     safe_first = (first_name or '').strip() or 'there'
     content = (
-        _greeting_block(f"Hi {safe_first},")
+        _greeting_block(f"Hi {html.escape(safe_first)},")
         + ''.join(_para(p) for p in CHECKIN_PARAS)
         + _signoff_alix()
     )

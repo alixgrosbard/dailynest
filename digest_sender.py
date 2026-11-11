@@ -357,6 +357,15 @@ def _esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 
+def _https_href(url) -> str:
+    """An attribute-safe href for a link that came from an email, or ''.
+    Only https:// is emitted (no javascript:, data:, http:)."""
+    url = str(url or '').strip()
+    if not url.lower().startswith('https://'):
+        return ''
+    return html.escape(url, quote=True)
+
+
 def _cap_first_name(name) -> str:
     """Upper-case only the FIRST letter of a first name, leaving the rest
     untouched. A stored display_name of "laura" (2026-07-04 real digest:
@@ -7161,7 +7170,7 @@ class DigestSender:
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
     <tr><td style="border-top: 3px solid #E4DCD0; border-radius: 14px; padding: 20px 22px;">
         <div style="font-size: 15px; font-weight: 600; color: {BLUE}; margin-bottom: 8px;">{today_pretty}</div>
-        <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C;">{summary_text}</div>
+        <div style="font-size: 14px; line-height: 1.6; color: #3A3A3C;">{_esc(summary_text)}</div>
     </td></tr>
     </table>
 </td></tr>
@@ -7398,8 +7407,8 @@ class DigestSender:
 
         rows_html = ''
         for s in top:
-            name = (s.get('name') or '').strip()
-            school = (s.get('inferred_school') or '').strip()
+            name = _esc((s.get('name') or '').strip())
+            school = _esc((s.get('inferred_school') or '').strip())
             mentions = s.get('mention_count') or 1
             sub = ''
             if school:
@@ -25392,7 +25401,7 @@ class DigestSender:
         album_callout_html = ''
         if album_links:
             album = album_links[-1]
-            album_url = (album.get('url') or '').strip()
+            album_url = _https_href(album.get('url'))
             if album_url:
                 album_callout_html = (
                     f'<div style="margin:0 0 22px 0;padding:14px 18px;background:#FFFFFF;'
@@ -25458,7 +25467,7 @@ class DigestSender:
             secondary_link_html = ''
             if photo_links:
                 ml = photo_links[0]
-                url = (ml.get('url') or '').strip()
+                url = _https_href(ml.get('url'))
                 label = (ml.get('label') or 'See photos').strip()
                 if url:
                     secondary_link_html = (

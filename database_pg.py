@@ -889,6 +889,18 @@ class PostgresDatabase:
 
         return self.fetch_household_invite_by_token(token)
 
+    def count_recent_household_invites(self, inviter_user_id, hours=24):
+        """Invites this user created in the last `hours` hours (mirrors database.py)."""
+        cutoff = (datetime.utcnow() - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) FROM household_invites "
+                "WHERE inviter_user_id = %s AND created_at >= %s",
+                (inviter_user_id, cutoff))
+            row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
     def fetch_household_invite_by_token(self, token):
         """Return invite row by token, or None."""
         with self._connection() as conn:

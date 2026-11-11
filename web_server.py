@@ -9337,8 +9337,23 @@ def household_invite():
 
     partner_email = (request.form.get('partner_email') or '').strip().lower()
     partner_first_name = (request.form.get('partner_first_name') or '').strip()
-    if not partner_email or '@' not in partner_email:
+    if not partner_email or '@' not in partner_email or len(partner_email) > 254:
         return jsonify({'error': 'invalid_email'}), 400
+    partner_first_name = partner_first_name[:50]
+
+    # Anyone can type any address here and we mail it, so cap how many a
+    # single account can send in a day.
+    try:
+        recent_invites = db.count_recent_household_invites(user_id, hours=24)
+    except Exception as e:  # noqa: BLE001
+        print(f'[household-invite] recent-invite count failed: {e}')
+        recent_invites = 0
+    if recent_invites >= 5:
+        return jsonify({
+            'error': 'too_many_invites',
+            'message': "You've sent a few invites today already. Please try again tomorrow, "
+                       "or email support@dailynest.io if you need a hand.",
+        }), 429
 
     # Block if the partner email already has a DailyNest account
     if db.get_user_by_email(partner_email):
@@ -10286,7 +10301,7 @@ def view_digest(digest_id):
         '<a href="/dashboard" class="logo"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>'
         '<a href="/dashboard">&larr; Back to Dashboard</a>'
         '</div>'
-        + content +
+        + _sandboxed_letter_frame(content) +
         '</body>'
         '</html>'
     )
@@ -14374,11 +14389,12 @@ def assign_item(item_kind, item_id, parent_id):
             "Add someone to your briefing</a>"
         )
 
+    from markupsafe import escape as _mk_escape
     return render_template_string(
         ASSIGN_CONFIRM_TEMPLATE,
         avatar_bg=bg,
         initial=initial,
-        headline=f"{name} <em>is on deck.</em>",
+        headline=f"{_mk_escape(str(name))} <em>is on deck.</em>",
         subhead=subhead_html,
         item_text=item_label,
     )
@@ -22044,7 +22060,7 @@ def admin_preview_founder_checkin():
                          'status': f'error: {e}'})
     return (
         '<!doctype html><meta charset="utf-8">'
-        f'<p>subject: {note["subject"]}</p>'
+        f'<p>subject: {html.escape(str(note["subject"]))}</p>'
         + note['html_body']
         + (f'<pre>{sent}</pre>' if sent else '')
     )
@@ -25204,9 +25220,9 @@ def admin_letter_ledger_view():
     if data is None:
         return {'error': 'not found'}, 404
     body = data.decode('utf-8', errors='replace')
-    ctype = ('application/json' if name.endswith('.json')
-             else 'text/html; charset=utf-8')
-    return body, 200, {'Content-Type': ctype}
+    if not name.endswith('.json'):
+        return _inert_html_response(body)
+    return body, 200, {'Content-Type': 'application/json'}
 
 
 @app.route('/admin/letter-ledger/run')
@@ -25478,6 +25494,35 @@ run now</a></li>
     return html_page
 
 
+_INERT_HTML_HEADERS = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': (
+        "sandbox allow-popups allow-popups-to-escape-sandbox "
+        "allow-top-navigation-by-user-activation; frame-ancestors 'none'"),
+    'Referrer-Policy': 'no-referrer',
+    'X-Robots-Tag': 'noindex, nofollow',
+}
+
+
+def _sandboxed_letter_frame(body, height='calc(100vh - 64px)'):
+    """Stored letter HTML inside our own page chrome: an iframe whose sandbox
+    has no allow-scripts and no allow-same-origin, so script in the letter
+    cannot run or touch this origin. Links open in a new tab."""
+    doc = '<base target="_blank">' + (body or '')
+    return ('<iframe sandbox="allow-popups allow-popups-to-escape-sandbox '
+            'allow-top-navigation-by-user-activation" referrerpolicy="no-referrer" '
+            f'style="border:0;width:100%;height:{height};display:block;" '
+            f'srcdoc="{html.escape(doc, quote=True)}"></iframe>')
+
+
+def _inert_html_response(body, status=200):
+    """Serve stored letter HTML (built from customer email, so attacker
+    controlled) as an inert page: the CSP sandbox has no allow-scripts and no
+    allow-same-origin, so script in it cannot run or read the admin key in the
+    URL. Our after_request hook uses setdefault, so these headers win."""
+    return Response(body, status=status, headers=dict(_INERT_HTML_HEADERS))
+
+
 @app.route('/admin/oneshot-shadows/view')
 def admin_oneshot_shadows_view():
     admin_key = request.args.get('key', '')
@@ -25488,7 +25533,7 @@ def admin_oneshot_shadows_view():
     body = oneshot_digest.read_shadow_artifact(request.args.get('file'))
     if body is None:
         return {'error': 'not found'}, 404
-    return body, 200, {'Content-Type': 'text/html; charset=utf-8'}
+    return _inert_html_response(body)
 
 
 @app.route('/admin/oneshot-shadows/run')
@@ -32617,7 +32662,7 @@ def admin_last_digest_html():
         + f'</div><a href="/admin?key={html.escape(admin_key)}" '
         'style="color:#4A7AE5;text-decoration:none;font-size:13px;font-weight:600;">'
         '&larr; back to admin</a></div>'
-        f'<div class="frame">{body}</div></body></html>'
+        f'<div class="frame">{_sandboxed_letter_frame(body, "90vh")}</div></body></html>'
     )
     return chrome, 200, {'Content-Type': 'text/html; charset=utf-8'}
 
@@ -35412,7 +35457,7 @@ def admin_last_digest(email):
         text = re.sub(r'\s+', ' ', text).strip()
         return text, 200, {'Content-Type': 'text/plain; charset=utf-8'}
 
-    return html
+    return _inert_html_response(html)
 
 
 
@@ -40691,7 +40736,7 @@ def admin_freeze_view():
     if not _flf.is_reviewable_freeze_hold(hold.get('reasons')):
         return {'error': 'not a reviewable frozen letter'}, 404
     if (request.args.get('raw') or '') == '1':
-        return hold.get('html') or '(empty)'
+        return _inert_html_response(hold.get('html') or '(empty)')
     # Simple review page: the letter inline plus an edit form that posts
     # the full HTML back. Deliberately unstyled — this is an operator tool.
     from markupsafe import escape
@@ -40701,7 +40746,8 @@ def admin_freeze_view():
         f"<h2>Frozen letter #{hold['id']} — {escape(hold.get('user_email') or '')}"
         f" ({escape(hold.get('status') or '')})</h2>"
         f"<p>Subject: {escape(subject)}</p>"
-        f"<iframe srcdoc=\"{escape(html)}\" style='width:100%;height:60vh;"
+        f"<iframe sandbox='allow-popups allow-popups-to-escape-sandbox' "
+        f"srcdoc=\"{escape(html)}\" style='width:100%;height:60vh;"
         f"border:1px solid #ccc'></iframe>"
         f"<form method='POST' action='/admin/freeze/edit?key={escape(admin_key)}'>"
         f"<input type='hidden' name='id' value='{hold['id']}'>"
@@ -40860,7 +40906,9 @@ def morning_note_letter(report_date, pid, n):
     body = mn.letter_page(Database(), report_date, pid, n) if mn else None
     if body is None:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
-    return Response(body, mimetype='text/html', headers={'Cache-Control': 'no-store'})
+    resp = _inert_html_response(body)
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 
 @app.route('/note/<report_date>/<pid>/email/<int:n>')

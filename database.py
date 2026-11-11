@@ -21054,6 +21054,17 @@ class Database:
 
         return self.fetch_household_invite_by_token(token)
 
+    def count_recent_household_invites(self, inviter_user_id, hours=24):
+        """How many invites this user created in the last `hours` hours
+        (cancelled or not; rows are never deleted). Used to cap invite spam."""
+        cutoff = (datetime.utcnow() - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM household_invites "
+                "WHERE inviter_user_id = ? AND created_at >= ?",
+                (inviter_user_id, cutoff)).fetchone()
+        return int(row[0]) if row else 0
+
     def fetch_household_invite_by_token(self, token):
         """Return invite row by token, or None."""
         with self._connection() as conn:
