@@ -1870,7 +1870,8 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
          "landed gets missed."),
     ]
     headline_lead = "That's everything," if safe_first else "That's everything."
-    headline_em = f"{html_lib.escape(safe_first)}." if safe_first else ''
+    # Plain text here; escaped only where it goes into HTML (below).
+    headline_em = f"{safe_first}." if safe_first else ''
     reply_line = None
     # FIRST_DIGEST_ON_SCHEDULE_ENABLED (first-touch redesign, 2026-08-04):
     # under the on-schedule flow "within the hour" is a false promise — the
@@ -1911,7 +1912,7 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
         'html_body': _connect_email_shell(
             eyebrow="You're in",
             headline_lead=headline_lead,
-            headline_em=headline_em,
+            headline_em=html_lib.escape(headline_em),
             paragraphs=lines + trailing_html,
             cta_label='Open your dashboard',
             cta_url=dash,
@@ -3981,7 +3982,7 @@ def build_gmail_connected_email(first_name: str, connected_email: str):
     else:
         first_briefing_line = "Your first briefing is on its way."
     paragraphs = [
-        f"Hi {safe_first},",
+        f"Hi {html_lib.escape(safe_first)},",
         f"<strong>{html_lib.escape(str(connected_email or ''))}</strong> is now connected to your DailyNest "
         f"account. {first_briefing_line}",
         ("If that wasn't you, disconnect it from your settings and email "

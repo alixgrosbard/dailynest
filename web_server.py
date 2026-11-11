@@ -9500,9 +9500,16 @@ def pair_landing(token):
         return render_template('pair_invalid.html', reason='expired',
                                inviter_name=_resolve_inviter_name(db, invite))
 
+    try:
+        from auth import _mask_invite_email
+        invited_email_masked = (_mask_invite_email(invite.get('partner_email'))
+                                if invite.get('partner_email') else '')
+    except Exception:
+        invited_email_masked = ''
     return render_template('pair.html',
                            inviter_name=_resolve_inviter_name(db, invite),
-                           token=token)
+                           token=token,
+                           invited_email_masked=invited_email_masked)
 
 
 def _resolve_inviter_name(db, invite):
@@ -25628,7 +25635,15 @@ def _sandboxed_letter_frame(body, height='calc(100vh - 64px)'):
     """Stored letter HTML inside our own page chrome: an iframe whose sandbox
     has no allow-scripts and no allow-same-origin, so script in the letter
     cannot run or touch this origin. Links open in a new tab."""
-    doc = '<base target="_blank">' + (body or '')
+    body = body or ''
+    base = '<base target="_blank"><style>body{margin:0}</style>'
+    head = re.search(r'<head(?:\s[^>]*)?>', body, re.I)
+    if head:
+        doc = body[:head.end()] + base + body[head.end():]
+    else:
+        doctype = re.match(r'\s*<!doctype[^>]*>', body, re.I)
+        cut = doctype.end() if doctype else 0
+        doc = body[:cut] + base + body[cut:]
     return ('<iframe sandbox="allow-popups allow-popups-to-escape-sandbox '
             'allow-top-navigation-by-user-activation" referrerpolicy="no-referrer" '
             f'style="border:0;width:100%;height:{height};display:block;" '
@@ -26892,7 +26907,7 @@ def admin_judge_restore_false_drops():
         body: event_ids=<comma uuids>  item_ids=<comma uuids>
     """
     if not os.environ.get('ADMIN_KEY', '') or \
-            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+            not _admin_key_matches(request.args.get('key', ''), os.environ.get('ADMIN_KEY', '')):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip().lower() in ('1', 'true', 'yes', 'on')
     event_ids = [x.strip() for x in (request.form.get('event_ids') or '').split(',') if x.strip()]
@@ -26987,7 +27002,7 @@ def admin_sql():
       /admin/sql?key=...&q=<SELECT ...>   (or POST form field q= for long SQL)
     """
     if not os.environ.get('ADMIN_KEY', '') or \
-            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+            not _admin_key_matches(request.args.get('key', ''), os.environ.get('ADMIN_KEY', '')):
         return {'error': 'not found'}, 404
     q = (request.form.get('q') or request.args.get('q') or '').strip().rstrip(';').strip()
     if not q:
@@ -27022,7 +27037,7 @@ def admin_digest_reschedule():
       /admin/digest/reschedule?key=...&user=<email>&time=HH:MM
     """
     if not os.environ.get('ADMIN_KEY', '') or \
-            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+            not _admin_key_matches(request.args.get('key', ''), os.environ.get('ADMIN_KEY', '')):
         return {'error': 'not found'}, 404
     email = (request.args.get('user') or '').strip().lower()
     new_time = (request.args.get('time') or '').strip()
@@ -27061,7 +27076,7 @@ def admin_judge_flags():
     """Read-only echo of the LIVE judge flag state as the running instance sees it.
     Diagnostic for 'is the Judge actually applying?' (added 2026-06-28)."""
     if not os.environ.get('ADMIN_KEY', '') or \
-            request.args.get('key', '') != os.environ.get('ADMIN_KEY', ''):
+            not _admin_key_matches(request.args.get('key', ''), os.environ.get('ADMIN_KEY', '')):
         return {'error': 'not found'}, 404
     try:
         import judge_consumer as _jc
@@ -29666,7 +29681,11 @@ def _run_read_only_sql(db, sql, fetch='one', limit=5000, timeout_ms=15000):
     q = (sql or '').strip().rstrip(';').strip()
     if not q:
         raise ValueError('empty query')
-    if ';' in q:
+    # A ';' inside a quoted string or comment is text, not a second
+    # statement (a check about escaping bugs may say LIKE '%;%').
+    _bare = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/", ' ',
+                   q, flags=re.S)
+    if ';' in _bare:
         raise ValueError('single statement only')
     first = q.split(None, 1)[0].lower()
     if first not in ('select', 'with'):
@@ -29678,8 +29697,15 @@ def _run_read_only_sql(db, sql, fetch='one', limit=5000, timeout_ms=15000):
         else:
             # 20 READ, 21 SELECT, 31 FUNCTION, 33 RECURSIVE. Everything else
             # (INSERT/UPDATE/DELETE/ATTACH/PRAGMA/DDL) is denied.
+            # 19 PRAGMA only for the read-only table-valued forms
+            # (SELECT ... FROM pragma_table_info('x')); a bare PRAGMA
+            # statement is already refused by the SELECT/WITH rule above.
+            _read_pragmas = ('table_info', 'table_xinfo', 'index_list',
+                             'index_info', 'index_xinfo', 'foreign_key_list')
             conn.set_authorizer(
-                lambda action, *_a: 0 if action in (20, 21, 31, 33) else 1)
+                lambda action, arg1=None, *_a: 0
+                if (action in (20, 21, 31, 33)
+                    or (action == 19 and arg1 in _read_pragmas)) else 1)
         try:
             cur = conn.cursor()
             cur.execute(q)

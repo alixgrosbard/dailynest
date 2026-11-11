@@ -397,3 +397,67 @@ class TestPhones:
                          "WHERE id=?", (c,))
         for _ in range(3):
             assert temp_db.get_user_by_phone('+12053907434')['id'] == c
+
+
+# ---- Follow-ups from the independent review (2026-11-11) ----
+
+def test_published_calendar_link_needs_no_dns(monkeypatch):
+    """A link that is only displayed must not vanish on a DNS hiccup."""
+    import school_calendar as sc
+
+    def boom(host):
+        raise OSError('dns down')
+    monkeypatch.setattr(sc, '_resolve_host', boom)
+    url = 'https://www.someschool.org/calendar'
+    assert sc.valid_published_source_url(url) == url
+    # Literal private addresses are still refused without any lookup.
+    assert sc.valid_published_source_url('http://127.1/x') == ''
+    assert sc.valid_published_source_url('http://10.0.0.5/x') == ''
+    # A real fetch still resolves and refuses.
+    assert sc._url_is_fetchable(url) is False
+
+
+def test_read_only_sql_allows_semicolon_in_string_and_table_info(app):
+    import web_server
+    from database import Database
+    db = Database()
+    cols, rows = web_server._run_read_only_sql(
+        db, "SELECT count(*) FROM users WHERE email LIKE '%;%'")
+    assert rows and rows[0][0] == 0
+    cols, rows = web_server._run_read_only_sql(
+        db, "SELECT name FROM pragma_table_info('users')", fetch='many')
+    assert any(r[0] == 'email' for r in rows)
+    with pytest.raises(ValueError):
+        web_server._run_read_only_sql(db, "SELECT 1; DELETE FROM users")
+    with pytest.raises(Exception):
+        web_server._run_read_only_sql(
+            db, "WITH x AS (SELECT 1) DELETE FROM users")
+
+
+def test_inactive_account_does_not_block_a_phone(app):
+    from database import Database
+    db = Database()
+    old = db.create_user(email='old@example.com', google_id='g-old',
+                         display_name='Old')
+    new = db.create_user(email='new@example.com', google_id='g-new',
+                         display_name='New')
+    db.update_user(old, phone='+15555550123', is_active=0)
+    assert db.phone_in_use_by_other_user('+15555550123', new) is False
+    db.update_user(old, is_active=1)
+    assert db.phone_in_use_by_other_user('+15555550123', new) is True
+
+
+def test_letter_frame_keeps_doctype_first():
+    import html as _h
+    import web_server
+    frame = web_server._sandboxed_letter_frame(
+        '<!DOCTYPE html><html><head><title>x</title></head>'
+        '<body><header>h</header><p>hi</p></body></html>')
+    doc = _h.unescape(frame.split('srcdoc="', 1)[1].rsplit('"', 1)[0])
+    assert doc.lower().startswith('<!doctype html>')
+    assert doc.index('<base target="_blank">') > doc.lower().index('<head>')
+    assert '<header><base' not in doc.lower()
+    bare = web_server._sandboxed_letter_frame('<!DOCTYPE html><p>no head</p>')
+    bare_doc = _h.unescape(bare.split('srcdoc="', 1)[1].rsplit('"', 1)[0])
+    assert bare_doc.lower().startswith('<!doctype html><base')
+

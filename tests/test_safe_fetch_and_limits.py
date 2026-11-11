@@ -87,6 +87,11 @@ def _patch_requests(monkeypatch, responses):
         calls.append((url, kw))
         return responses[url]
     monkeypatch.setattr(requests, 'get', fake_get)
+
+    class _Session:
+        def get(self, url, **kw):
+            return fake_get(url, **kw)
+    monkeypatch.setattr(requests, 'Session', _Session)
     return calls
 
 

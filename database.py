@@ -5635,7 +5635,8 @@ class Database:
             return False
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT 1 FROM users WHERE phone = ? AND id != ? LIMIT 1",
+                "SELECT 1 FROM users WHERE phone = ? AND id != ? "
+                "AND COALESCE(is_active, 1) = 1 LIMIT 1",
                 (phone, user_id)).fetchone()
         return row is not None
 

@@ -101,7 +101,13 @@ def test_first_name_builders_escape(monkeypatch):
     assert '<script>' not in html_out
     built = email_service.build_signup_confirmation_email(
         EVIL_NAME, 'tomorrow', 'daily', '7:00 AM')
-    assert '<script>' not in str(built)
+    assert '<script>' not in built['html_body']
+    assert '&lt;script&gt;' in built['html_body']
+    # The plain-text part is never rendered as HTML, so it keeps the name as
+    # typed (no "O&#x27;Brien").
+    plain = email_service.build_signup_confirmation_email(
+        "Pat O'Brien", 'tomorrow', 'daily', '7:00 AM')
+    assert '&#x27;' not in plain['text_body']
 
 
 def test_checkin_email_escapes_name():

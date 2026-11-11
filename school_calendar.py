@@ -1057,7 +1057,7 @@ def valid_published_source_url(value):
         return ''
     if (parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname
             or parsed.username is not None or parsed.password is not None
-            or not _url_is_fetchable(raw)):
+            or not _url_is_fetchable(raw, resolve=False)):
         return ''
     try:
         import ipaddress
@@ -2208,9 +2208,13 @@ def _resolve_host(host):
     return net_safety.resolve_all(host)
 
 
-def _url_is_fetchable(url):
+def _url_is_fetchable(url, resolve=True):
     """Block SSRF: http(s) only, and every address the host resolves to
-    (v4 and v6, including v4-mapped) must be globally routable."""
+    (v4 and v6, including v4-mapped) must be globally routable.
+
+    resolve=False skips the DNS lookup (text and IP-literal checks only);
+    used where a URL is merely displayed, never fetched, so a DNS hiccup
+    while a letter is built cannot drop a "See calendar" link."""
     import net_safety
     try:
         p = urlparse(url)
@@ -2233,6 +2237,8 @@ def _url_is_fetchable(url):
     legacy = net_safety.legacy_ip_literal(host)
     if legacy is not None:
         return net_safety.ip_is_global(legacy)
+    if not resolve:
+        return True
     try:
         addrs = _resolve_host(host)
     except Exception:
@@ -2382,13 +2388,16 @@ def _default_http_get(url, timeout=FETCH_TIMEOUT_SEC):
     import requests
     until = time.monotonic() + FETCH_TOTAL_SECONDS
     current = url
+    # One session per fetch so a cookie set before a redirect rides along
+    # (allow_redirects=True used to do this for us).
+    http = requests.Session()
     for _hop in range(FETCH_MAX_REDIRECTS + 1):
         if not _url_is_fetchable(current):
             return '', '', 'url_refused'
         left = until - time.monotonic()
         if left <= 0:
             return '', '', 'fetch_deadline'
-        resp = requests.get(
+        resp = http.get(
             current,
             timeout=min(timeout, left),
             headers={'User-Agent': 'DailyNest/1.0 (+https://dailynest.io)'},

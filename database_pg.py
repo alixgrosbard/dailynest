@@ -369,7 +369,8 @@ class PostgresDatabase:
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT 1 FROM users WHERE phone = %s AND id != %s LIMIT 1",
+                "SELECT 1 FROM users WHERE phone = %s AND id != %s "
+                "AND COALESCE(is_active, 1) = 1 LIMIT 1",
                 (phone, user_id))
             return cursor.fetchone() is not None
 

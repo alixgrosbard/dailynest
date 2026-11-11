@@ -437,7 +437,7 @@ class TestDashboardModal:
         assert 'id="add-another-inbox-modal"' in html
         assert 'Add another inbox.' in html
         assert 'Partner first name' in html
-        assert 'Partner email' in html
+        assert "Partner's Gmail address" in html
         assert 'Send invitation' in html
 
     def test_pairing_is_free_on_every_plan(self, app):
