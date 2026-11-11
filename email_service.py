@@ -4,6 +4,7 @@ Uses Resend API to send digest emails instead of user's Gmail.
 """
 
 import os
+import signing_secret
 import time
 import threading
 import hmac
@@ -176,7 +177,7 @@ def signed_unsubscribe_url(user_id: str, base_url: str = 'https://dailynest.io')
     """
     if not user_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unsub:{user_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/unsubscribe?u={user_id}&t={sig}"
@@ -186,7 +187,7 @@ def verify_unsubscribe_token(user_id: str, token: str) -> bool:
     """Counterpart used by the /unsubscribe route."""
     if not user_id or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unsub:{user_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -272,7 +273,7 @@ def signed_recipient_unsubscribe_url(recipient_id: str,
     """
     if not recipient_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unsub-recipient:{recipient_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/unsubscribe/recipient?r={recipient_id}&t={sig}"
@@ -282,7 +283,7 @@ def verify_recipient_unsubscribe_token(recipient_id: str, token: str) -> bool:
     """Counterpart used by the /unsubscribe/recipient route."""
     if not recipient_id or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unsub-recipient:{recipient_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -473,7 +474,7 @@ def signed_address_unsubscribe_url(email: str,
     addr = (email or '').strip().lower()
     if not addr:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unsub-address:{addr}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return (f"{base_url.rstrip('/')}/unsubscribe/address"
@@ -485,7 +486,7 @@ def verify_address_unsubscribe_token(email: str, token: str) -> bool:
     addr = (email or '').strip().lower()
     if not addr or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unsub-address:{addr}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)

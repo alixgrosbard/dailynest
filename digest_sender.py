@@ -4,6 +4,7 @@ Simple, scannable daily email grouped by child with emoji markers.
 """
 
 import hashlib
+import signing_secret
 import hmac
 import html
 import json
@@ -1027,7 +1028,7 @@ def signed_email_url(base_url: str, user_id: str, gmail_id: str) -> str:
     """
     if not user_id or not gmail_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"{user_id}:{gmail_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/email/{gmail_id}?u={user_id}&t={sig}"
@@ -1037,7 +1038,7 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
     """Counterpart used by the /email/<gmail_id> route on the server side."""
     if not user_id or not gmail_id or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"{user_id}:{gmail_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1046,8 +1047,7 @@ def verify_email_token(user_id: str, gmail_id: str, token: str) -> bool:
 def _ledger_action_token(action: str, user_id: str, row_id: str) -> str:
     if not action or not user_id or not row_id:
         return ''
-    secret = os.environ.get(
-        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"letter_ledger:{action}:{user_id}:{row_id}".encode('utf-8')
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
 
@@ -1096,7 +1096,7 @@ def signed_picker_url(base_url: str, user_id: str, item_kind: str, item_id: str)
     server-renders signed assign URLs for each parent option."""
     if not user_id or not item_id or item_kind not in ('action', 'event'):
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"picker:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/on-deck/{item_kind}/{item_id}?u={user_id}&t={sig}"
@@ -1106,7 +1106,7 @@ def verify_picker_token(user_id: str, item_kind: str, item_id: str, token: str) 
     """Counterpart for /on-deck/<kind>/<id>."""
     if not all([user_id, item_id, token]) or item_kind not in ('action', 'event'):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"picker:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1123,7 +1123,7 @@ def signed_nudge_dismiss_url(base_url: str, user_id: str, nudge: str) -> str:
     "add your kids" zero-kids callout."""
     if not user_id or not nudge:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"nudge:{user_id}:{nudge}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/digest/nudge/{nudge}/dismiss?u={user_id}&t={sig}"
@@ -1133,7 +1133,7 @@ def verify_nudge_dismiss_token(user_id: str, nudge: str, token: str) -> bool:
     """Counterpart for /digest/nudge/<nudge>/dismiss."""
     if not user_id or not nudge or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"nudge:{user_id}:{nudge}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1189,7 +1189,7 @@ def signed_dismiss_url(base_url: str, user_id: str, event_id: str,
     """
     if not user_id or not event_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     also_str = _normalize_also_list(also_event_ids)
     suffix = f":{also_str}" if also_str else ""
     payload = f"dismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
@@ -1208,7 +1208,7 @@ def verify_dismiss_token(user_id: str, event_id: str, token: str,
     also_event_ids is None/empty."""
     if not all([user_id, event_id, token]):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     also_str = _normalize_also_list(also_event_ids)
     suffix = f":{also_str}" if also_str else ""
     payload = f"dismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
@@ -1224,7 +1224,7 @@ def signed_undismiss_url(base_url: str, user_id: str, event_id: str,
     user clicks Undo on a cluster dismissal."""
     if not user_id or not event_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     also_str = _normalize_also_list(also_event_ids)
     suffix = f":{also_str}" if also_str else ""
     payload = f"undismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
@@ -1239,7 +1239,7 @@ def verify_undismiss_token(user_id: str, event_id: str, token: str,
                            also_event_ids=None) -> bool:
     if not all([user_id, event_id, token]):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     also_str = _normalize_also_list(also_event_ids)
     suffix = f":{also_str}" if also_str else ""
     payload = f"undismiss:{user_id}:{event_id}{suffix}".encode('utf-8')
@@ -1255,7 +1255,7 @@ def verify_undismiss_token(user_id: str, event_id: str, token: str,
 def signed_action_dismiss_url(base_url: str, user_id: str, action_id: str) -> str:
     if not user_id or not action_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"action_dismiss:{user_id}:{action_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/action/{action_id}/dismiss?u={user_id}&t={sig}"
@@ -1264,7 +1264,7 @@ def signed_action_dismiss_url(base_url: str, user_id: str, action_id: str) -> st
 def verify_action_dismiss_token(user_id: str, action_id: str, token: str) -> bool:
     if not all([user_id, action_id, token]):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"action_dismiss:{user_id}:{action_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1273,7 +1273,7 @@ def verify_action_dismiss_token(user_id: str, action_id: str, token: str) -> boo
 def signed_action_undismiss_url(base_url: str, user_id: str, action_id: str) -> str:
     if not user_id or not action_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"action_undismiss:{user_id}:{action_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/action/{action_id}/undismiss?u={user_id}&t={sig}"
@@ -1282,7 +1282,7 @@ def signed_action_undismiss_url(base_url: str, user_id: str, action_id: str) -> 
 def verify_action_undismiss_token(user_id: str, action_id: str, token: str) -> bool:
     if not all([user_id, action_id, token]):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"action_undismiss:{user_id}:{action_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1331,7 +1331,7 @@ def signed_track_url(base_url: str, user_id: str, item_kind: str,
     """
     if not all([user_id, item_kind, item_id, affordance, dest_url]):
         return dest_url
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"track:{user_id}:{item_kind}:{item_id}:{affordance}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     from urllib.parse import urlencode
@@ -1354,7 +1354,7 @@ def verify_track_token(user_id: str, item_kind: str, item_id: str,
     """Counterpart for /track."""
     if not all([user_id, item_kind, item_id, affordance, token]):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"track:{user_id}:{item_kind}:{item_id}:{affordance}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1370,7 +1370,7 @@ def signed_fix_url(base_url: str, user_id: str, item_kind: str, item_id: str) ->
     Deck picker token (signed_assign_url et al)."""
     if not user_id or not item_id or item_kind not in ('event', 'action'):
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"fix:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/fix-item/{item_kind}/{item_id}?u={user_id}&t={sig}"
@@ -1381,7 +1381,7 @@ def signed_unhide_url(base_url: str, user_id: str, item_kind: str, item_id: str)
     button in the B-10 'We hid the following items...' footer."""
     if not user_id or not item_id or item_kind not in ('event', 'action'):
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unhide:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/digest/unhide/{item_kind}/{item_id}?u={user_id}&t={sig}"
@@ -1393,7 +1393,7 @@ def verify_unhide_token(user_id: str, item_kind: str, item_id: str, token: str) 
         return False
     if item_kind not in ('event', 'action'):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unhide:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1414,7 +1414,7 @@ def signed_grade_confirm_url(base_url: str, user_id: str, child_id: str,
     mail client can't satisfy)."""
     if not user_id or not child_id or action not in ('confirm', 'update'):
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"gradecheck:{action}:{user_id}:{child_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/grade-check/{action}/{child_id}?u={user_id}&t={sig}"
@@ -1427,7 +1427,7 @@ def verify_grade_confirm_token(user_id: str, child_id: str, action: str,
         return False
     if action not in ('confirm', 'update'):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"gradecheck:{action}:{user_id}:{child_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1441,7 +1441,7 @@ def signed_hidden_review_url(base_url: str, user_id: str) -> str:
     signed_unhide_url."""
     if not user_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"hidden_review:{user_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/digest/hidden?u={user_id}&t={sig}"
@@ -1451,7 +1451,7 @@ def verify_hidden_review_token(user_id: str, token: str) -> bool:
     """Counterpart for GET /digest/hidden."""
     if not user_id or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"hidden_review:{user_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1648,7 +1648,7 @@ def verify_fix_token(user_id: str, item_kind: str, item_id: str, token: str) -> 
         return False
     if item_kind not in ('event', 'action'):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"fix:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1668,7 +1668,7 @@ def signed_assign_url(base_url: str, user_id: str, item_kind: str, item_id: str,
     """
     if not user_id or not item_id or not parent_id or item_kind not in ('action', 'event'):
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"assign:{user_id}:{item_kind}:{item_id}:{parent_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/assign/{item_kind}/{item_id}/{parent_id}?u={user_id}&t={sig}"
@@ -1679,7 +1679,7 @@ def verify_assign_token(user_id: str, item_kind: str, item_id: str,
     """Counterpart used by /assign/<item_kind>/<item_id>/<parent_id>."""
     if not all([user_id, item_id, parent_id, token]) or item_kind not in ('action', 'event'):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"assign:{user_id}:{item_kind}:{item_id}:{parent_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1690,7 +1690,7 @@ def signed_unassign_url(base_url: str, user_id: str, item_kind: str, item_id: st
     assign-token can't be used to unassign and vice-versa."""
     if not user_id or not item_id or item_kind not in ('action', 'event'):
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unassign:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/unassign/{item_kind}/{item_id}?u={user_id}&t={sig}"
@@ -1700,7 +1700,7 @@ def verify_unassign_token(user_id: str, item_kind: str, item_id: str, token: str
     """Counterpart used by /unassign/<item_kind>/<item_id>."""
     if not all([user_id, item_id, token]) or item_kind not in ('action', 'event'):
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"unassign:{user_id}:{item_kind}:{item_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
@@ -1714,7 +1714,7 @@ def signed_survey_url(base_url: str, user_id: str, path: str = '/survey/recap-ca
     """
     if not user_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"survey:{user_id}:{path}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}{path}?u={user_id}&t={sig}"
@@ -1724,7 +1724,7 @@ def verify_survey_token(user_id: str, token: str, path: str = '/survey/recap-cad
     """Verify a token produced by signed_survey_url for the given path."""
     if not user_id or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"survey:{user_id}:{path}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)

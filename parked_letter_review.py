@@ -32,6 +32,7 @@ stop the scheduled email; /admin/parked-review still renders on demand.
 SUNSET: retire when the Ledger's own review replaces it.
 """
 import hashlib
+import signing_secret
 import hmac
 import html as _html
 import os
@@ -78,7 +79,7 @@ def review_enabled() -> bool:
 # ------------------------------------------------------------ signing --
 
 def _secret() -> bytes:
-    return os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    return signing_secret.secret_key_bytes()
 
 
 def _discard_sig(hold_id, user_id) -> str:

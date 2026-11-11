@@ -22,6 +22,12 @@ import pytest
 # are unaffected (the gate lives in the boot hook, not the processor).
 os.environ.setdefault('CODE_TEST_SENDS_DISABLED', '1')
 
+# Signed links read SECRET_KEY from the environment (signing_secret.py). With
+# it unset they now use a random per-process key instead of a known default,
+# so give the suite the same fixed value production-like tests have always
+# signed with. Tests of the "no key" path delete it themselves.
+os.environ.setdefault('SECRET_KEY', 'dev-secret-key-change-in-prod')
+
 # Same race for the render-probe boot lane (account_diagnostics.
 # RENDER_PROBE_QUEUE): its claim writes + dry-run render in the boot daemon
 # thread race route-test temp DBs. Honored by the web_server boot hook only;

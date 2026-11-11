@@ -22,6 +22,7 @@ school year and a re-run never duplicates one. Nothing here sends mail or
 touches a customer row until she taps Right school.
 """
 from __future__ import annotations
+import signing_secret
 
 import hashlib
 import hmac
@@ -44,7 +45,7 @@ NOT_NEEDED = 'not_needed'
 # ------------------------------------------------------------ signing --
 
 def _secret() -> bytes:
-    return os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    return signing_secret.secret_key_bytes()
 
 
 def _sig(pid: str) -> str:

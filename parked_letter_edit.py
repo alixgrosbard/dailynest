@@ -30,6 +30,7 @@ the rows and the buttons; nothing changes for a family unless a person
 clicks. SUNSET: retire when the Ledger's own review replaces it.
 """
 import copy
+import signing_secret
 import hashlib
 import hmac
 import json
@@ -59,7 +60,7 @@ def edit_enabled() -> bool:
 # ------------------------------------------------------------ signing --
 
 def _secret() -> bytes:
-    return os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    return signing_secret.secret_key_bytes()
 
 
 def _sig(hold_id, user_id) -> str:

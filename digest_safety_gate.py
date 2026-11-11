@@ -39,6 +39,7 @@ Greppable logs: every verdict prints a '[safety-gate]' line.
 """
 
 from __future__ import annotations
+import signing_secret
 
 import hashlib
 import hmac
@@ -2196,7 +2197,7 @@ def signed_release_url(base_url: str, hold_id, user_id: str) -> str:
     48h lifecycle (expired holds refuse release anyway)."""
     if not hold_id or not user_id:
         return ''
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"gate_release:{hold_id}:{user_id}".encode('utf-8')
     sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return f"{base_url.rstrip('/')}/digest-gate/release/{hold_id}?t={sig}"
@@ -2207,7 +2208,7 @@ def verify_release_token(hold_id, user_id: str, token: str) -> bool:
     compare; False on any missing piece (fail closed)."""
     if not hold_id or not user_id or not token:
         return False
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = f"gate_release:{hold_id}:{user_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)

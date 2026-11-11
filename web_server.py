@@ -4,6 +4,7 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 """
 
 import base64
+import signing_secret
 import binascii
 import hashlib
 import html
@@ -193,6 +194,19 @@ def _queue_gads_event(name: str) -> None:
     if name not in queued:
         queued.append(name)
     session['gads_events'] = queued
+
+
+def _admin_key_matches(supplied, expected) -> bool:
+    """Constant-time admin key check. Both sides must be non-empty strings;
+    callers keep their own `not expected` fail-closed test as well."""
+    if not supplied or not expected:
+        return False
+    import hmac as _hmac_cmp
+    try:
+        return _hmac_cmp.compare_digest(str(supplied).encode('utf-8'),
+                                   str(expected).encode('utf-8'))
+    except Exception:
+        return False
 
 
 # Reject HTTP methods that proxies use to fingerprint the stack.
@@ -2865,7 +2879,7 @@ def admin_paste_demo_mint_samples():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import paste_demo_samples as _ps
     only = (request.args.get('sample') or '').strip() or None
@@ -10828,7 +10842,7 @@ def admin_partner_link():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     slug = (request.args.get('slug') or 'lindsay').strip()
     partner = partner_deals.partner_for_slug(slug)
@@ -10873,7 +10887,7 @@ def admin_promo_exposure():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import billing as _billing
     rows = Database().list_promo_price_exposure(
@@ -10912,7 +10926,7 @@ def admin_stripe_status():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import stripe
@@ -10962,7 +10976,7 @@ def admin_trial_experiment():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import trial_experiment
@@ -11078,7 +11092,7 @@ def admin_stripe_subscription_lookup():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import stripe
@@ -11144,7 +11158,7 @@ def admin_winback_segment():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -15702,7 +15716,7 @@ def admin_audit_evidence():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -15941,7 +15955,7 @@ def admin_encryption_evidence():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -16188,7 +16202,7 @@ def admin_maintenance():
     """
     expected = os.environ.get('ADMIN_KEY', '')
     given = request.headers.get('X-Admin-Key') or request.args.get('key', '')
-    if not expected or given != expected:
+    if not expected or not _admin_key_matches(given, expected):
         abort(404)
     import maintenance_mode
     if request.method == 'POST':
@@ -17227,7 +17241,7 @@ def admin_summer_blast():
     """
     admin_key = request.args.get('key', '')
     expected = os.environ.get('ADMIN_KEY', '')
-    if not expected or admin_key != expected:
+    if not expected or not _admin_key_matches(admin_key, expected):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -17283,7 +17297,7 @@ def admin_backup_run():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import backup_service as _bk
@@ -17346,7 +17360,7 @@ def admin_backup_restore_drill():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import backup_service as _bk
     result = _bk.run_restore_drill(
@@ -17367,7 +17381,7 @@ def admin_backup_status():
     ADMIN_KEY. Usage: /admin/backup/status?key=...&limit=10"""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         limit = int(request.args.get('limit') or 10)
@@ -17387,7 +17401,7 @@ def debug_last_error():
     """Show the last server error for debugging. Requires admin key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     return {'last_error': getattr(app, '_last_error', 'No errors recorded')}
 
@@ -17415,7 +17429,7 @@ def admin_fulfill_floor_shadow():
     Changes NOTHING. Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         days = int(request.args.get('days') or 30)
@@ -17497,7 +17511,7 @@ def admin_unhide_user_submitted():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
@@ -17528,7 +17542,7 @@ def admin_durable_judgment_mass_unhide():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
@@ -17562,7 +17576,7 @@ def admin_history_dedupe():
     Dry run is the default. Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
@@ -17593,7 +17607,7 @@ def admin_history_hygiene():
     on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
@@ -17618,7 +17632,7 @@ def admin_topic_rematch_preview():
     scope). Changes NOTHING. Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('email') or '').strip().lower()
     if not email:
@@ -17676,7 +17690,7 @@ def admin_judge_sweep_preview():
     preview under-reports body-needing rows by design. Fail-closed on the key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     job = request.args.get('job', '')
     if job:
@@ -17745,7 +17759,7 @@ def admin_critic_sweep_preview():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -17832,7 +17846,7 @@ def admin_unhide_critic_falsepos():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or request.args.get('email')
@@ -17973,7 +17987,7 @@ def admin_unhide_named_kid_floor():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or request.args.get('email')
@@ -18122,7 +18136,7 @@ def admin_unhide_judge_fulfill():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or request.args.get('email')
@@ -18400,7 +18414,7 @@ def admin_judge_participant_shadow():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         days = int(request.args.get('days') or 60)
@@ -18485,7 +18499,7 @@ def admin_unhide_judge_participant():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -18613,7 +18627,7 @@ def admin_reattribute_named_kid():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or request.args.get('email')
@@ -18772,7 +18786,7 @@ def admin_fix_karyn_spotcheck():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -18948,7 +18962,7 @@ def admin_fix_anne_spotcheck():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -19153,7 +19167,7 @@ def admin_fix_meg_spotcheck():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -19274,7 +19288,7 @@ def admin_fix_neha_spotcheck():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -19410,7 +19424,7 @@ def admin_grade_attr_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or request.args.get('email')
@@ -19682,7 +19696,7 @@ def admin_attribution_retro_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or request.args.get('email')
@@ -20053,7 +20067,7 @@ def admin_judge_dry_run():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -20361,7 +20375,7 @@ def admin_judge_dry_run_live():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -21081,7 +21095,7 @@ def admin_judge_replay_hidden_actions():
     ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -21423,7 +21437,7 @@ def admin_judge_golden_net():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -21505,7 +21519,7 @@ def admin_preview_reauth():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     to = (request.args.get('to') or request.args.get('email') or '').strip()
     if not to:
@@ -21545,7 +21559,7 @@ def admin_reauth_clear():
     Usage: POST /admin/reauth/clear?key=...&user=<email>"""
     admin_key = request.values.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.values.get('user') or request.values.get('email') or '').strip().lower()
     if not email:
@@ -21594,7 +21608,7 @@ def admin_reauth_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -21740,7 +21754,7 @@ def admin_account_status():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     emails_arg = (request.args.get('emails') or '').strip()
@@ -21806,7 +21820,7 @@ def admin_preview_drips():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -21883,7 +21897,7 @@ def admin_preview_trial_ending():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = (request.args.get('email') or '').strip()
@@ -21951,7 +21965,7 @@ def admin_feature_announce():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import lifecycle
@@ -22024,7 +22038,7 @@ def admin_crm_queue():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import lifecycle
@@ -22060,7 +22074,7 @@ def admin_lifecycle_send_welcome():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('email') or '').strip().lower()
@@ -22127,7 +22141,7 @@ def admin_preview_founder_checkin():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import lifecycle
@@ -22177,7 +22191,7 @@ def admin_preview_signup_confirmation():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = (request.args.get('email') or '').strip()
@@ -22217,7 +22231,7 @@ def admin_set_child_camp():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_email = (request.args.get('user_email') or '').strip().lower()
@@ -22252,7 +22266,7 @@ def admin_household_unpair():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     household_id = request.args.get('household_id', '')
@@ -22313,7 +22327,7 @@ def admin_household_merge():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     winner_uid = request.args.get('winner_user_id', '')
@@ -22409,7 +22423,7 @@ def admin_repair_orphaned_households():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -22467,7 +22481,7 @@ def admin_cleanup_orphaned_user_refs():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -22518,7 +22532,7 @@ def admin_lup_send_heads_up():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -22595,7 +22609,7 @@ def admin_send_mothers_day_referral():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -22656,7 +22670,7 @@ def admin_preview_email(template_key):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     sample_user_name = 'Sarah'
@@ -22825,7 +22839,7 @@ def admin_preview_saturday_recap():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -22910,7 +22924,7 @@ def admin_preview_saturday_recap_mock():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -23034,7 +23048,7 @@ def admin_preview_on_deck_digest():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = (request.args.get('email') or '').strip()
@@ -23245,7 +23259,7 @@ def admin_send_waitlist_launch():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     dry_run = request.args.get('dry_run', '').strip() in ('1', 'true', 'yes')
@@ -23489,7 +23503,7 @@ def admin_send_waitlist_postlaunch():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     dry_run = request.args.get('dry_run', '').strip() in ('1', 'true', 'yes')
@@ -23724,7 +23738,7 @@ def admin_preview_daily_digest_mock():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -23990,7 +24004,7 @@ def admin_survey_url():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = (request.args.get('email') or '').strip()
@@ -24040,7 +24054,7 @@ def admin_rollout_announce():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
@@ -24162,7 +24176,7 @@ def admin_survey_results():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import sqlite3 as _sqlite3
@@ -24281,7 +24295,7 @@ def admin_dedupe_timeline():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
@@ -24402,7 +24416,7 @@ def admin_weather_preview():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     target_email = (request.args.get('user') or '').strip()
     if not target_email:
@@ -24485,7 +24499,7 @@ def admin_weather_pilot():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import weather_line
     import school_location
@@ -24548,7 +24562,7 @@ def admin_weather_set_school_zip():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import school_location
     import weather_line
@@ -24581,7 +24595,7 @@ def admin_weather_set_zip():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     target_email = (request.args.get('user') or '').strip()
     if not target_email:
@@ -24625,7 +24639,7 @@ def admin_weather_mark_guess():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     raw = (request.args.get('user') or '').strip()
     if not raw:
@@ -24676,7 +24690,7 @@ def admin_carry_forward_replay():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     target_email = (request.args.get('user') or '').strip()
     if not target_email:
@@ -24721,7 +24735,7 @@ def admin_reminder_memory_replay():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     target_email = (request.args.get('user') or '').strip()
     if not target_email:
@@ -24769,7 +24783,7 @@ def admin_week_view_preview():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     target_email = (request.args.get('user') or '').strip()
     if not target_email:
@@ -24868,7 +24882,7 @@ def admin_oneshot_preview():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     target_email = (request.args.get('user') or '').strip()
@@ -25107,7 +25121,7 @@ def admin_image_effort_bench():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import image_effort_bench
@@ -25167,7 +25181,7 @@ def admin_prompt_cache_bench():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import prompt_cache_bench
@@ -25210,7 +25224,7 @@ def admin_letter_ledger():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import letter_ledger_engine as lle
@@ -25318,7 +25332,7 @@ list; every morning after that is one question — what changed.</p>
 def admin_letter_ledger_view():
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import letter_ledger_engine as lle
     name = os.path.basename(request.args.get('file') or '')
@@ -25340,7 +25354,7 @@ def admin_letter_ledger_run():
     claim, separate artifacts — runs alongside the gated shadow."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import letter_ledger_engine as lle
@@ -25463,7 +25477,7 @@ def admin_verified_reader():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import verified_reader_daily as vrd
     email = (request.args.get('user') or '').strip().lower()
@@ -25526,7 +25540,7 @@ def admin_oneshot_shadows():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import oneshot_digest
@@ -25633,7 +25647,7 @@ def _inert_html_response(body, status=200):
 def admin_oneshot_shadows_view():
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import oneshot_digest
     body = oneshot_digest.read_shadow_artifact(request.args.get('file'))
@@ -25649,7 +25663,7 @@ def admin_oneshot_shadows_run():
     admin key is the gate — so a missed morning can still be recovered."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import oneshot_digest
@@ -25731,7 +25745,7 @@ def admin_writer_bakeoff():
     Claude to read."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import oneshot_digest
@@ -25844,7 +25858,7 @@ def admin_writer_bakeoff_report():
     writes nothing, starts no bake-off run."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import oneshot_digest
     return jsonify(oneshot_digest.bakeoff_report_snapshot(
@@ -25866,7 +25880,7 @@ def admin_oneshot_deep_scan():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import oneshot_digest
@@ -25927,7 +25941,7 @@ def admin_oneshot_deep_scan():
 def _admin_key_or_404():
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     return None
 
@@ -26557,7 +26571,7 @@ def admin_send_reconnect():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -26591,7 +26605,7 @@ def admin_set_frequency():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = request.args.get('email', '').strip()
@@ -26655,7 +26669,7 @@ def admin_drips_skip_overdue():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = request.args.get('execute') == '1'
@@ -26705,7 +26719,7 @@ def admin_refresher_queue():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     # Target send: next Monday 10:00 in each user's local TZ.
@@ -26788,7 +26802,7 @@ def admin_user_drips():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -26813,7 +26827,7 @@ def debug_scheduler():
     """Show scheduler state and user digest schedules. Requires admin key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     info = {}
@@ -27082,7 +27096,7 @@ def admin_judge_shadow_report():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         days = max(1, min(int(request.args.get('days', 30)), 90))
@@ -27149,7 +27163,7 @@ def admin_scheduler_reload():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     sched = getattr(app, '_scheduler', None)
@@ -27188,7 +27202,7 @@ def admin_watchdog_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     result = run_watchdog_sweep()
     return {'status': 'ok', **result}
@@ -27199,7 +27213,7 @@ def debug_check():
     """Check if key dependencies are available. Requires admin key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     checks = {}
     try:
@@ -27410,7 +27424,7 @@ def admin_social_log():
     """
     admin_key = request.args.get('key', '') or request.form.get('admin_key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     channel = (request.form.get('channel') or '').strip().lower()
@@ -27443,7 +27457,7 @@ def admin_social_log():
 def admin_social_delete(post_id):
     admin_key = request.args.get('key', '') or request.form.get('admin_key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     try:
@@ -27479,7 +27493,7 @@ def admin_inbox_search():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_param = (request.args.get('email') or '').strip().lower()
@@ -27627,7 +27641,7 @@ def admin_magazine_readiness():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -27758,7 +27772,7 @@ def admin_redesign_preview():
     feedback."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     return render_template('admin_redesign_preview.html', admin_key=admin_key)
 
@@ -27768,7 +27782,7 @@ def admin_dashboard():
     """Clean admin dashboard showing all customers at a glance."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -28126,7 +28140,7 @@ def admin_spend_report():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -28657,7 +28671,7 @@ def admin_briefing_regenerate():
     """Generate a new briefing snapshot on demand, then bounce back to /admin."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         from briefing_generator import generate_briefing
@@ -28682,7 +28696,7 @@ def admin_blog_draft_next():
     """
     admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     legacy = (request.args.get('legacy') or '').strip() in ('1', 'true', 'yes')
 
@@ -28699,7 +28713,7 @@ def admin_blog_job_status(job_id):
     """Read a background blog job. Restarted/lost jobs are never success."""
     admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     from blog_background_jobs import jobs
     result = jobs.get(job_id)
@@ -28724,7 +28738,7 @@ def admin_blog_publish():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     page_id = (request.values.get('page_id') or '').strip()
@@ -28762,7 +28776,7 @@ def admin_blog_publish_now():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
@@ -28802,7 +28816,7 @@ def admin_blog_debug():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         from notion_api import NotionClient
@@ -29002,7 +29016,7 @@ def admin_correct_event_title():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     # Hardcoded fixes. event_id -> (new_title, new_child_name, reason).
@@ -29113,7 +29127,7 @@ def admin_sender_signals_backfill_flagged():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
@@ -29336,7 +29350,7 @@ def admin_sender_signals_backfill():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_id = (request.args.get('user_id') or '').strip()
@@ -29535,7 +29549,7 @@ def admin_sender_bindings_aggregate():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_id_param = (request.args.get('user_id') or '').strip()
@@ -29740,7 +29754,7 @@ def admin_regression_checks():
     for the shared core logic."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -29773,7 +29787,7 @@ def admin_regression_checks_run_and_alert():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -29893,7 +29907,7 @@ def admin_production_log_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import production_log_audit as pla
@@ -29943,7 +29957,7 @@ def admin_board_tidy():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import board_tidy as _btd
@@ -29988,7 +30002,7 @@ def admin_board_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import board_sweep as _bsw
@@ -30065,7 +30079,7 @@ def admin_qa_spot_check():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     from datetime import datetime as _dt
@@ -30180,7 +30194,7 @@ def admin_letter_mistakes():
     wrong_action|unsupported_instruction, &days=N (max 60). Read-only."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import html as _h
     import business_report_trends as _brt
@@ -30242,7 +30256,7 @@ def admin_qa_findings():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -30298,7 +30312,7 @@ def admin_qa_repair():
     """Manage a source-proven repair after a builder has diagnosed its cause."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     payload = request.get_json(silent=True) or {}
     action = str(payload.get('action') or '').strip()
@@ -30363,7 +30377,7 @@ def admin_qa_morning_report():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     from business_report import build_business_report, send_business_report
@@ -30402,7 +30416,7 @@ def admin_digest_policy_gate():
     """Read or manually run the send-free nightly policy comparison."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         abort(404)
     import digest_policy_gate as gate
 
@@ -30469,7 +30483,7 @@ def admin_letter_standard():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import letter_standard_nightly as _lsn
     from datetime import date as _date, datetime as _dt, timedelta as _td
@@ -30515,7 +30529,7 @@ def admin_oneshot_qa():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     from oneshot_qa import build_oneshot_qa_report
@@ -30559,7 +30573,7 @@ def admin_dress_rehearsal():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import dress_rehearsal
@@ -30639,7 +30653,7 @@ def admin_coverage_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import coverage_sweep
@@ -30706,7 +30720,7 @@ def admin_left_out():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('user') or '').strip().lower()
     if not email or email == 'all':
@@ -30758,7 +30772,7 @@ def admin_forget_processed_emails():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -30884,7 +30898,7 @@ def admin_reattribute_all_users():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -31062,7 +31076,7 @@ def admin_date_reconcile():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -31198,7 +31212,7 @@ def admin_collapse_overextraction():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
@@ -31367,7 +31381,7 @@ def admin_reattribute_existing():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -31770,7 +31784,7 @@ def admin_grade_advance_batch():
     holds the emails (lets the founder verify the DB effect before the send)."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
@@ -31955,7 +31969,7 @@ def admin_fall_check_email():
     ambiguous request must never send)."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
@@ -32163,7 +32177,7 @@ def admin_backfill_school_wide():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_id = (request.args.get('user_id') or '').strip()
@@ -32290,7 +32304,7 @@ def admin_regression_check_drilldown():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     page_id = (request.args.get('page_id') or '').strip()
@@ -32593,7 +32607,7 @@ def admin_blog_publish_reminders():
     """
     admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     def run():
         from blog_drafter import send_publish_reminders
@@ -32607,7 +32621,7 @@ def admin_blog_publish_reminders():
 def admin_waitlist_csv():
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     entries = db.get_all_waitlist()
@@ -32627,7 +32641,7 @@ def admin_waitlist_csv():
 def admin_waitlist_delete():
     admin_key = request.args.get('key', '') or request.form.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.form.get('email') or '').strip()
     if not email:
@@ -32642,7 +32656,7 @@ def admin_waitlist_clean():
     """Delete waitlist entries whose email fails the strict validation (scanner payloads, garbage)."""
     admin_key = request.args.get('key', '') or request.form.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     entries = db.get_all_waitlist()
@@ -32656,7 +32670,7 @@ def admin_waitlist_clean():
 def admin_customers_csv():
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     from billing import get_subscription_status
@@ -32712,7 +32726,7 @@ def admin_block_sender():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('email') or '').strip()
     block = (request.args.get('block') or '').strip().lower()
@@ -32746,7 +32760,7 @@ def admin_last_digest_html():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = (request.args.get('email') or '').strip()
@@ -32812,7 +32826,7 @@ def admin_correct_event_date():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('user') or '').strip()
     if not email:
@@ -32887,7 +32901,7 @@ def admin_event_search():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email_target = (request.args.get('email') or '').strip()
@@ -32972,7 +32986,7 @@ def admin_customer(email):
     """View a customer's account status, digest history, and config. Requires admin key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -33137,7 +33151,7 @@ def admin_delete_user(email):
     Add ?confirm=yes to actually delete (without it, shows what would be deleted)."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -33185,7 +33199,7 @@ def admin_dismiss_discovered(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -33221,7 +33235,7 @@ def admin_kid_profiles(email):
     existing kid_profile_signals pipeline before we build anything new."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email((email or '').strip())
@@ -33273,7 +33287,7 @@ def admin_stale_today_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     token = (request.args.get('token') or '').strip()
@@ -33387,7 +33401,7 @@ def admin_reconcile_preview():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     token = (request.args.get('token') or '').strip()
@@ -33471,7 +33485,7 @@ def admin_digest_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -33646,7 +33660,7 @@ def admin_delivery_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -33956,7 +33970,7 @@ def admin_recipient_delivery():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('email') or '').strip().lower()
@@ -34046,7 +34060,7 @@ def admin_account_pause():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('email') or '').strip().lower()
@@ -34121,7 +34135,7 @@ def admin_recipient_unsubscribe():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('email') or '').strip().lower()
@@ -34203,7 +34217,7 @@ def admin_inspect_emails():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -34379,7 +34393,7 @@ def admin_date_check_why():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     user_arg = (request.args.get('user') or '').strip()
     title = (request.args.get('title') or '').strip()
@@ -34452,7 +34466,7 @@ def admin_source_links():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -34945,7 +34959,7 @@ def admin_inspect_email_body():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user') or '').strip()
@@ -35045,7 +35059,7 @@ def admin_cohort_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sqlite3 as _sq
     import re as _re
@@ -35162,7 +35176,7 @@ def admin_marketing_audit():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -35270,7 +35284,7 @@ def admin_marketing_learn_run():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     store = getattr(app, '_marketing_learn_result', None)
@@ -35383,7 +35397,7 @@ def admin_marketing_learn_view():
     """Audit view of the learned_marketing_senders table."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     return {'rows': db.list_learned_marketing_senders(),
@@ -35395,7 +35409,7 @@ def admin_marketing_learn_clear():
     """Exonerate a domain (sticky): stop dropping it, never re-flag."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     domain = (request.args.get('domain') or '').strip().lower()
     if not domain:
@@ -35420,7 +35434,7 @@ def admin_marketing_learn_activate():
     activates the ones that are really marketing."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     domain = (request.args.get('domain') or '').strip().lower()
     if not domain:
@@ -35457,7 +35471,7 @@ def admin_household_schedule_drift():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import sqlite3
@@ -35560,7 +35574,7 @@ def admin_last_digest(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -35607,7 +35621,7 @@ def admin_camp_unhide_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     try:
@@ -35655,7 +35669,7 @@ def admin_civic_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import civic_content as _cc
     user_email = (request.args.get('user') or '').strip().lower()
@@ -35772,7 +35786,7 @@ def admin_retro_cleanup():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import retro_cleanup as _rc
     execute = (request.args.get('execute') or '').strip().lower() in (
@@ -35837,7 +35851,7 @@ def admin_clue_cleanup():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     raw = (request.args.get('user') or request.args.get('email') or '').strip().lower()
     if not raw:
@@ -36170,7 +36184,7 @@ def admin_door_kid_restamp():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     raw = (request.args.get('user') or request.args.get('email') or '').strip().lower()
     if not raw:
@@ -36250,7 +36264,7 @@ def admin_unhide_reason():
     admin_key = (request.headers.get('X-Admin-Key')
                  or request.args.get('key', ''))
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('user') or '').strip().lower()
     reason = (request.args.get('reason') or 'unproven').strip()
@@ -36335,7 +36349,7 @@ def admin_unhide_item():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     user_email = (request.args.get('user') or '').strip().lower()
     kind = (request.args.get('kind') or '').strip().lower()
@@ -36404,7 +36418,7 @@ def admin_edit_item():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     user_email = (request.args.get('user') or '').strip().lower()
     kind = (request.args.get('kind') or '').strip().lower()
@@ -36733,7 +36747,7 @@ def admin_grade_rescue_sweep():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import json as _json
     import sqlite3
@@ -37069,7 +37083,7 @@ def admin_hide_item():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     user_email = (request.args.get('user') or '').strip().lower()
     kind = (request.args.get('kind') or '').strip().lower()
@@ -37286,7 +37300,7 @@ def admin_unforge_keeps():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     if not _unforge_keeps_enabled():
         return {'error': 'not found'}, 404
@@ -37656,7 +37670,7 @@ def admin_review_wrong_date_orphans():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
@@ -37741,7 +37755,7 @@ def admin_preview_mode():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user_email = (request.args.get('user') or '').strip().lower()
@@ -37793,7 +37807,7 @@ def admin_detected_camps_restore():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     try:
@@ -37835,7 +37849,7 @@ def admin_detected_camps_cleanup():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     try:
@@ -37887,7 +37901,7 @@ def admin_camp_detection():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('user') or '').strip()
@@ -38008,7 +38022,7 @@ def admin_render_digest(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     # Quick read-only dump of the durable OPEN to-do list (the "89 actions"
@@ -38172,7 +38186,7 @@ def admin_todo_reasoning(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     store = getattr(app, '_todo_reasoning_result', None)
     if store is None:
@@ -38231,7 +38245,7 @@ def admin_cleanup_pending_events(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -38330,7 +38344,7 @@ def admin_cleanup_stale_jobs():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -38374,7 +38388,7 @@ def admin_add_child(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -38425,7 +38439,7 @@ def admin_grouping_preview():
       &min=4 cluster threshold ; &nodrop=1 raw pre-drop view (fast, no LLM)"""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     if request.args.get('poll'):
         return getattr(app, '_grouping_preview_result', None) or {'status': 'computing or not started'}
@@ -38508,7 +38522,7 @@ def admin_family_noise_preview(email):
     before trusting it live. Usage: /admin/family-noise-preview/<email>?key=..."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -38567,7 +38581,7 @@ def admin_family_noise_replay():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         days = max(1, min(90, int(request.args.get('days', '60'))))
@@ -38744,7 +38758,7 @@ def admin_retro_replay():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     if not _retro_replay_enabled():
         return {'error': 'not found'}, 404
@@ -38947,7 +38961,7 @@ def admin_membership_org_preview(email):
     Usage: /admin/membership-org-preview/<email>?key=..."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -38997,7 +39011,7 @@ def admin_membership_org_audit():
     (pure regex eval), no mutation, no send. /admin/membership-org-audit?key=..."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     import membership_org_filter as _mof
@@ -39058,7 +39072,7 @@ def admin_filter_debug(email):
     Optional &only=chuck to filter titles/senders by a substring."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -39157,7 +39171,7 @@ def admin_child_grades(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -39203,7 +39217,7 @@ def admin_set_child_grade(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -39355,7 +39369,7 @@ def admin_set_child_school(email):
 
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -39499,7 +39513,7 @@ def admin_set_grandfathered(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -39588,7 +39602,7 @@ def admin_grade_ask_cohort():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     rows = []
@@ -39642,7 +39656,7 @@ def admin_preview_grade_ask():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('email') or '').strip()
     if not email:
@@ -39683,7 +39697,7 @@ def admin_send_grade_ask():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('email') or '').strip()
     if not email:
@@ -39807,7 +39821,7 @@ def _admin_cleanup_token(user_id: str, name: str, status: str) -> str:
     at midnight UTC. SHA-256 truncated to 16 chars."""
     import hmac as _hmac
     import hashlib as _hashlib
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     today_iso = datetime.utcnow().strftime('%Y-%m-%d')
     payload = f"admin-cleanup:{user_id}:{name}:{status}:{today_iso}".encode('utf-8')
     return _hmac.new(secret, payload, _hashlib.sha256).hexdigest()[:16]
@@ -39845,7 +39859,7 @@ def admin_discovered_kids_cleanup():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     email = (request.args.get('email') or '').strip().lower()
@@ -40031,7 +40045,7 @@ def admin_list_learned_senders(email):
     (cache poisoning) — Alix can see what was learned and reset it."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -40058,7 +40072,7 @@ def admin_reset_learned_sender(email):
     this user. Use after a customer reports cache poisoning."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -40088,7 +40102,7 @@ def admin_list_pending_events(email):
     Use to find phantom event_ids before deleting them."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -40119,7 +40133,7 @@ def admin_cu_dump(email):
     which stage drops them. No send, no write."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -40171,7 +40185,7 @@ def admin_camp_augment_test(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     user = db.get_user_by_email(email)
@@ -40280,7 +40294,7 @@ def admin_cleanse_marketing(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         from attribution_rules import marketing_leak_drop
@@ -40401,7 +40415,7 @@ def admin_cleanse_sender(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     sender_sub = (request.args.get('sender', '') or '').strip().lower()
     if not sender_sub:
@@ -40489,7 +40503,7 @@ def admin_camp_cohort():
     No writes."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         days = int(request.args.get('days', '180'))
@@ -40540,7 +40554,7 @@ def admin_clean_pending_event(event_id):
     Logs the row before deletion for safety."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     with db._connection() as conn:
@@ -40573,7 +40587,7 @@ def admin_send_digest(email):
     admin_key = (request.headers.get('X-Admin-Key')
                  or request.args.get('key', ''))
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     # Refused BEFORE the job row and the provenance write, so a refusal
@@ -40738,7 +40752,7 @@ def admin_learned_senders(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -40775,7 +40789,7 @@ def admin_digest_gate_held():
     'alerted' rows excluded)."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import json
@@ -40818,7 +40832,7 @@ def admin_freeze_list():
     each sends. Also lists recently released ones for confirmation."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import first_letter_freeze as _flf
     db = Database()
@@ -40853,7 +40867,7 @@ def admin_freeze_view():
     """The exact stored HTML for one frozen letter — this is what sends."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     hold = db.get_held_digest(request.args.get('id'))
@@ -40892,7 +40906,7 @@ def admin_freeze_edit():
     are what the releaser sends; nothing re-renders after this."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     hold_id = request.form.get('id')
@@ -40969,7 +40983,7 @@ def admin_freeze_discard():
     admin_key = (request.headers.get('X-Admin-Key')
                  or request.args.get('key', ''))
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     hold_id = (request.form.get('id') or request.args.get('id') or '').strip()
     if not hold_id:
@@ -41242,7 +41256,7 @@ def admin_parked_review():
     kill switch). Read-only otherwise."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import parked_letter_review as _plr
     db = Database()
@@ -41328,7 +41342,7 @@ def admin_freeze_build():
     admin_key = (request.headers.get('X-Admin-Key')
                  or request.args.get('key', ''))
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     target = (request.args.get('user') or '').strip().lower()
@@ -41545,7 +41559,7 @@ def admin_digest_gate_release():
     marks the hold released. Linked from the gate's founder alert email."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import json
@@ -41654,7 +41668,7 @@ def admin_send_hold_list():
     age, timeout, and a one-click release URL. Fail-closed on the key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     db = Database()
     import digest_safety_gate as _digest_gate
@@ -42667,7 +42681,7 @@ def admin_initial_scan(email):
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     if request.args.get('sync'):
@@ -42769,7 +42783,7 @@ def admin_rescan_all():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -42845,7 +42859,7 @@ def admin_demo_funnel_preview():
     going live."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         briefing_num = int(request.args.get('b') or '1')
@@ -42878,7 +42892,7 @@ def admin_demo_funnel_test_send():
     doesn't pollute the funnel. Returns JSON with outcome."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         briefing_num = int(request.args.get('b') or '1')
@@ -42921,7 +42935,7 @@ def admin_demo_funnel():
     and shows the last 200 leads with status + click attribution."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -43069,7 +43083,7 @@ def admin_survey_stats():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import sqlite3
@@ -43135,7 +43149,7 @@ def admin_learned_senders_classifications():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -43171,7 +43185,7 @@ def admin_dismiss_signals_diagnostic():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -43209,7 +43223,7 @@ def admin_dismiss_forensics():
     thing reappears. No writes."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('email') or '').strip()
     q = (request.args.get('q') or '').strip()
@@ -43282,7 +43296,7 @@ def admin_learning_foundation_counts():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -43350,7 +43364,7 @@ def admin_lup_activity_type_distribution():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -43437,7 +43451,7 @@ def admin_lup_run_aggregator():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     import uuid as _uuid
@@ -43568,7 +43582,7 @@ def admin_notify():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     # Require JSON. Reject form-encoded probes so a leaked key plus a
@@ -43614,7 +43628,7 @@ def admin_lup_status():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -43732,7 +43746,7 @@ def admin_lup_backfill_taxonomy():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     execute = request.args.get('execute', '').strip() in ('1', 'true', 'yes')
@@ -44140,7 +44154,7 @@ def admin_todo_classify_undated():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     target_email = (request.args.get('user', '') or 'alixgrosbard@gmail.com').strip().lower()
@@ -44349,7 +44363,7 @@ def admin_backfill_parent_actionable():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     user_arg = (request.args.get('user', '') or 'alixgrosbard@gmail.com').strip()
@@ -44630,7 +44644,7 @@ def admin_multi_kid_bindings():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -44742,7 +44756,7 @@ def admin_resolve_classification():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     days_arg = request.args.get('days', '')
@@ -44770,7 +44784,7 @@ def admin_qc_status():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         from qc_quality_review import qc_enabled, qc_user_allowed, QC_ALLOWLIST, QC_MODEL
@@ -44817,7 +44831,7 @@ def admin_add_event():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     user_email = (request.args.get('user') or '').strip().lower()
     title = (request.args.get('title') or '').strip()[:300]
@@ -45086,7 +45100,7 @@ def admin_ledger_inspect():
     [&include_revoked=1]."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('user') or '').strip().lower()
     if not email:
@@ -45154,7 +45168,7 @@ def admin_ledger_seed():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
     email = (request.args.get('user') or '').strip().lower()
@@ -45220,7 +45234,7 @@ def admin_ledger_lookback():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     job = request.args.get('job', '')
@@ -45306,7 +45320,7 @@ def admin_ledger_revoke():
       /admin/ledger/revoke?key=...&id=<entry_id>[&reason=...][&execute=1]"""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     try:
         entry_id = int(request.args.get('id') or '')
@@ -47978,7 +47992,7 @@ def admin_flags():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     _TRUTHY = ('1', 'true', 'yes', 'on')
@@ -48055,7 +48069,7 @@ def admin_manifest_status():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     try:
@@ -48103,7 +48117,7 @@ def admin_health():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -48226,7 +48240,7 @@ def admin_digest_errors():
     """View recent digest errors across all users. Requires admin key."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     db = Database()
@@ -48405,7 +48419,7 @@ def class_chat_landing():
 def v2_preview():
     """Design mockup for feedback — not a working page. Admin-gated (fail-closed)."""
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or request.args.get('key', '') != expected_key:
+    if not expected_key or not _admin_key_matches(request.args.get('key', ''), expected_key):
         abort(404)
     return app.send_static_file('design-final-1.html')
 
@@ -48414,7 +48428,7 @@ def v2_preview():
 def v2b_preview():
     """Alt headline version for comparison. Admin-gated (fail-closed)."""
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or request.args.get('key', '') != expected_key:
+    if not expected_key or not _admin_key_matches(request.args.get('key', ''), expected_key):
         abort(404)
     return app.send_static_file('design-final-2.html')
 
@@ -48630,7 +48644,7 @@ def admin_calendar_connect_send():
     import calendar_connect as cc
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('email') or 'alixgrosbard@gmail.com').strip().lower()
     if not cc.calendar_connect_enabled(email):
@@ -49603,7 +49617,7 @@ def admin_camp_milestone_provenance():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
 
     who = (request.args.get('user') or '').strip().lower()
@@ -49736,7 +49750,7 @@ def admin_sms_status():
     Fail-closed on a missing/wrong ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_service
     st = sms_service.account_status()
@@ -49762,7 +49776,7 @@ def admin_sms_setup():
     ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_service
     execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
@@ -49783,7 +49797,7 @@ def admin_sms_release():
     release the configured live TWILIO_PHONE_NUMBER. Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_service
     number_sid = (request.args.get('sid') or '').strip()
@@ -49807,7 +49821,7 @@ def admin_sms_verify_submit():
     exact payload for founder review. Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_service
     execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
@@ -49831,7 +49845,7 @@ def admin_sms_verify_resubmit():
     rejection 30482). Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_service
     execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
@@ -49855,7 +49869,7 @@ def admin_sms_test():
     admin action. Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_service
     to = (request.args.get('to') or '').strip()
@@ -49883,7 +49897,7 @@ def admin_sms_moment_preview():
     Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_moments
     email = (request.args.get('user') or '').strip().lower()
@@ -49925,7 +49939,7 @@ def admin_back_to_school_preview_checkout():
     far by accident."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import uuid
     from billing import create_checkout_session
@@ -49961,7 +49975,7 @@ def admin_back_to_school_verify_coupon():
     IS the proof it worked."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import billing
     out = {}
@@ -50015,7 +50029,7 @@ def admin_first_digest_review_bench():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     email = (request.args.get('user') or '').strip().lower()
     if not email:
@@ -50127,7 +50141,7 @@ def admin_sms_extraction_bench():
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_extraction_bench
     email = (request.args.get('user') or '').strip().lower()
@@ -50153,7 +50167,7 @@ def admin_sms_debug_last():
     Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import json as _json
     db = Database()
@@ -50185,7 +50199,7 @@ def admin_sms_moment_backtest():
     claims nothing. Fail-closed on ADMIN_KEY."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
+    if not expected_key or not _admin_key_matches(admin_key, expected_key):
         return {'error': 'not found'}, 404
     import sms_moments
     email = (request.args.get('user') or '').strip().lower()

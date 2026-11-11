@@ -33,6 +33,7 @@ simply no line, the same fail-open weather_line.py already lives by
 everywhere else.
 """
 import os
+import signing_secret
 
 FLAG = 'WEATHER_CITY_DISPLAY'
 
@@ -140,8 +141,7 @@ BASE_URL = 'https://dailynest.io'
 def _change_sig(user_id):
     import hashlib
     import hmac
-    secret = os.environ.get(
-        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    secret = signing_secret.secret_key_bytes()
     payload = ('weather_zip:%s' % user_id).encode('utf-8')
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
 
