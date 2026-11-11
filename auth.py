@@ -80,6 +80,18 @@ def _stash_post_for_replay():
     """
     if request.method != 'POST':
         return
+    # Only a form that positively came from our own pages is worth replaying.
+    # A cross-site (or header-less) POST must not be saved and re-submitted
+    # from our origin with the parent's session after sign-in.
+    try:
+        import request_origin
+        if not request_origin.positively_same_site(
+                request.headers, request.host, request.method):
+            print(f"[Auth] not stashing POST {request.path}: not provably same-site")
+            return
+    except Exception as e:
+        print(f"[Auth] _stash_post_for_replay origin check failed (not stashing): {e}")
+        return
     try:
         # Capture form fields. multi=True preserves duplicate keys
         # (e.g. checkbox arrays). request.form may be empty for JSON

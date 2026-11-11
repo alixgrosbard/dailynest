@@ -935,7 +935,13 @@ def test_signed_release_link_sends_held_html_once(gate_client, monkeypatch):
     uid, hold_id, held_html = _held_for_signed(db)
 
     url = gate.signed_release_url('', hold_id, uid)
-    resp = client.get(url)
+    # A plain GET (a mail client pre-opening the link) only shows a confirm.
+    pre = client.get(url)
+    assert pre.status_code == 200
+    assert 'Release this held digest' in pre.get_data(as_text=True)
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+    resp = client.post(url)
     assert resp.status_code == 200
     assert 'Digest released and sent' in resp.get_data(as_text=True)
     assert [s['to'] for s in sends] == ['signed@example.com']
@@ -943,7 +949,7 @@ def test_signed_release_link_sends_held_html_once(gate_client, monkeypatch):
     assert db.get_held_digest(hold_id)['status'] == 'released'
 
     # Idempotent: a second click confirms but never re-sends.
-    resp2 = client.get(url)
+    resp2 = client.post(url)
     assert resp2.status_code == 200
     assert 'Already released' in resp2.get_data(as_text=True)
     assert len(sends) == 1
@@ -960,7 +966,7 @@ def test_signed_release_cannot_send_a_timed_advance_snapshot_early(
         '<html>future</html>', recipients='["advance2@example.com"]')
     url = gate.signed_release_url('', hold_id, uid)
 
-    response = client.get(url)
+    response = client.post(url)
 
     assert response.status_code == 409
     assert sends == []
@@ -999,7 +1005,7 @@ def test_signed_release_route_needs_no_admin_key(gate_client, monkeypatch):
     uid, hold_id, _html = _held_for_signed(db)
     url = gate.signed_release_url('', hold_id, uid)
     assert 'key=' not in url
-    resp = client.get(url + '&key=wrong')
+    resp = client.post(url + '&key=wrong')
     assert resp.status_code == 200
     assert len(sends) == 1
 

@@ -213,6 +213,25 @@ def _maintenance_mode_gate():
     return maintenance_mode.refusal_response(*refusal)
 
 
+# SAME_ORIGIN_FORMS (kill switch, unset = ON): a POST/PUT/PATCH/DELETE whose
+# Origin or Referer names another website is refused (request_origin.py).
+@app.before_request
+def _same_origin_forms_gate():
+    import request_origin
+    if request.method not in request_origin.UNSAFE_METHODS:
+        return None
+    if not request_origin.enabled() or request_origin.is_exempt_path(request.path):
+        return None
+    ok, _reason = request_origin.request_is_same_site(
+        request.headers, request.host, request.method)
+    if ok:
+        return None
+    o_host, r_host = request_origin.origin_hosts(request.headers)
+    print(f"[same-origin] refused {request.method} {request.path} "
+          f"origin_host={o_host} referer_host={r_host}")
+    return Response(request_origin.REFUSAL_TEXT, status=403, mimetype='text/plain')
+
+
 # ============ REMEMBER-ME COOKIE (Safari ITP mitigation) =====
 # Why: Flask's session cookie is signed but lives in the same browser
 # storage that Safari ITP evicts ~weekly for cross-site-OAuth-derived
@@ -4581,11 +4600,34 @@ def admin_gmail_renewals():
          'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'})
 
 
-@app.route('/fix-account')
+_FIX_ACCOUNT_CONFIRM = (
+    '<!DOCTYPE html><html><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<title>DailyNest</title></head>'
+    '<body style="margin:0;background:#FDF8F3;font-family:Nunito,sans-serif;color:#2A2A33">'
+    '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center">'
+    '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;margin-bottom:10px">'
+    'Reset your Google connection?</div>'
+    '<p style="font-size:15px;line-height:1.6">We will disconnect DailyNest from your Google '
+    'account and ask you to sign in and approve access again. Your kids and settings stay.</p>'
+    '<form method="POST" action="/fix-account">'
+    '<button type="submit" style="background:#4A7AE5;color:#fff;border:0;border-radius:100px;'
+    'padding:10px 22px;font-weight:700;font-size:15px">Yes, reset and reconnect</button></form>'
+    '</div></body></html>'
+)
+
+
+@app.route('/fix-account', methods=['GET', 'POST'])
 def fix_account():
     """One-click account fix: revokes Google access and sends user through fresh OAuth.
-    Can be shared as a link with users who have permission issues."""
+    Can be shared as a link with users who have permission issues.
+
+    GET with a session only shows a confirm page (a link prefetcher or a
+    stranger's page must never revoke anything); POST does the reset. A
+    visitor with no session has nothing to revoke, so GET behaves as before."""
     user_id = session.get('user_id')
+    if request.method == 'GET' and user_id:
+        return Response(_FIX_ACCOUNT_CONFIRM, mimetype='text/html')
     if user_id:
         # Try to revoke the existing token with Google
         try:
@@ -42369,9 +42411,12 @@ def _claim_and_release_held_digest(db, hold, recipients):
     return result
 
 
-@app.route('/digest-gate/release/<hold_id>')
+@app.route('/digest-gate/release/<hold_id>', methods=['GET', 'POST'])
 def digest_gate_release_signed(hold_id):
     """One-click release of a held digest from the founder alert email.
+
+    GET only shows a confirm button (a mail client that pre-opens links must
+    not send a letter); POST releases.
 
     NOT an admin route on purpose: the alert email must carry no ADMIN_KEY
     (that key was previously compromised via chat exposure — credentials
@@ -42382,7 +42427,7 @@ def digest_gate_release_signed(hold_id):
     click on an already-released hold confirms without re-sending."""
     import digest_safety_gate
 
-    token = (request.args.get('t') or '').strip()
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
     db = Database()
     hold = db.get_held_digest(hold_id)
     if not hold or not digest_safety_gate.verify_release_token(
@@ -42414,6 +42459,19 @@ def digest_gate_release_signed(hold_id):
     if not (hold.get('html') or '').strip():
         return _page('Nothing to release.',
                      'This hold has no saved digest to send.')
+
+    if request.method == 'GET':
+        from markupsafe import escape as _gesc
+        return _page(
+            'Release this held digest?',
+            'It will be sent to the family exactly as reviewed. '
+            'Nothing is sent by opening this page.'
+            f'<form method="POST" action="/digest-gate/release/{_gesc(hold_id)}" '
+            'style="margin-top:18px">'
+            f'<input type="hidden" name="t" value="{_gesc(token)}">'
+            '<button type="submit" style="background:#4A7AE5;color:#fff;border:0;'
+            'border-radius:100px;padding:10px 22px;font-weight:700;font-size:15px">'
+            'Yes, release and send</button></form>')
 
     try:
         import first_letter_freeze as _release_flf
@@ -47740,6 +47798,11 @@ _KNOWN_FLAGS = (
     # ON. Set 0 to stop the nightly run; /admin/board-tidy still reads dry.
     # SUNSET: permanent kill switch.
     ('BOARD_TIDY_ENABLED', 'killsw', None),
+    # 2026-11-11: refuse a form POST whose Origin/Referer is another website
+    # (request_origin.py). Unset = ON; 0 = off. SUNSET: permanent safety
+    # rule; retire the switch after two clean weeks with no real form
+    # refused in the logs.
+    ('SAME_ORIGIN_FORMS', 'killsw', None),
     # SCHEDULER_LEASE (2026-10-01, unset = ON, scheduler_lease.py): a
     # database lease picks which copy of the site runs the scheduler, so a
     # no-downtime deploy never runs two. 0 = the /tmp file lock alone.
