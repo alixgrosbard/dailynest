@@ -4041,11 +4041,12 @@ def test_set_and_clear_user_sms_optin(db):
     assert user_id not in {u['id'] for u in users}
 
 
-def test_set_user_sms_optin_clears_prior_optout(db):
+def test_set_user_sms_optin_keeps_prior_optout(db):
+    # A settings-form save must not undo a STOP; only a START text does.
     user_id = _make_user(db)
     db.add_sms_optout("+15551234567")
     db.set_user_sms_optin(user_id, "+15551234567")
-    assert db.is_phone_opted_out("+15551234567") is False
+    assert db.is_phone_opted_out("+15551234567") is True
 
 
 def test_set_user_sms_optin_missing_args(db):
