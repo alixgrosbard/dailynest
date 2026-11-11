@@ -180,7 +180,8 @@ def _shrink_for_ocr(image_bytes: bytes, content_type: str):
         return image_bytes, content_type
     try:
         from PIL import Image
-        Image.MAX_IMAGE_PIXELS = 40_000_000
+        import upload_limits as _ul
+        Image.MAX_IMAGE_PIXELS = _ul.MAX_IMAGE_PIXELS
     except Exception:
         return image_bytes, content_type
     try:

@@ -6,7 +6,8 @@ decoded pixels or unzipped XML. Check the declared size first, decode second.
 import io
 import zipfile
 
-MAX_IMAGE_PIXELS = 40_000_000
+# 64M covers a 48-megapixel phone photo with room to spare (8000x8000).
+MAX_IMAGE_PIXELS = 64_000_000
 MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_ZIP_ENTRIES = 5000
 
