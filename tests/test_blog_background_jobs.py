@@ -16,7 +16,7 @@ def client(monkeypatch):
     # Execute the actual routes without web_server's scheduler/boot side effects.
     source = Path('web_server.py').read_text()
     names = {'admin_blog_draft_next', 'admin_blog_publish_reminders',
-             'admin_blog_job_status'}
+             'admin_blog_job_status', '_admin_key_matches'}
     nodes = [n for n in ast.parse(source).body
              if isinstance(n, ast.FunctionDef) and n.name in names]
     app = Flask(__name__)

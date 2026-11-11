@@ -769,6 +769,7 @@ def test_manual_route_cannot_promise_execution(monkeypatch):
              'request': SimpleNamespace(args={'key': 'test-admin-key', 'run': '1',
                                              'execute': '1'}),
              'threading': SimpleNamespace(Thread=Thread)}
+    exec(_web_function('_admin_key_matches'), scope)
     exec(_web_function('admin_coverage_sweep'), scope)
     payload, status = scope['admin_coverage_sweep']()
     assert status == 200
