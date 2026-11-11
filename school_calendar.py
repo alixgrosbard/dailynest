@@ -2202,30 +2202,44 @@ def _rewrite_webcal(url):
     return u
 
 
+def _resolve_host(host):
+    """All addresses (v4 and v6) for host. Module-level so tests can patch."""
+    import net_safety
+    return net_safety.resolve_all(host)
+
+
 def _url_is_fetchable(url):
-    """Block SSRF: http(s) only, no localhost / private IPs."""
+    """Block SSRF: http(s) only, and every address the host resolves to
+    (v4 and v6, including v4-mapped) must be globally routable."""
+    import net_safety
     try:
         p = urlparse(url)
+        host = (p.hostname or '').lower()
     except Exception:
         return False
     if p.scheme not in ('http', 'https'):
         return False
-    host = (p.hostname or '').lower()
     if not host or host in ('localhost', '127.0.0.1', '::1', '0.0.0.0'):
         return False
-    if host.endswith('.local') or host.endswith('.internal'):
+    if host.endswith('.local') or host.endswith('.internal') \
+            or host.endswith('.localhost'):
         return False
-    if re.match(r'^\d+\.\d+\.\d+\.\d+$', host):
-        parts = [int(x) for x in host.split('.')]
-        if parts[0] == 10 or parts[0] == 127:
-            return False
-        if parts[0] == 192 and parts[1] == 168:
-            return False
-        if parts[0] == 172 and 16 <= parts[1] <= 31:
-            return False
-        if parts[0] == 169 and parts[1] == 254:
-            return False
-    return True
+    try:
+        import ipaddress
+        ipaddress.ip_address(host)
+        return net_safety.ip_is_global(host)
+    except ValueError:
+        pass
+    legacy = net_safety.legacy_ip_literal(host)
+    if legacy is not None:
+        return net_safety.ip_is_global(legacy)
+    try:
+        addrs = _resolve_host(host)
+    except Exception:
+        return False
+    if not addrs:
+        return False
+    return all(net_safety.ip_is_global(a) for a in addrs)
 
 
 def parse_ics(text):
@@ -2357,29 +2371,59 @@ def fetch_ics(url, http_get=None):
         body=body)
 
 
+FETCH_MAX_REDIRECTS = 5
+FETCH_TOTAL_SECONDS = 30.0
+
+
 def _default_http_get(url, timeout=FETCH_TIMEOUT_SEC):
+    """GET with SSRF checks on every hop: redirects are followed by hand
+    (max 5), each target re-checked, one wall-clock budget across hops
+    and body chunks."""
     import requests
-    resp = requests.get(
-        url,
-        timeout=timeout,
-        headers={'User-Agent': 'DailyNest/1.0 (+https://dailynest.io)'},
-        allow_redirects=True,
-        stream=True,
-    )
-    ctype = (resp.headers.get('Content-Type') or '').split(';')[0].strip()
-    if resp.status_code >= 400:
-        return '', ctype, 'http_%s' % resp.status_code
-    chunks = []
-    total = 0
-    for chunk in resp.iter_content(chunk_size=65536):
-        if not chunk:
-            continue
-        total += len(chunk)
-        if total > FETCH_MAX_BYTES:
-            return '', ctype, 'too_large'
-        chunks.append(chunk)
-    body = b''.join(chunks).decode('utf-8', 'replace')
-    return body, ctype, ''
+    until = time.monotonic() + FETCH_TOTAL_SECONDS
+    current = url
+    for _hop in range(FETCH_MAX_REDIRECTS + 1):
+        if not _url_is_fetchable(current):
+            return '', '', 'url_refused'
+        left = until - time.monotonic()
+        if left <= 0:
+            return '', '', 'fetch_deadline'
+        resp = requests.get(
+            current,
+            timeout=min(timeout, left),
+            headers={'User-Agent': 'DailyNest/1.0 (+https://dailynest.io)'},
+            allow_redirects=False,
+            stream=True,
+        )
+        try:
+            ctype = (resp.headers.get('Content-Type') or '').split(';')[0].strip()
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = resp.headers.get('Location')
+                if not loc:
+                    return '', ctype, 'redirect_no_location'
+                current = urljoin(current, loc)
+                continue
+            if resp.status_code >= 400:
+                return '', ctype, 'http_%s' % resp.status_code
+            chunks = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if time.monotonic() > until:
+                    return '', ctype, 'fetch_deadline'
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > FETCH_MAX_BYTES:
+                    return '', ctype, 'too_large'
+                chunks.append(chunk)
+            body = b''.join(chunks).decode('utf-8', 'replace')
+            return body, ctype, ''
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+    return '', '', 'too_many_redirects'
 
 
 def site_probe_urls(domain):
@@ -2477,7 +2521,8 @@ def remember_lines(db, user_id, today_iso, school_label=None):
     return lines
 
 
-def refresh_for_user(db, user_id, http_get=None, as_of=None):
+def refresh_for_user(db, user_id, http_get=None, as_of=None,
+                     budget_seconds=60.0):
     """Fetch stale active feeds for this user's schools. Non-fatal.
 
     Records added/removed/moved rows against the prior stored set
@@ -2498,7 +2543,13 @@ def refresh_for_user(db, user_id, http_get=None, as_of=None):
         except ValueError:
             pass
     cutoff = clock - timedelta(days=REFRESH_AFTER_DAYS)
+    budget_until = time.monotonic() + float(budget_seconds)
     for cal in cals:
+        if time.monotonic() > budget_until:
+            # One slow feed must not stall the letter; stored data stays.
+            skipped += 1
+            print('[school-calendar] refresh budget spent; keeping stored data')
+            continue
         if (cal.get('status') or '') != 'active':
             skipped += 1
             continue

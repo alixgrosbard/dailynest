@@ -888,3 +888,28 @@ if PG_SUITE_URL:
         _pg_suite_reset()
         yield
         _pg_suite_drop_clones()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_dns_for_outbound_guards(monkeypatch, request):
+    """The SSRF guards resolve hostnames. Tests use made-up names with
+    injected fetchers, so resolve every non-IP-literal name to a public
+    address instead of touching real DNS. Tests that exercise the guard
+    patch `school_calendar._resolve_host` / `link_fetcher._resolve_all`
+    themselves (their patch lands after this one), or opt out with
+    @pytest.mark.real_resolver."""
+    if request.node.get_closest_marker('real_resolver'):
+        yield
+        return
+    import net_safety
+    real = net_safety.resolve_all
+    import ipaddress as _ip
+
+    def fake(host):
+        try:
+            _ip.ip_address(host)
+            return [host]
+        except ValueError:
+            return ['93.184.216.34']
+    monkeypatch.setattr(net_safety, 'resolve_all', fake)
+    yield
