@@ -88,12 +88,12 @@ def build_gmail_renewal_outreach_email(user_id: str, stage: int,
         lead = ("Google may email you about a six month check-in for DailyNest's "
                 "Gmail access. If Google's access lapses, your DailyNest emails stop.")
     elif stage == 2:
-        subject = f"Still need your OK for {possessive} DailyNest emails"
+        subject = _one_line(f"Still need your OK for {possessive} DailyNest emails")
         preview = "Renew DailyNest's Gmail access with Google"
         lead = ("Google's deadline to renew DailyNest's Gmail access is coming up. "
                 "If it lapses, your DailyNest emails stop.")
     else:
-        subject = f"Last reminder: {possessive} DailyNest emails could stop soon"
+        subject = _one_line(f"Last reminder: {possessive} DailyNest emails could stop soon")
         preview = "Renew DailyNest's Gmail access with Google"
         lead = ("Last reminder: renew DailyNest's Gmail access with Google before "
                 "it ends. If it lapses, your DailyNest emails stop.")
@@ -778,13 +778,16 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
     )
 
     display_name = inviter_name or inviter_email
-    subject = f"{display_name} added you to their DailyNest briefing"
+    # Person-typed: a subject must not carry line breaks, and every HTML use
+    # below goes through safe_name.
+    subject = _one_line(f"{display_name} added you to their DailyNest briefing")
+    safe_name = html_lib.escape(str(display_name))
 
     headline = (
         "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
         "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
         "margin:0 0 22px 0;\">"
-        f"{display_name} added you. "
+        f"{safe_name} added you. "
         "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
         "You're in the loop.</em>"
         "</h1>"
@@ -793,7 +796,7 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
     content = (
         headline
         + _para(
-            f"{display_name} uses DailyNest to turn the family's school, "
+            f"{safe_name} uses DailyNest to turn the family's school, "
             "sports, and activity emails into one calm daily briefing."
         )
         + _para(
@@ -860,13 +863,15 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
     greeting_name = partner_first_name or "there"
     pair_url = f"{base_url.rstrip('/')}/pair/{token}"
 
-    subject = f"{display_name} added you to their DailyNest household."
+    subject = _one_line(f"{display_name} added you to their DailyNest household.")
+    safe_name = html_lib.escape(str(display_name))
+    safe_greeting = html_lib.escape(str(greeting_name))
 
     headline = (
         "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
         "font-size:36px;line-height:1.12;letter-spacing:-0.7px;color:#E8726A;"
         "margin:0 0 22px 0;\">"
-        f"{display_name} added you to their "
+        f"{safe_name} added you to their "
         "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
         "DailyNest household.</em>"
         "</h1>"
@@ -881,9 +886,9 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
 
     content = (
         headline
-        + _greeting_block(f"Hi {greeting_name},")
+        + _greeting_block(f"Hi {safe_greeting},")
         + _para(
-            f"{display_name} uses DailyNest to keep on top of kid emails. "
+            f"{safe_name} uses DailyNest to keep on top of kid emails. "
             "School, activities, appointments. Pickup changes, "
             "picture days, permission slips, soccer schedules. They added "
             "you so DailyNest can include your inbox too. You'll both get "
@@ -924,7 +929,7 @@ def _build_rescue_v2_html(
     email_service module stays self-contained.
     """
     base_url = 'https://dailynest.io'
-    safe_first = first_name or 'there'
+    safe_first = html_lib.escape(first_name or 'there')
 
     preview_card = """
         <div style="font-family:Nunito,-apple-system,sans-serif;font-size:14px;line-height:1.55;color:#1a1a1f;">
@@ -1427,7 +1432,7 @@ def _build_trial_ending_html(first_name: str, eyebrow: str, headline_lead: str,
     footer); no synthetic preview card, because by day 26 she has seen the
     real thing about two dozen times."""
     base_url = 'https://dailynest.io'
-    safe_first = first_name or 'there'
+    safe_first = html_lib.escape(first_name or 'there')
     body_html = ''.join(
         f"""
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 20px 0;font-weight:400;">
@@ -1864,7 +1869,7 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
          "landed gets missed."),
     ]
     headline_lead = "That's everything," if safe_first else "That's everything."
-    headline_em = f"{safe_first}." if safe_first else ''
+    headline_em = f"{html_lib.escape(safe_first)}." if safe_first else ''
     reply_line = None
     # FIRST_DIGEST_ON_SCHEDULE_ENABLED (first-touch redesign, 2026-08-04):
     # under the on-schedule flow "within the hour" is a false promise — the
@@ -2022,7 +2027,7 @@ def build_quiet_start_email(first_name: str, time_label: str,
             eyebrow='Your first briefing',
             headline_lead=("Nothing needs you yet," if safe_first
                            else "Nothing needs you yet."),
-            headline_em=(f"{safe_first}." if safe_first else ''),
+            headline_em=(f"{html_lib.escape(safe_first)}." if safe_first else ''),
             paragraphs=paragraphs,
         ),
         'text_body': (
@@ -2525,6 +2530,11 @@ def _fall_check_subject(kid_lines) -> str:
     return f"The school email avalanche is coming. Quick check on {joined} info."
 
 
+def _one_line(value) -> str:
+    """A header value with no CR/LF (subjects built from person-typed names)."""
+    return re.sub(r'[\r\n]+', ' ', str(value or '')).strip()
+
+
 def _esc(s: str) -> str:
     """Minimal HTML escaping for the kid sentences (names/schools are
     user-supplied)."""
@@ -2557,7 +2567,7 @@ def _build_grade_advance_html(first_name: str, kid_block_html: str,
     when True, the fixed-position button at the bottom is omitted, so a
     caller can place its own CTA earlier inside extras_html instead."""
     base_url = 'https://dailynest.io'
-    safe_first = first_name or 'there'
+    safe_first = html_lib.escape(first_name or 'there')
     closing_line = closing_line or \
         "If anything's off, just reply to this email or fix it in Settings."
     cta_label = cta_label or 'Open Settings &rarr;'
@@ -3100,7 +3110,7 @@ def _build_winback_v2_html(first_name: str) -> str:
     """
     from drip_emails import _branded_shell, _greeting_block, _para, _signoff_alix
 
-    safe_first = first_name or 'there'
+    safe_first = html_lib.escape(first_name or 'there')
     content = (
         _greeting_block(f"Hi {safe_first},")
         + _para(
@@ -3188,7 +3198,7 @@ def _build_mothers_day_referral_v2_html(first_name: str, referral_url: str) -> s
     ?ref=<sender_user_id> for attribution.
     """
     base_url = 'https://dailynest.io'
-    safe_first = first_name or 'there'
+    safe_first = html_lib.escape(first_name or 'there')
 
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -3338,7 +3348,7 @@ def _build_lup_announcement_v2_html(first_name: str) -> str:
     slot shows what the actual in-digest activation footer will look like
     so they recognize it when it appears."""
     base_url = 'https://dailynest.io'
-    safe_first = first_name or 'there'
+    safe_first = html_lib.escape(first_name or 'there')
     settings_url = f"{base_url}/settings/learning"
 
     # Mock the real activation footer. Style mirrors
@@ -3520,7 +3530,7 @@ def _build_household_announcement_html(user, household):
 
     content = (
         headline
-        + _greeting_block(f"Hi {first_name},")
+        + _greeting_block(f"Hi {html_lib.escape(first_name)},")
         + _para(
             "If you and your partner both get kid emails. School, activities, "
             "appointments, pickup changes, soccer schedules, picture day reminders. "
@@ -3568,7 +3578,7 @@ def build_sms_beta_announcement_html(user):
     content = (
         f'<span style="display:none;max-height:0;overflow:hidden;">'
         f'{SMS_BETA_PREHEADER}</span>'
-        + _greeting_block(f"Hi {first_name},")
+        + _greeting_block(f"Hi {html_lib.escape(first_name)},")
         + _para(
             "While school emails have slowed down, we've been rebuilding "
             "DailyNest and adding new features to help you keep track of "
@@ -3628,7 +3638,7 @@ def build_summer_camp_email(user):
     unsub_url = signed_unsubscribe_url(user.get('id', ''))
 
     content = (
-        _greeting_block(f"Hi {first_name},")
+        _greeting_block(f"Hi {html_lib.escape(first_name)},")
         + _para(
             "Camp season's kicking off, and your inbox is about to fill up with "
             "schedules, packing lists, and forms."
@@ -3971,7 +3981,7 @@ def build_gmail_connected_email(first_name: str, connected_email: str):
         first_briefing_line = "Your first briefing is on its way."
     paragraphs = [
         f"Hi {safe_first},",
-        f"<strong>{connected_email}</strong> is now connected to your DailyNest "
+        f"<strong>{html_lib.escape(str(connected_email or ''))}</strong> is now connected to your DailyNest "
         f"account. {first_briefing_line}",
         ("If that wasn't you, disconnect it from your settings and email "
          "support@dailynest.io. We'll sort it out."),

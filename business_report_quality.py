@@ -21,7 +21,7 @@ import time
 import base64
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 import db_portable
@@ -545,7 +545,7 @@ def _live_source(db, owner, source_id, mailbox, timeout=15.0):
             return None
         remaining = max(0.1, min(30.0, float(timeout) - (time.monotonic() - started)))
         response = requests.get(
-            f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{source_id}",
+            f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{quote(str(source_id), safe='')}",
             params={"format": "full"},
             headers={"Authorization": f"Bearer {token}"}, timeout=remaining)
         if getattr(response, "status_code", 0) != 200:

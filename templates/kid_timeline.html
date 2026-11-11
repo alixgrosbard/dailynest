@@ -297,7 +297,7 @@
     {% if kid_profile and kid_profile.current_teacher %}{% set _ = parts.append(kid_profile.current_teacher) %}{% endif %}
     {% if kid_profile and kid_profile.current_classroom %}{% set _ = parts.append(kid_profile.current_classroom) %}{% endif %}
     {% if parts %}
-    <p class="kt-meta">{{ parts|join(' &middot; ')|safe }}</p>
+    <p class="kt-meta">{{ parts|join(' · ') }}</p>
     {% else %}
     <p class="kt-meta kt-meta-empty">We're still learning about {{ kid.name.split()[0] }}. School and teacher will appear here as they're mentioned in emails.</p>
     {% endif %}
