@@ -74,6 +74,8 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 # could not be recognized when they next loaded dailynest.io — the
 # session cookie was scoped to the originating host.
 app.config['SESSION_COOKIE_DOMAIN'] = '.dailynest.io'
+# Refuse any request body over 50 MB before it is read into memory.
+app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
 
 # Handle reverse proxy (Render terminates TLS, Flask sees http://)
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -48255,6 +48257,13 @@ def blog_post(slug):
     dt = datetime.strptime(post['date'], '%Y-%m-%d')
     post['date_formatted'] = dt.strftime('%B %-d, %Y')
     return render_template('blog_post.html', post=post, reading_time=reading_time)
+
+
+@app.errorhandler(413)
+def request_too_large(e):
+    """Plain, calm answer for a body over MAX_CONTENT_LENGTH."""
+    return ("That file is too big for us to take. Please try a smaller one.",
+            413, {'Content-Type': 'text/plain; charset=utf-8'})
 
 
 @app.errorhandler(500)

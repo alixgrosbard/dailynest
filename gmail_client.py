@@ -1044,9 +1044,16 @@ class GmailClient:
                     result['errored'] += 1
                     continue
                 pdf_bytes = base64.urlsafe_b64decode(data)
+                if len(pdf_bytes) > self._PDF_MAX_BYTES:
+                    fname = part.get('filename') or 'attachment.pdf'
+                    print(f"[Gmail] skipped PDF {fname}: {len(pdf_bytes)} bytes "
+                          f"is over the {self._PDF_MAX_BYTES} byte cap")
+                    result['empty'] += 1
+                    result['empty_filenames'].append(fname)
+                    continue
                 reader = PdfReader(io.BytesIO(pdf_bytes))
                 pages_text = []
-                for page in reader.pages:
+                for page in list(reader.pages)[:self._PDF_MAX_PAGES]:
                     try:
                         t = page.extract_text() or ''
                     except Exception:
@@ -1102,6 +1109,8 @@ class GmailClient:
     # generous for a real school calendar and still bound the cost of a
     # pathological 200-page attachment.
     _PDF_OCR_MAX_PAGES = 6
+    _PDF_MAX_BYTES = 15 * 1024 * 1024
+    _PDF_MAX_PAGES = 40
     _PDF_OCR_MAX_IMAGES = 8
     # A full page scan is hundreds of pixels on a side. Anything smaller is a
     # crest or a signature, and OCRing it buys nothing.
@@ -1164,6 +1173,9 @@ class GmailClient:
                 try:
                     raw = getattr(embedded, 'data', None) or b''
                     if not raw:
+                        continue
+                    import upload_limits
+                    if upload_limits.image_too_big(raw):
                         continue
                     try:
                         pil = Image.open(_io.BytesIO(raw))
@@ -1329,6 +1341,9 @@ class GmailClient:
                 if not data:
                     continue
                 raw = base64.urlsafe_b64decode(data)
+                import upload_limits
+                if upload_limits.zip_too_big(raw, part.get('filename') or 'docx'):
+                    continue
                 doc = Document(io.BytesIO(raw))
                 paragraphs = [p.text for p in doc.paragraphs if p.text]
                 # Tables — flatten as 'col1 | col2 | col3' per row
@@ -1386,6 +1401,9 @@ class GmailClient:
                 if not data:
                     continue
                 raw = base64.urlsafe_b64decode(data)
+                import upload_limits
+                if upload_limits.zip_too_big(raw, part.get('filename') or 'xlsx'):
+                    continue
                 wb = load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
                 sheet_chunks = []
                 for ws in wb.worksheets:
@@ -1525,6 +1543,11 @@ class GmailClient:
             import pytesseract
             from PIL import Image
             import io as _io
+            import upload_limits
+            if upload_limits.image_too_big(raw):
+                print("[Gmail] image declares too many pixels; skipped OCR")
+                return sms_media.OcrOutcome(sms_media.STATUS_NO_TEXT,
+                                            reason='image_too_large')
             img = Image.open(_io.BytesIO(raw))
             text = (pytesseract.image_to_string(img) or '').strip()
             if text:

@@ -122,6 +122,7 @@ def test_live_lookup_worker_preserves_all_dates_and_parent_stores_them(tmp_path,
         (day, day, day) for day in range(12, 24)) + 'END:VCALENDAR\n'
     command = [sys.executable, '-c',
                'import school_calendar as sc; '
+               'sc._resolve_host=lambda h: ["93.184.216.34"]; '
                'sc._default_http_get=lambda url, **kw: (%r,"text/calendar",""); '
                'sc._discovery_worker()' % feed]
     run = sc._run_discovery_process
