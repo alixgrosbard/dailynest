@@ -252,6 +252,9 @@ class TestPairEmailMatch:
             with pytest.raises(ValueError) as e:
                 auth._handle_pair_callback(inv['token'], info, self._creds())
         msg = str(e.value)
+        # ConnectRefused, so the sign-in route shows this message instead of
+        # the generic "Login failed".
+        assert isinstance(e.value, auth.ConnectRefused)
         assert 'j***@gmail.com' in msg and 'jane' not in msg
         assert '—' not in msg
         assert d.get_user_by_email('mallory@gmail.com') is None

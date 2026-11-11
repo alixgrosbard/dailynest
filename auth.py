@@ -950,10 +950,11 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
 
     # The invite belongs to the address it was sent to. A forwarded link must
     # not let a different Google account join the family. Refuse before
-    # anything is written.
+    # anything is written. ConnectRefused (a ValueError) so the sign-in route
+    # shows this message instead of the generic "Login failed".
     invited_email = invite.get('partner_email')
     if _normalize_invite_email(invited_email) != _normalize_invite_email(partner_email):
-        raise ValueError(
+        raise ConnectRefused(
             f"This invite was sent to {_mask_invite_email(invited_email)}. "
             "Sign in with that Google account, or ask them to send a new invite.")
 
