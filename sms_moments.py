@@ -24,6 +24,7 @@ This module is the ONLY code path that sends moment texts. The digest
 catch-up / rescue paths must never import it.
 """
 
+import html as _html_mod
 import json
 import os
 import re
@@ -929,6 +930,10 @@ def _daily_recap_lock_id(db) -> str:
     return FOUNDER_RECAP_USER
 
 
+def _html_esc(value) -> str:
+    return _html_mod.escape(str(value if value is not None else ''), quote=True)
+
+
 def _report_shows_text(ev: dict) -> bool:
     """True when the recap prints this user's text instead of a silent
     night. `would_send` alone is not that question: a user whose text has
@@ -945,21 +950,21 @@ def _report_shows_text(ev: dict) -> bool:
 def _morning_report_html(ev: dict) -> str:
     if _report_shows_text(ev):
         items_rows = ''.join(
-            f"<li>{i['kind'].replace('_', ' ')}: {i['text']}"
-            f"{' (' + _kid_phrase(i['kid']) + ')' if _kid_phrase(i['kid']) else ''}</li>"
+            f"<li>{_html_esc(str(i['kind']).replace('_', ' '))}: {_html_esc(str(i['text']))}"
+            f"{' (' + _html_esc(_kid_phrase(i['kid'])) + ')' if _kid_phrase(i['kid']) else ''}</li>"
             for i in ev['items'])
         return (
             f"<p><strong>Tonight's text (around 8pm):</strong></p>"
             f"<p style=\"font-size:16px;background:#f6f6f6;padding:12px;"
-            f"border-radius:8px;\">{ev['body']}</p>"
-            f"<p>Qualifying items for {ev.get('tomorrow', 'tomorrow')}:</p>"
+            f"border-radius:8px;\">{_html_esc(str(ev['body']))}</p>"
+            f"<p>Qualifying items for {_html_esc(str(ev.get('tomorrow', 'tomorrow')))}:</p>"
             f"<ul>{items_rows}</ul>"
             f"<p>If any of this is wrong (kid, day, item), that's a pilot "
             f"finding — flag it before tonight.</p>")
     return (
         f"<p><strong>Silent night.</strong> No prep-style item for "
-        f"{ev.get('tomorrow', 'tomorrow')} qualified "
-        f"(reason: {ev['skip_reason']}). No text will send tonight. "
+        f"{_html_esc(str(ev.get('tomorrow', 'tomorrow')))} qualified "
+        f"(reason: {_html_esc(str(ev['skip_reason']))}). No text will send tonight. "
         f"If your digest DOES show something prep-worthy for tomorrow, "
         f"that's a missed-qualifier pilot finding.</p>")
 
@@ -1071,7 +1076,7 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
 
         queued = len(reportable)
         sections = ''.join(
-            f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
+            f"<h3 style=\"margin:18px 0 6px;\">{_html_esc(str(u.get('email') or ''))}</h3>"
             + _morning_report_html(ev)
             for u, ev in reportable)
         subject = (f"Review {queued} SMS draft"

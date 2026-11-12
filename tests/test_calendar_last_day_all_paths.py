@@ -87,12 +87,19 @@ def test_track_endpoint_redirect_keeps_the_last_day(client, temp_db):
     assert _dates_param(r.headers['Location']) == '20261102/20261107'
 
 
+@pytest.fixture(autouse=True)
+def _feed_secret(monkeypatch):
+    # The feed link now needs a per-account token derived from SECRET_KEY.
+    monkeypatch.setenv('SECRET_KEY', 'test-feed-secret')
+
+
 def _feed_lines(client, temp_db, **event):
     uid = temp_db.create_user(f'{uuid.uuid4().hex[:8]}@x.com',
                               f'g-{uuid.uuid4().hex[:8]}', 'Feed')
     temp_db.add_pending_event(str(uuid.uuid4()), event.pop('title', 'Camp'),
                               event.pop('start'), user_id=uid, **event)
-    r = client.get(f'/calendar/{uid}/feed.ics')
+    from web_server import _calendar_feed_token
+    r = client.get(f'/calendar/{uid}/feed.ics?t={_calendar_feed_token(uid)}')
     assert r.status_code == 200
     return r.get_data(as_text=True).splitlines()
 

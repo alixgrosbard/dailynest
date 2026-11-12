@@ -26,6 +26,7 @@ gone out; then delete the old sectioned renderer and the switch together.
 """
 
 from __future__ import annotations
+import signing_secret
 
 import hashlib
 import hmac
@@ -76,7 +77,7 @@ def _esc(value: Any) -> str:
 # ---------------------------------------------------------------------------
 
 def _secret() -> bytes:
-    return (os.environ.get("SECRET_KEY") or "dev-secret-key-change-in-prod").encode("utf-8")
+    return signing_secret.secret_key_bytes()
 
 
 def sign(report_date: str, pid: str, action: str, n: int = 0) -> str:

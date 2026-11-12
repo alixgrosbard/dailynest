@@ -80,6 +80,18 @@ def _stash_post_for_replay():
     """
     if request.method != 'POST':
         return
+    # Only a form that positively came from our own pages is worth replaying.
+    # A cross-site (or header-less) POST must not be saved and re-submitted
+    # from our origin with the parent's session after sign-in.
+    try:
+        import request_origin
+        if not request_origin.positively_same_site(
+                request.headers, request.host, request.method):
+            print(f"[Auth] not stashing POST {request.path}: not provably same-site")
+            return
+    except Exception as e:
+        print(f"[Auth] _stash_post_for_replay origin check failed (not stashing): {e}")
+        return
     try:
         # Capture form fields. multi=True preserves duplicate keys
         # (e.g. checkbox arrays). request.form may be empty for JSON
@@ -886,6 +898,26 @@ def get_user_credentials(user_id: str = None,
     return token_manager.get_credentials(user_id)
 
 
+def _normalize_invite_email(email) -> str:
+    """Lowercase/strip; Gmail dots and +tags do not make a different person."""
+    e = (email or '').strip().lower()
+    if '@' not in e:
+        return e
+    local, _, domain = e.rpartition('@')
+    if domain in ('gmail.com', 'googlemail.com'):
+        domain = 'gmail.com'
+        local = local.split('+', 1)[0].replace('.', '')
+    return f'{local}@{domain}'
+
+
+def _mask_invite_email(email) -> str:
+    e = (email or '').strip()
+    local, _, domain = e.partition('@')
+    if not local or not domain:
+        return 'the invited address'
+    return f'{local[0]}***@{domain}'
+
+
 def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict:
     """OAuth-callback branch for household-pairing flow.
 
@@ -915,6 +947,16 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
     partner_email = (user_info.get('email') or '').strip().lower()
     if not partner_email:
         raise ValueError("Google didn't return an email address.")
+
+    # The invite belongs to the address it was sent to. A forwarded link must
+    # not let a different Google account join the family. Refuse before
+    # anything is written. ConnectRefused (a ValueError) so the sign-in route
+    # shows this message instead of the generic "Login failed".
+    invited_email = invite.get('partner_email')
+    if _normalize_invite_email(invited_email) != _normalize_invite_email(partner_email):
+        raise ConnectRefused(
+            f"This invite was sent to {_mask_invite_email(invited_email)}. "
+            "Sign in with that Google account, or ask them to send a new invite.")
 
     # Race-condition guard: don't silently merge an existing customer into someone else's household
     if db.get_user_by_email(partner_email):

@@ -15956,6 +15956,9 @@ def shadow_artifact_dir():
 SHADOW_REPORT_NAMESPACE = 'oneshot_shadows'
 
 
+import html as _html_mod
+
+
 def save_shadow_artifact(source_email, subject, html):
     """Store the shadow HTML in the report store so the founder can read it
     even if the email is buried. Not a customer-state write. Returns where it
@@ -15967,8 +15970,8 @@ def save_shadow_artifact(source_email, subject, html):
     stamp = datetime.now().strftime('%Y-%m-%dT%H%M%S')
     name = f'{stamp}_{local}.html'
     header = (
-        f'<!-- subject: {subject} -->\n'
-        f'<!-- source: {_norm_email(source_email)} -->\n'
+        f'<!-- subject: {_html_mod.escape(str(subject), quote=True)} -->\n'
+        f'<!-- source: {_html_mod.escape(_norm_email(source_email), quote=True)} -->\n'
         f'<!-- saved: {stamp} -->\n'
     )
     where = report_store.put(
@@ -16005,9 +16008,11 @@ def _peek_artifact_headers(head):
         head = head.decode('utf-8', errors='replace')
     for line in (head or '').split('\n')[:4]:
         if line.startswith('<!-- subject:'):
-            subject = line[len('<!-- subject:'):].rstrip(' -->\n').strip()
+            subject = _html_mod.unescape(
+                line[len('<!-- subject:'):].rstrip(' -->\n').strip())
         elif line.startswith('<!-- source:'):
-            source = line[len('<!-- source:'):].rstrip(' -->\n').strip()
+            source = _html_mod.unescape(
+                line[len('<!-- source:'):].rstrip(' -->\n').strip())
     return subject, source
 
 

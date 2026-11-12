@@ -141,7 +141,7 @@ def test_partner_sees_household_digests(app, temp_db):
         session['user_id'] = partner
         resp = ws.view_digest(did)
     body = resp.get_data(as_text=True)
-    assert '<p>hh</p>' in body
+    assert '&lt;p&gt;hh&lt;/p&gt;' in body  # stored letter now sits in a sandboxed srcdoc
 
 
 def test_partner_prepairing_digests_still_reachable(app, temp_db):
@@ -180,7 +180,7 @@ def test_partner_prepairing_digests_still_reachable(app, temp_db):
     with app.test_request_context(f'/digest/{pre_id}'):
         session['user_id'] = partner
         resp = ws.view_digest(pre_id)
-    assert '<p>pre</p>' in resp.get_data(as_text=True)
+    assert '&lt;p&gt;pre&lt;/p&gt;' in resp.get_data(as_text=True)
 
 
 # -------------------------------------------------------- home row is repointed

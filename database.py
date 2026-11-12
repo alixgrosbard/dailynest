@@ -5619,9 +5619,26 @@ class Database:
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM users WHERE phone = ?", (phone,))
+            # Deterministic when a number sits on more than one row: the
+            # most recently opted-in account first (NULLs last), then id.
+            cursor.execute(
+                "SELECT * FROM users WHERE phone = ? "
+                "ORDER BY (sms_opted_in_at IS NULL), sms_opted_in_at DESC, id "
+                "LIMIT 1", (phone,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def phone_in_use_by_other_user(self, phone: str, user_id: str) -> bool:
+        """True when a different users row already stores this phone."""
+        phone = (phone or '').strip()
+        if not phone:
+            return False
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM users WHERE phone = ? AND id != ? "
+                "AND COALESCE(is_active, 1) = 1 LIMIT 1",
+                (phone, user_id)).fetchone()
+        return row is not None
 
     def get_user_by_google_id(self, google_id: str) -> Optional[Dict]:
         """Get a user by Google ID."""
@@ -21054,6 +21071,17 @@ class Database:
 
         return self.fetch_household_invite_by_token(token)
 
+    def count_recent_household_invites(self, inviter_user_id, hours=24):
+        """How many invites this user created in the last `hours` hours
+        (cancelled or not; rows are never deleted). Used to cap invite spam."""
+        cutoff = (datetime.utcnow() - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM household_invites "
+                "WHERE inviter_user_id = ? AND created_at >= ?",
+                (inviter_user_id, cutoff)).fetchone()
+        return int(row[0]) if row else 0
+
     def fetch_household_invite_by_token(self, token):
         """Return invite row by token, or None."""
         with self._connection() as conn:
@@ -24283,8 +24311,8 @@ class Database:
     def set_user_sms_optin(self, user_id: str, phone: str) -> bool:
         """Record explicit SMS consent from the settings opt-in form: store the
         E.164 phone + stamp sms_opted_in_at (the consent record carriers require
-        for toll-free verification). Also clears any prior STOP opt-out for this
-        phone so a re-subscribe via the form takes effect. Returns True on write.
+        for toll-free verification). A prior STOP opt-out for the phone is NOT
+        cleared: only the person texting START clears it. Returns True on write.
         """
         phone = (phone or '').strip()
         if not user_id or not phone:
@@ -24295,8 +24323,6 @@ class Database:
                     "UPDATE users SET phone = ?, "
                     "sms_opted_in_at = CURRENT_TIMESTAMP WHERE id = ?",
                     (phone, user_id))
-                # A fresh explicit opt-in supersedes an earlier STOP.
-                conn.execute("DELETE FROM sms_optouts WHERE phone = ?", (phone,))
             return True
         except Exception as e:                        # noqa: BLE001
             print(f"[sms] set opt-in failed (non-fatal): {e}")

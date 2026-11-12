@@ -35,6 +35,7 @@ through web_server._admin_grade_to_fields at write time so this flow
 shares the existing grade-normalization rules instead of duplicating them.
 """
 import hashlib
+import signing_secret
 import hmac
 import os
 import time
@@ -65,8 +66,7 @@ def grade_prompt_card_enabled() -> bool:
 
 
 def _secret() -> bytes:
-    return os.environ.get(
-        'SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    return signing_secret.secret_key_bytes()
 
 
 def _payload(user_id: str, child_id: str, grade_key: str, mode: str,

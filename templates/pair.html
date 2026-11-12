@@ -8,9 +8,14 @@
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 18px;">
     DailyNest will scan your inbox for kid-related email. School, activities, appointments, picture days, permission slips. It only reads, never sends. You can revoke access anytime.
   </p>
-  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 28px;">
+  <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 {{ '12px' if invited_email_masked else '28px' }};">
     You'll see the same daily digest {{ inviter_name }} does.
   </p>
+  {% if invited_email_masked %}
+  <p style="font-size:15px;line-height:1.55;color:var(--text-dim);margin:0 0 28px;">
+    This invite is for {{ invited_email_masked }}. Sign in with that Google account.
+  </p>
+  {% endif %}
   <form action="{{ url_for('pair_accept', token=token) }}" method="post" style="margin:0;">
     <button type="submit" class="cta" style="background:var(--blue);color:#fff;border:none;
             font-family:Nunito,sans-serif;font-weight:700;font-size:15px;

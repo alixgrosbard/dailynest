@@ -31,6 +31,9 @@ def strip_title_html(text):
     text = re.sub(
         r'''(?ix)(?<!\S)(?:(?:target|href|class|style|rel|id|title)\s*=\s*
             (?:"[^"]*"|'[^']*')\s*)+>''', ' ', text)
+    # A tag cut off before its closing ">" (a "<" then a letter, "/", "!" or
+    # "?" and no ">" afterwards). "K<3" and "5 < 8" are not touched.
+    text = re.sub(r'<[A-Za-z/!?][^>]*$', ' ', text)
     return ' '.join(text.split())
 
 

@@ -180,6 +180,8 @@ def _shrink_for_ocr(image_bytes: bytes, content_type: str):
         return image_bytes, content_type
     try:
         from PIL import Image
+        import upload_limits as _ul
+        Image.MAX_IMAGE_PIXELS = _ul.MAX_IMAGE_PIXELS
     except Exception:
         return image_bytes, content_type
     try:
@@ -292,6 +294,11 @@ def ocr_image_outcome(image_bytes: bytes, content_type: str,
     if ctype not in SUPPORTED_IMAGE_TYPES:
         print(f"[sms-media] unsupported OCR content-type {ctype!r} — skipping")
         return OcrOutcome(STATUS_SKIPPED, reason='unsupported_type')
+
+    import upload_limits
+    if upload_limits.image_too_big(image_bytes):
+        print("[sms-media] image declares too many pixels; not decoding it")
+        return OcrOutcome(STATUS_NO_TEXT, reason='image_too_large')
 
     image_bytes, ctype = _shrink_for_ocr(image_bytes, ctype)
 

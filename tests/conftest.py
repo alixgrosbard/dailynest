@@ -22,6 +22,12 @@ import pytest
 # are unaffected (the gate lives in the boot hook, not the processor).
 os.environ.setdefault('CODE_TEST_SENDS_DISABLED', '1')
 
+# Signed links read SECRET_KEY from the environment (signing_secret.py). With
+# it unset they now use a random per-process key instead of a known default,
+# so give the suite the same fixed value production-like tests have always
+# signed with. Tests of the "no key" path delete it themselves.
+os.environ.setdefault('SECRET_KEY', 'dev-secret-key-change-in-prod')
+
 # Same race for the render-probe boot lane (account_diagnostics.
 # RENDER_PROBE_QUEUE): its claim writes + dry-run render in the boot daemon
 # thread race route-test temp DBs. Honored by the web_server boot hook only;
@@ -888,3 +894,28 @@ if PG_SUITE_URL:
         _pg_suite_reset()
         yield
         _pg_suite_drop_clones()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_dns_for_outbound_guards(monkeypatch, request):
+    """The SSRF guards resolve hostnames. Tests use made-up names with
+    injected fetchers, so resolve every non-IP-literal name to a public
+    address instead of touching real DNS. Tests that exercise the guard
+    patch `school_calendar._resolve_host` / `link_fetcher._resolve_all`
+    themselves (their patch lands after this one), or opt out with
+    @pytest.mark.real_resolver."""
+    if request.node.get_closest_marker('real_resolver'):
+        yield
+        return
+    import net_safety
+    real = net_safety.resolve_all
+    import ipaddress as _ip
+
+    def fake(host):
+        try:
+            _ip.ip_address(host)
+            return [host]
+        except ValueError:
+            return ['93.184.216.34']
+    monkeypatch.setattr(net_safety, 'resolve_all', fake)
+    yield

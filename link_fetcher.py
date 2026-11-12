@@ -145,19 +145,22 @@ def classify_link(url: str):
 # ===================== SSRF guard =====================================
 
 def _ip_is_public(ip_str) -> bool:
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return not (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+    from net_safety import ip_is_global
+    return ip_is_global(ip_str)
 
 
-def is_safe_url(url, resolver=socket.gethostbyname) -> bool:
-    """HTTPS-only, and the host must resolve to a PUBLIC IP. Blocks SSRF to
-    localhost / private ranges / cloud-metadata (169.254.169.254). The
-    fetcher re-runs this at every redirect hop. `resolver` is injected so
-    tests need no real DNS."""
+def _resolve_all(host):
+    """Every v4 and v6 address for host (module-level so tests can patch)."""
+    from net_safety import resolve_all
+    return resolve_all(host)
+
+
+def is_safe_url(url, resolver=None) -> bool:
+    """HTTPS-only, and EVERY address the host resolves to (v4 and v6) must
+    be globally routable. Blocks SSRF to localhost / private ranges /
+    cloud-metadata (169.254.169.254). The fetcher re-runs this at every
+    redirect hop. `resolver(host)` may return one address or a list; it is
+    injected so tests need no real DNS."""
     try:
         p = urlparse(url)
     except Exception:
@@ -168,10 +171,13 @@ def is_safe_url(url, resolver=socket.gethostbyname) -> bool:
     if not host:
         return False
     try:
-        ip = resolver(host)
+        got = (resolver or _resolve_all)(host)
     except Exception:
         return False
-    return _ip_is_public(ip)
+    addrs = [got] if isinstance(got, str) else list(got or [])
+    if not addrs:
+        return False
+    return all(_ip_is_public(a) for a in addrs)
 
 
 def read_capped(fileobj, cap=MAX_BYTES):
@@ -207,6 +213,9 @@ def _extract_pdf_capped(raw: bytes) -> str:
 
 def _extract_docx(raw: bytes) -> str:
     try:
+        import upload_limits
+        if upload_limits.zip_too_big(raw, 'linked docx'):
+            return ''
         from docx import Document
         doc = Document(io.BytesIO(raw))
         parts = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
@@ -222,6 +231,9 @@ def _extract_docx(raw: bytes) -> str:
 
 def _extract_xlsx(raw: bytes) -> str:
     try:
+        import upload_limits
+        if upload_limits.zip_too_big(raw, 'linked xlsx'):
+            return ''
         from openpyxl import load_workbook
         wb = load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
         out = []
@@ -241,6 +253,10 @@ def _extract_image(raw: bytes) -> str:
     try:
         import pytesseract
         from PIL import Image
+        import upload_limits
+        if upload_limits.image_too_big(raw):
+            print('[link-fetch] image too large to decode; skipped')
+            return ''
         return (pytesseract.image_to_string(Image.open(io.BytesIO(raw))) or '')[:MAX_EXTRACT_CHARS]
     except Exception:
         return ''
@@ -316,7 +332,7 @@ def _header(headers, name):
     return None
 
 
-def fetch_content(url, *, http_get, resolver=socket.gethostbyname,
+def fetch_content(url, *, http_get, resolver=None,
                   max_redirects=MAX_REDIRECTS):
     """Fetch `url` safely. SSRF-validates the host at EVERY hop, follows up
     to max_redirects manually (no auto-redirect), and caps bytes actually
@@ -643,7 +659,7 @@ def _looks_like_camp(sender, subject, body_text):
 
 
 def fetch_linked_camp_content(html, sender='', subject='', *,
-                              http_get, resolver=socket.gethostbyname,
+                              http_get, resolver=None,
                               max_links=8):
     """Camp-gated link reader. If the email is camp-related, fetch its
     guide-ish links (PDF / Google Docs+Sheets / Drive / Dropbox / web page),
@@ -865,7 +881,7 @@ def _email_is_shell(body_text: str, html: str) -> bool:
 
 def follow_enrolled_newsletter_link(html, sender='', subject='', relay_get=None, *,
                                     children=None, detected_camp_domains=None,
-                                    http_get, resolver=socket.gethostbyname,
+                                    http_get, resolver=None,
                                     max_links=8, max_redirects=2):
     """Follow a linked newsletter/schedule page to seed EXTRACTION, but ONLY
     under the full reconciled policy:
@@ -1133,7 +1149,7 @@ def _derive_via_relay(root, subj_tokens, *, relay_get=None):
 
 
 def _derive_newsletter_from_site(sender, subject, known_roots, *,
-                                 http_get, resolver=socket.gethostbyname,
+                                 http_get, resolver=None,
                                  relay_get=None):
     """Fetch the enrolled camp's homepage and follow the one link whose anchor
     text or URL best matches the email subject's tokens (e.g. subject 'Week 3
@@ -1231,7 +1247,7 @@ def _derive_newsletter_from_site(sender, subject, known_roots, *,
                         'chars': len(text)}])
 
 
-def _fetch_with_final_url(url, *, http_get, resolver=socket.gethostbyname,
+def _fetch_with_final_url(url, *, http_get, resolver=None,
                           max_redirects=2):
     """Like fetch_content but also returns the FINAL (post-redirect) URL so the
     caller can enforce the same-org gate on where we actually landed. SSRF-
@@ -1277,7 +1293,7 @@ def _newsletter_link_follow_enabled() -> bool:
 def augment_body_with_newsletter_link(body, sender='', subject='', *,
                                       raw_html=None, children=None,
                                       detected_camp_domains=None,
-                                      http_get=None, resolver=socket.gethostbyname,
+                                      http_get=None, resolver=None,
                                       enabled=None, outcomes_sink=None):
     """Flag-gated wrapper: if enabled AND the enrolled/shell/same-org policy
     passes, follow the linked newsletter page and append its text to `body` so
@@ -1361,7 +1377,7 @@ def _urllib_http_get(url):
 
 
 def augment_body_with_camp_links(body, sender='', subject='', *,
-                                 http_get=None, resolver=socket.gethostbyname,
+                                 http_get=None, resolver=None,
                                  enabled=None):
     """If camp-link-fetch is enabled AND the email is camp-related, fetch its
     linked guide content and append it to the email body so the existing
