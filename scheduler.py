@@ -30,6 +30,12 @@ import pytz
 from database import Database
 from token_manager import TokenManager
 
+# Letter crons run in their own pool (see MultiUserScheduler.__init__).
+LETTER_EXECUTOR = 'letters'
+LETTER_POOL_SIZE = 10
+# Misfire grace for jobs that do not set their own (the interval jobs).
+MINUTE_JOB_GRACE_SECONDS = 300
+
 
 class MultiUserScheduler:
     """
@@ -44,9 +50,31 @@ class MultiUserScheduler:
         # the interval jobs, the schedule reload) is submitted through this
         # executor, which skips the run with one log line while the pause
         # is on. Same pool size as APScheduler's default executor.
+        #
+        # LETTERS GET THEIR OWN POOL (2026-11-12, Nov 3 code review). A
+        # household's scheduled letter is built inline in whichever pool
+        # runs its cron, and it used to share the 10 threads with the
+        # once-a-minute jobs (the parked-letter releaser, the watchdog
+        # sweep). With every thread busy on a 7am wave the minute jobs sat
+        # in the queue, and APScheduler drops a queued run that starts more
+        # than its grace late. Same 10 threads for letters as before, so
+        # letters are no later; the minute jobs now never wait on them.
+        #
+        # A FEW MINUTES OF GRACE for the minute jobs: APScheduler's default
+        # is one second, so any pause in the process (Nov 8 05:10 UTC: every
+        # interval job "missed by 0:00:05.9") silently skipped a releaser
+        # tick. Jobs that set their own grace (the letter crons, 3600s) keep
+        # it. coalesce keeps several missed ticks to one run.
         from maintenance_mode import MaintenanceAwareExecutor
         self.scheduler = BackgroundScheduler(
-            executors={'default': MaintenanceAwareExecutor(10)})
+            executors={
+                'default': MaintenanceAwareExecutor(10),
+                LETTER_EXECUTOR: MaintenanceAwareExecutor(LETTER_POOL_SIZE),
+            },
+            job_defaults={
+                'misfire_grace_time': MINUTE_JOB_GRACE_SECONDS,
+                'coalesce': True,
+            })
         self._running = False
         # Health tracking — surface "scheduler last reloaded" + count of
         # registered jobs on /admin so wedges show up automatically
@@ -84,6 +112,17 @@ class MultiUserScheduler:
             self.scheduler.shutdown()
             self._running = False
             print("Scheduler stopped.")
+
+    def _letter_executor(self) -> str:
+        """The pool letter crons run in: the letters pool when this
+        scheduler has one, else 'default' (a scheduler built without it,
+        as some tests do, keeps today's behavior)."""
+        try:
+            if LETTER_EXECUTOR in getattr(self.scheduler, '_executors', {}):
+                return LETTER_EXECUTOR
+        except Exception:
+            pass
+        return 'default'
 
     # ----------------------------------------------------------------- #
     # BOOT-TIME LOADERS                                                  #
@@ -322,6 +361,20 @@ class MultiUserScheduler:
                     print(f"[Scheduler] today's-letter catch-up guard "
                           f"failed open for household {hh_id}: {_hist_err}")
 
+                # A DAY OFF IS NOT A MISSED LETTER (2026-11-12, Nov 3 code
+                # review). The cron for a weekdays family only fires
+                # Mon-Fri and a weekly family's only on its one day, but
+                # this loop never read those settings: on a Saturday the
+                # latest delivered job is Friday's, which is "before today's
+                # slot", so every restart and every 30-minute reload mailed
+                # a weekdays family a letter on Saturday and Sunday (and a
+                # weekly family every day). Ask the same day rule the
+                # missed-letter watchdog uses, which mirrors the cron.
+                import missed_digest_watchdog as _mdw
+                if _mdw.expected_send_local(
+                        household, datetime.now(pytz.utc)) is None:
+                    continue
+
                 # Figure out when they should have last received a digest.
                 digest_time = (household.get('digest_time') or '07:00').split(',')[0].strip()
                 tz = pytz.timezone(timezone_str)
@@ -458,6 +511,22 @@ class MultiUserScheduler:
                 except Exception as _run_err:  # noqa: BLE001
                     print(f"[Scheduler] running-job guard failed open "
                           f"for household {hh_id}: {_run_err}")
+                # ONE SHARED LIMIT ON EXTRA BUILDS (2026-11-12, Nov 3 code
+                # review). Catch-up starts its letters on threads of its
+                # own, outside any pool, so a restart in the middle of a
+                # wave could start a dozen full builds on top of the ones
+                # already running. While this process is already writing
+                # that many letters, wait for the next 30-minute reload,
+                # which asks again. Counts live build threads, not
+                # digest_jobs rows, so rows a killed process left
+                # 'running' never hold catch-up back.
+                import send_window as _sw
+                _wait, _live = _sw.extra_builds_must_wait()
+                if _wait:
+                    print(f"[Scheduler] catch-up for household {hh_id} "
+                          f"({email_for_log}) waits for the next reload: "
+                          f"{_live} letters already being written")
+                    continue
                 print(f"[Scheduler] Catching up missed digest for household {hh_id} ({email_for_log})")
                 job_id = self.db.create_digest_job(primary_uid, trigger_source='catch_up')
                 from main import run_digest_for_household
@@ -644,6 +713,7 @@ class MultiUserScheduler:
             name=f"Digest for household {hh_id}",
             replace_existing=True,
             misfire_grace_time=3600,
+            executor=self._letter_executor(),
         )
 
         # For twice_daily, schedule a second job.
@@ -660,6 +730,7 @@ class MultiUserScheduler:
                 name=f"Digest (2nd) for household {hh_id}",
                 replace_existing=True,
                 misfire_grace_time=3600,
+            executor=self._letter_executor(),
             )
 
         print(
@@ -941,6 +1012,7 @@ class MultiUserScheduler:
             name=f"Legacy per-user digest for {user.get('email', user_id)}",
             replace_existing=True,
             misfire_grace_time=3600,
+            executor=self._letter_executor(),
         )
 
         if digest_frequency == 'twice_daily':
@@ -956,6 +1028,7 @@ class MultiUserScheduler:
                 name=f"Legacy per-user digest (2nd) for {user.get('email', user_id)}",
                 replace_existing=True,
                 misfire_grace_time=3600,
+            executor=self._letter_executor(),
             )
 
     # ----- legacy per-user method kept for any caller that monkeypatches ---

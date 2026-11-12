@@ -163,6 +163,35 @@ def login_required(f):
     return decorated_function
 
 
+def household_pays_for(db, user) -> bool:
+    """True when another active member of this user's household passes the
+    billing gate, so this user is covered by the family's plan.
+
+    Nov 3 code review, 2026-11-12: a partner who joins by invite is created
+    with no Stripe customer and is not grandfathered, so the gate sent them
+    to "set up billing", and a partner who paid there made the family pay
+    twice. One plan covers both parents. The other member must pass the
+    exact test the gate applies to everyone (grandfathered, a Stripe
+    customer, or a no-card trial still running). A cancelled household is
+    switched off as a whole, so its members are not active and cover
+    nobody. Fails closed (not covered) on any error.
+    """
+    try:
+        hh_id = (user or {}).get('household_id')
+        if not hh_id:
+            return False
+        for member in db.fetch_active_users_for_household(hh_id) or []:
+            if member.get('id') == user.get('id'):
+                continue
+            if (member.get('grandfathered')
+                    or member.get('stripe_customer_id')
+                    or _no_card_trial_open(member)):
+                return True
+    except Exception as e:
+        print(f"[Auth] household_pays_for failed (fail-closed): {e}")
+    return False
+
+
 def onboarding_required(f):
     """
     Decorator to require completed onboarding AND completed billing setup.
@@ -207,6 +236,9 @@ def onboarding_required(f):
             # _no_card_trial_open — flipping the experiment off re-walls
             # every no_card user with no deploy.
             if needs_billing and _no_card_trial_open(user):
+                needs_billing = False
+            # A partner is covered by the plan the other parent pays for.
+            if needs_billing and household_pays_for(db, user):
                 needs_billing = False
             if needs_billing:
                 return redirect(url_for('billing_setup_required'))

@@ -108,6 +108,28 @@ def clock_state(now=None):
     return False, False, f"{window_label(hour)} has no scheduled sends."
 
 
+# Extra letter builds (scheduler catch-up, digest recovery) wait while this
+# many letters are already being written in this process. Scheduled sends
+# and watchdog retries do not wait on it. Above the letters pool (10) on
+# purpose, so a full pool never shuts catch-up out entirely. Nov 3 code
+# review, 2026-11-12.
+MAX_EXTRA_BUILDS_IN_FLIGHT = 15
+
+
+def extra_builds_must_wait():
+    """(wait, count): True while this process is already writing
+    MAX_EXTRA_BUILDS_IN_FLIGHT letters. Counts live build threads
+    (job_liveness), never digest_jobs rows, so rows a killed process left
+    'running' cannot hold catch-up back after a restart. Fails open: a
+    count that cannot be read lets the build start, as before this rule."""
+    try:
+        import job_liveness
+        count = job_liveness.live_count()
+    except Exception:                             # noqa: BLE001 — fail-open
+        return False, None
+    return count >= MAX_EXTRA_BUILDS_IN_FLIGHT, count
+
+
 def digests_in_flight(db):
     """How many digest jobs are marked 'running' right now.
 

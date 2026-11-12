@@ -1136,9 +1136,10 @@ def _on_subscription_cancelled(subscription):
     """Handle subscription cancellation.
 
     For pre-household users (no household_id): just clear their stripe_subscription_id.
-    For household members: clear the primary's stripe_subscription_id, then deactivate
-    every active household member AND set households.is_active = 0. Partners can't keep
-    using DailyNest after the primary stops paying.
+    For household members: clear this member's stripe_subscription_id, then, unless
+    another active member is still paid for (grandfathered or a live subscription),
+    deactivate every active household member AND set households.is_active = 0.
+    Partners can't keep using DailyNest after nobody in the family pays.
 
     Email 24 (cancellation confirmation) fires BEFORE deactivate so the
     customer still looks active to the sender. Money-protection flag default
@@ -1168,10 +1169,21 @@ def _on_subscription_cancelled(subscription):
     # Existing per-user cleanup
     db.update_user_billing(user['id'], stripe_subscription_id=None)
 
-    # Household-aware cleanup: if this user belongs to a household, deactivate the whole thing
+    # Household-aware cleanup: switch the household off only when nobody in
+    # it is still paid for. Nov 3 code review, 2026-11-12: this used to
+    # switch the whole family off when ANY member's subscription ended, so
+    # a partner cancelling a plan they bought by mistake (the billing gate
+    # used to send partners to the card page) shut off the parent who was
+    # still paying, or who never pays because she is grandfathered.
     household_id = user.get('household_id')
     if household_id:
-        _deactivate_household(db, household_id)
+        payer = _other_paying_member(db, household_id, user['id'])
+        if payer:
+            print(f'[Billing] Subscription cancelled for {user["id"]} but '
+                  f'household {household_id} stays on: member {payer} is '
+                  f'still paid for')
+        else:
+            _deactivate_household(db, household_id)
 
     print(f'[Billing] Subscription cancelled: customer={customer_id} household={household_id or "none"}')
 
@@ -1217,6 +1229,56 @@ def _on_invoice_paid(invoice):
             trial_experiment.record_event(db, user, 'paid_at')
     except Exception as e:
         print(f'[Billing] experiment paid_at on invoice skipped: {e}')
+
+
+def _other_paying_member(db, household_id: str, cancelled_user_id: str):
+    """The id of another active member of this household who is still paid
+    for (grandfathered, a Stripe subscription that is still live, or a
+    no-card trial still running), else None.
+
+    An unreadable member list returns None, which keeps today's behavior
+    (the household is switched off): a cancellation must never be ignored
+    because the database blinked.
+    """
+    try:
+        for member in db.fetch_active_users_for_household(household_id) or []:
+            if member.get('id') == cancelled_user_id:
+                continue
+            if member.get('grandfathered'):
+                return member.get('id')
+            sub_id = member.get('stripe_subscription_id')
+            if sub_id and _subscription_still_live(sub_id):
+                return member.get('id')
+            try:
+                from auth import _no_card_trial_open
+                if _no_card_trial_open(member):
+                    return member.get('id')
+            except Exception:
+                pass
+    except Exception as e:
+        print(f'[Billing] could not read household {household_id} members '
+              f'on cancel (switching it off as before): {e}')
+    return None
+
+
+# A stored subscription id is not proof of payment: the update webhook
+# stores the id for every status, unpaid and expired included.
+_LIVE_SUBSCRIPTION_STATUSES = ('active', 'trialing', 'past_due')
+
+
+def _subscription_still_live(sub_id: str) -> bool:
+    """Ask Stripe whether this subscription still pays for the family.
+    A Stripe error answers True (keep the family on and say so in the log):
+    switching a paying family off on a network blip is the worse mistake,
+    and the next subscription event asks again."""
+    try:
+        sub = stripe.Subscription.retrieve(sub_id)
+        status = _stripe_get(sub, 'status')
+        return status in _LIVE_SUBSCRIPTION_STATUSES
+    except Exception as e:
+        print(f'[Billing] could not read subscription {sub_id} on a '
+              f'household cancel (treating it as live): {e}')
+        return True
 
 
 def _deactivate_household(db, household_id: str):

@@ -11350,6 +11350,11 @@ def billing_setup_required():
     # If they're already paid up or grandfathered, send them to the dashboard.
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return redirect(url_for('dashboard'))
+    # A partner whose family's plan is paid for never sees the card page
+    # (paying here would make the family pay twice).
+    from auth import household_pays_for
+    if household_pays_for(db, user):
+        return redirect(url_for('dashboard'))
 
     # trial_card_required: if she came back after the free month with no
     # card, this visit is the moment we know she did not stay. Stamp
