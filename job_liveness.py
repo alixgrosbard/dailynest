@@ -159,6 +159,20 @@ def running_jobs():
     return result
 
 
+def live_count(now=None):
+    """How many builds are really being written in this process right now:
+    registered and not past the liveness ceiling. A row a dead process left
+    'running' in digest_jobs is not here (a restart empties the registry),
+    and a hung thread stops counting at the ceiling. Used by the shared
+    limit on extra builds (send_window.extra_builds_must_wait)."""
+    now = now or datetime.now(timezone.utc)
+    ceiling = liveness_max_minutes()
+    with _lock:
+        starts = [e['started_at'] for e in _running.values()]
+    return sum(1 for t in starts
+               if (now - t).total_seconds() / 60.0 < ceiling)
+
+
 def _reset_for_tests():
     """Clear the registry. Tests only."""
     with _lock:

@@ -258,6 +258,24 @@ def next_day_slot_local(user, slot):
     return localize_wall(tz, local.date() + timedelta(days=1), hour, minute)
 
 
+def owed_a_letter_today(db, user, now):
+    """False only when today is provably one of the family's days off
+    (weekdays family on a weekend, weekly family on another day). Reads
+    the household's schedule, falling back to the user's own; any error
+    answers True, which is the rule before this check existed."""
+    try:
+        import missed_digest_watchdog
+        sched = None
+        hh_id = (user or {}).get('household_id')
+        if hh_id:
+            sched = db.fetch_household(hh_id)
+        sched = sched or user or {}
+        return missed_digest_watchdog.expected_send_local(
+            sched, now) is not None
+    except Exception:                             # noqa: BLE001 — fail-open
+        return True
+
+
 def send_time_passed(user, now):
     """True once their scheduled time plus grace is behind us."""
     try:
@@ -588,6 +606,14 @@ def assess(db, email, now=None, force=False):
     if quiet:
         out['skip'] = quiet
         return out
+    # A day off is not a missed letter (2026-11-12, Nov 3 code review): a
+    # weekdays family on a Saturday, or a weekly family on another day, is
+    # owed nothing. Same day rule as the scheduler's catch-up and the
+    # missed-letter watchdog. Applies with the run-now token too: that only
+    # relaxes the send-time test.
+    if not owed_a_letter_today(db, user, now):
+        out['skip'] = 'not one of their send days'
+        return out
     if not force and not send_time_passed(user, now):
         out['skip'] = 'not their send time yet'
         return out
@@ -661,19 +687,14 @@ def recover_one(db, email, now=None, force=False, dispatch=None):
 
     # Same shared limit the scheduler's catch-up uses (2026-11-12, Nov 3
     # code review): recovery starts its build on a thread of its own, so it
-    # waits while the box is already writing this many letters. The next
-    # watchdog sweep asks again, and an unreadable count waits too.
-    try:
-        import send_window
-        _cap = send_window.MAX_EXTRA_BUILDS_IN_FLIGHT
-        _busy, _ = send_window.digests_in_flight(db)
-    except Exception:                             # noqa: BLE001 — fail-safe
-        _busy, _cap = None, 0
-    if _busy is None or _busy >= _cap:
+    # waits while this process is already writing that many letters. The
+    # next watchdog sweep asks again.
+    import send_window
+    _wait, _live = send_window.extra_builds_must_wait()
+    if _wait:
         verdict['recover'] = False
-        verdict['skip'] = (f'{_busy if _busy is not None else "unknown"} '
-                           f'letters already being written; next sweep '
-                           f'asks again')
+        verdict['skip'] = (f'{_live} letters already being written; next '
+                           f'sweep asks again')
         return verdict
 
     with _claim_lock:
@@ -810,6 +831,19 @@ def recovery_tick(db, now=None):
     and names who WOULD have been recovered, so the pass can be watched
     before it is switched on.
     """
+    # A busy box waits for the next sweep BEFORE the run-now token is
+    # read: reading it spends it, and a token spent on a pass that sends
+    # nothing can only be re-armed with a new value (a restart).
+    if recovery_enabled():
+        import send_window
+        _wait, _live = send_window.extra_builds_must_wait()
+        if _wait:
+            print(f"[digest-recovery] waiting for the next sweep: {_live} "
+                  f"letters already being written")
+            return {'enabled': True, 'forced': False, 'accounts': [],
+                    'recovered': [], 'skipped': {}, 'exhausted': 0,
+                    'errors': [], 'waiting': f'{_live} letters already '
+                                             f'being written'}
     forced = False
     try:
         forced = run_now_requested()

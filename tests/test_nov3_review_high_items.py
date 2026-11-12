@@ -118,15 +118,21 @@ def test_weekdays_family_follows_the_weekday_rule(temp_db, monkeypatch):
 
 
 def test_weekdays_family_gets_nothing_on_a_weekend(temp_db, monkeypatch):
-    """Pin the weekend half regardless of today's date, through the same
-    day rule the catch-up asks."""
-    import missed_digest_watchdog as mdw
+    """Pin the weekend half on any day: freeze the scheduler's clock on a
+    Saturday afternoon and run the real catch-up."""
+    import scheduler as sched_mod
     uid, hh = _missed_household(temp_db, monkeypatch, 'wkend@example.com',
                                 'g-we', days='weekdays')
     saturday = _dt.datetime(2026, 11, 14, 17, 0, tzinfo=pytz.utc)
     assert saturday.weekday() == 5
-    assert mdw.expected_send_local(hh, saturday) is None
-    monkeypatch.setattr(mdw, 'expected_send_local', lambda h, now: None)
+
+    class _Frozen(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return saturday.astimezone(tz) if tz else saturday.replace(
+                tzinfo=None)
+
+    monkeypatch.setattr(sched_mod, 'datetime', _Frozen)
     assert _run_catch_up(temp_db, monkeypatch, hh) == []
     assert temp_db.get_latest_digest_job(uid) is None
 
@@ -159,6 +165,22 @@ def test_letter_crons_run_in_their_own_pool(temp_db):
         s.scheduler.shutdown(wait=False)
 
 
+def test_legacy_per_user_cron_also_runs_in_the_letters_pool(temp_db):
+    pytest.importorskip('apscheduler')
+    from scheduler import MultiUserScheduler, LETTER_EXECUTOR
+    s = MultiUserScheduler(db=temp_db)
+    s.scheduler.start(paused=True)
+    try:
+        s._schedule_user_digest_legacy({
+            'id': 'u-legacy', 'digest_time': '07:00',
+            'timezone': 'America/New_York', 'digest_frequency': 'daily',
+            'digest_days': 'everyday'})
+        job = s.scheduler.get_job('digest_u-legacy')
+        assert job.executor == LETTER_EXECUTOR
+    finally:
+        s.scheduler.shutdown(wait=False)
+
+
 def test_minute_jobs_get_minutes_of_grace_not_one_second(temp_db):
     pytest.importorskip('apscheduler')
     from apscheduler.triggers.interval import IntervalTrigger
@@ -184,13 +206,28 @@ def test_scheduler_without_letters_pool_falls_back_to_default(temp_db):
     assert s._letter_executor() == 'default'
 
 
+@pytest.fixture
+def live_builds():
+    """Register N fake live builds in this process's liveness registry."""
+    import job_liveness
+    job_liveness._reset_for_tests()
+
+    def _set(n):
+        job_liveness._reset_for_tests()
+        for i in range(n):
+            job_liveness.mark_running(f'live-{i}', f'u-{i}')
+    yield _set
+    job_liveness._reset_for_tests()
+
+
 @pytest.mark.parametrize('busy,expect_dispatch', [
-    (9, True), (10, False), (25, False), (None, False)])
-def test_catch_up_waits_while_the_box_is_busy(temp_db, monkeypatch, busy,
+    (14, True), (15, False), (30, False)])
+def test_catch_up_waits_while_the_box_is_busy(temp_db, monkeypatch,
+                                              live_builds, busy,
                                               expect_dispatch):
     import send_window
-    monkeypatch.setattr(send_window, 'digests_in_flight',
-                        lambda db: (busy, '' if busy is not None else 'x'))
+    assert send_window.MAX_EXTRA_BUILDS_IN_FLIGHT == 15
+    live_builds(busy)
     uid, hh = _missed_household(temp_db, monkeypatch,
                                 f'busy{busy}@example.com', f'g-b{busy}')
     dispatched = _run_catch_up(temp_db, monkeypatch, hh)
@@ -200,19 +237,40 @@ def test_catch_up_waits_while_the_box_is_busy(temp_db, monkeypatch, busy,
             'a deferred catch-up must not leave a job row behind')
 
 
+def test_rows_a_dead_process_left_running_do_not_hold_catch_up(
+        temp_db, monkeypatch, live_builds):
+    """After a restart mid-wave, digest_jobs still says 'running' for the
+    letters the old process was writing. Those are not live builds and
+    must not block the catch-up that rescues the families they missed."""
+    live_builds(0)
+    for i in range(20):
+        temp_db.create_digest_job(f'dead-{i}', trigger_source='scheduled')
+    uid, hh = _missed_household(temp_db, monkeypatch, 'afterboot@example.com',
+                                'g-ab')
+    assert len(_run_catch_up(temp_db, monkeypatch, hh)) == 1
+
+
+def test_a_hung_build_stops_counting_at_the_ceiling(live_builds, monkeypatch):
+    import datetime as dt
+    import job_liveness
+    live_builds(3)
+    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
+        minutes=job_liveness.liveness_max_minutes() + 1)
+    assert job_liveness.live_count() == 3
+    assert job_liveness.live_count(now=later) == 0
+
+
 @pytest.mark.parametrize('busy,expect_recover', [
-    (0, True), (10, False), (None, False)])
-def test_recovery_waits_while_the_box_is_busy(monkeypatch, busy,
+    (0, True), (15, False)])
+def test_recovery_waits_while_the_box_is_busy(monkeypatch, live_builds, busy,
                                               expect_recover):
     import digest_recovery
-    import send_window
+    live_builds(busy)
     monkeypatch.setattr(
         digest_recovery, 'assess',
         lambda db, email, now=None, force=False: {
             'email': email, 'recover': True, 'skip': '', 'attempts': 0,
             'user_id': 'u-rec', 'exhausted': False})
-    monkeypatch.setattr(send_window, 'digests_in_flight',
-                        lambda db: (busy, ''))
 
     class _DB:
         def create_digest_job(self, user_id, trigger_source=None):
@@ -227,6 +285,47 @@ def test_recovery_waits_while_the_box_is_busy(monkeypatch, busy,
     assert bool(sent) is expect_recover
     if not expect_recover:
         assert 'letters already being written' in verdict['skip']
+
+
+def test_busy_recovery_tick_does_not_spend_the_run_now_token(
+        monkeypatch, live_builds):
+    import digest_recovery
+    live_builds(15)
+    monkeypatch.setattr(digest_recovery, 'recovery_enabled', lambda: True)
+    spent = []
+    monkeypatch.setattr(digest_recovery, 'run_now_requested',
+                        lambda: spent.append(1) or True)
+    out = digest_recovery.recovery_tick(object())
+    assert spent == [], 'the token must not be read on a pass that waits'
+    assert out['recovered'] == [] and 'waiting' in out
+
+
+def test_recovery_owes_nothing_on_a_day_off(temp_db):
+    import digest_recovery
+    uid = temp_db.create_user('rdays@example.com', 'g-rd', 'R')
+    hh_id = temp_db.get_user(uid)['household_id']
+    with neutral_session(temp_db) as conn:
+        conn.execute(
+            "UPDATE households SET digest_days = 'weekdays', "
+            "timezone = 'America/New_York' WHERE id = ?", (hh_id,))
+    user = temp_db.get_user(uid)
+    saturday = _dt.datetime(2026, 11, 14, 17, 0, tzinfo=pytz.utc)
+    friday = _dt.datetime(2026, 11, 13, 17, 0, tzinfo=pytz.utc)
+    assert digest_recovery.owed_a_letter_today(temp_db, user, saturday) is False
+    assert digest_recovery.owed_a_letter_today(temp_db, user, friday) is True
+
+
+def test_recovery_assess_skips_a_day_off_even_when_forced(temp_db,
+                                                          monkeypatch):
+    import digest_recovery
+    uid = temp_db.create_user('rday2@example.com', 'g-rd2', 'R')
+    monkeypatch.setattr(digest_recovery, '_intentionally_quiet',
+                        lambda db, user: '')
+    monkeypatch.setattr(digest_recovery, 'owed_a_letter_today',
+                        lambda db, user, now: False)
+    verdict = digest_recovery.assess(temp_db, 'rday2@example.com', force=True)
+    assert verdict['recover'] is False
+    assert verdict['skip'] == 'not one of their send days'
 
 
 # --------------------------------------------------------------------- #
@@ -383,3 +482,59 @@ def test_unreadable_members_still_switch_the_family_off(temp_db, monkeypatch):
     monkeypatch.setattr(temp_db, 'fetch_active_users_for_household', _boom)
     _cancel(temp_db, monkeypatch, 'cus_p', 'sub_p')
     assert temp_db.fetch_household(hh_id)['is_active'] == 0
+
+
+def test_unpaid_subscription_does_not_keep_the_family_on(temp_db,
+                                                          monkeypatch):
+    import billing
+    primary, partner, hh_id = _pair(
+        temp_db, {'stripe_customer_id': 'cus_p',
+                  'stripe_subscription_id': 'sub_p'})
+    _set(temp_db, partner, stripe_subscription_id='sub_unpaid')
+    monkeypatch.setattr(billing, '_subscription_still_live',
+                        lambda sub_id: sub_id != 'sub_unpaid')
+    _cancel(temp_db, monkeypatch, 'cus_p', 'sub_p')
+    assert temp_db.fetch_household(hh_id)['is_active'] == 0
+
+
+def test_live_subscription_keeps_the_family_on(temp_db, monkeypatch):
+    import billing
+    primary, partner, hh_id = _pair(
+        temp_db, {'stripe_customer_id': 'cus_p',
+                  'stripe_subscription_id': 'sub_p'})
+    _set(temp_db, partner, stripe_subscription_id='sub_live')
+    monkeypatch.setattr(billing, '_subscription_still_live',
+                        lambda sub_id: sub_id == 'sub_live')
+    _cancel(temp_db, monkeypatch, 'cus_p', 'sub_p')
+    assert temp_db.fetch_household(hh_id)['is_active'] == 1
+
+
+def test_parent_mid_no_card_trial_keeps_the_family_on(temp_db, monkeypatch):
+    import auth
+    primary, partner, hh_id = _pair(temp_db, {})
+    _set(temp_db, partner, stripe_customer_id='cus_x',
+         stripe_subscription_id='sub_x')
+    monkeypatch.setattr(auth, '_no_card_trial_open',
+                        lambda member: member.get('id') == primary)
+    _cancel(temp_db, monkeypatch, 'cus_x', 'sub_x')
+    assert temp_db.fetch_household(hh_id)['is_active'] == 1
+
+
+def test_stripe_says_unpaid_is_not_live(monkeypatch):
+    import billing
+    monkeypatch.setattr(billing.stripe.Subscription, 'retrieve',
+                        lambda sub_id: {'status': 'unpaid'})
+    assert billing._subscription_still_live('sub_1') is False
+    monkeypatch.setattr(billing.stripe.Subscription, 'retrieve',
+                        lambda sub_id: {'status': 'active'})
+    assert billing._subscription_still_live('sub_1') is True
+
+
+def test_stripe_error_keeps_a_subscription_live(monkeypatch):
+    import billing
+
+    def _boom(sub_id):
+        raise RuntimeError('stripe down')
+
+    monkeypatch.setattr(billing.stripe.Subscription, 'retrieve', _boom)
+    assert billing._subscription_still_live('sub_1') is True

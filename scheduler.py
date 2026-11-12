@@ -35,10 +35,6 @@ LETTER_EXECUTOR = 'letters'
 LETTER_POOL_SIZE = 10
 # Misfire grace for jobs that do not set their own (the interval jobs).
 MINUTE_JOB_GRACE_SECONDS = 300
-# Catch-up starts no new letter while this many are already being written;
-# the next 30-minute reload asks again. Scheduled crons and watchdog retries
-# are not held back by it. One number, shared with digest recovery.
-from send_window import MAX_EXTRA_BUILDS_IN_FLIGHT as MAX_LETTERS_IN_FLIGHT_FOR_CATCH_UP
 
 
 class MultiUserScheduler:
@@ -519,22 +515,17 @@ class MultiUserScheduler:
                 # review). Catch-up starts its letters on threads of its
                 # own, outside any pool, so a restart in the middle of a
                 # wave could start a dozen full builds on top of the ones
-                # already running. When the box is already writing this
-                # many letters, wait for the next 30-minute reload, which
-                # asks again. An unreadable count waits too: catch-up is
-                # the one build source that can always come back later.
-                try:
-                    import send_window as _sw
-                    _in_flight, _cnt_err = _sw.digests_in_flight(self.db)
-                except Exception as _cnt_exc:  # noqa: BLE001
-                    _in_flight, _cnt_err = None, str(_cnt_exc)
-                if (_in_flight is None
-                        or _in_flight >= MAX_LETTERS_IN_FLIGHT_FOR_CATCH_UP):
+                # already running. While this process is already writing
+                # that many letters, wait for the next 30-minute reload,
+                # which asks again. Counts live build threads, not
+                # digest_jobs rows, so rows a killed process left
+                # 'running' never hold catch-up back.
+                import send_window as _sw
+                _wait, _live = _sw.extra_builds_must_wait()
+                if _wait:
                     print(f"[Scheduler] catch-up for household {hh_id} "
                           f"({email_for_log}) waits for the next reload: "
-                          f"{_in_flight if _in_flight is not None else 'unknown'}"
-                          f" letters already being written"
-                          f"{' (' + _cnt_err + ')' if _cnt_err else ''}")
+                          f"{_live} letters already being written")
                     continue
                 print(f"[Scheduler] Catching up missed digest for household {hh_id} ({email_for_log})")
                 job_id = self.db.create_digest_job(primary_uid, trigger_source='catch_up')
