@@ -144,7 +144,9 @@ class MaintenanceAwareExecutor(ThreadPoolExecutor):
 def _admin_key_ok(request):
     expected = os.environ.get('ADMIN_KEY', '')
     given = request.headers.get('X-Admin-Key') or request.args.get('key', '')
-    return bool(expected) and given == expected
+    import hmac
+    return bool(expected) and hmac.compare_digest(
+        str(given).encode('utf-8'), expected.encode('utf-8'))
 
 
 def _truthy(value):

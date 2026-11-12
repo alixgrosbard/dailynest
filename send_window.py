@@ -108,6 +108,12 @@ def clock_state(now=None):
     return False, False, f"{window_label(hour)} has no scheduled sends."
 
 
+# Extra letter builds (scheduler catch-up, digest recovery) wait while this
+# many letters are already being written. Scheduled sends and watchdog
+# retries do not wait on it. Nov 3 code review, 2026-11-12.
+MAX_EXTRA_BUILDS_IN_FLIGHT = 10
+
+
 def digests_in_flight(db):
     """How many digest jobs are marked 'running' right now.
 

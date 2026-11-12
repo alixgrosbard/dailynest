@@ -659,6 +659,23 @@ def recover_one(db, email, now=None, force=False, dispatch=None):
         return verdict
     user_id = verdict['user_id']
 
+    # Same shared limit the scheduler's catch-up uses (2026-11-12, Nov 3
+    # code review): recovery starts its build on a thread of its own, so it
+    # waits while the box is already writing this many letters. The next
+    # watchdog sweep asks again, and an unreadable count waits too.
+    try:
+        import send_window
+        _cap = send_window.MAX_EXTRA_BUILDS_IN_FLIGHT
+        _busy, _ = send_window.digests_in_flight(db)
+    except Exception:                             # noqa: BLE001 — fail-safe
+        _busy, _cap = None, 0
+    if _busy is None or _busy >= _cap:
+        verdict['recover'] = False
+        verdict['skip'] = (f'{_busy if _busy is not None else "unknown"} '
+                           f'letters already being written; next sweep '
+                           f'asks again')
+        return verdict
+
     with _claim_lock:
         if user_id in _in_flight:
             verdict['recover'] = False
