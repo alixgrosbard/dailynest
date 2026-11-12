@@ -236,3 +236,33 @@ def test_it_is_wired_before_the_one_brain_letter_is_saved():
 def test_the_switch_is_registered():
     src = open(os.path.join(ROOT, 'web_server.py'), encoding='utf-8').read()
     assert "('FIRST_LETTERS_SECOND_READ', 'killsw', None)" in src
+
+
+# ---- _already_in_letter must call are_duplicates(row, probe, kind) ----
+
+def _dup_letter():
+    return {
+        'events': [{'title': 'Greenwich Pediatric Dental: Oliver',
+                    'date': '2026-11-12'}],
+        'action_items': [{'task': 'Return the signed permission slip',
+                          'deadline': '2026-11-12'}],
+    }
+
+
+def test_already_in_letter_sees_a_reworded_event():
+    assert flr._already_in_letter(
+        _dup_letter(), 'event',
+        "Greenwich Pediatric Dental: Oliver's appointment", '2026-11-12')
+
+
+def test_already_in_letter_sees_a_reworded_todo():
+    assert flr._already_in_letter(
+        _dup_letter(), 'action',
+        'Return signed permission slip to teacher', '2026-11-12')
+
+
+def test_already_in_letter_ignores_a_different_fact_same_day():
+    assert not flr._already_in_letter(
+        _dup_letter(), 'event', 'Science Fair', '2026-11-12')
+    assert not flr._already_in_letter(
+        _dup_letter(), 'action', 'Order yearbook', '2026-11-12')

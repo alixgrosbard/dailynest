@@ -329,6 +329,54 @@ def build_problems(ev: Mapping[str, Any], qa_findings: List[Mapping[str, Any]],
         letter = by_email.get(_text(fam).lower())
         add_example(p, (letter or {}).get("email") or fam, c.get("what"), c.get("evidence", ""), letter)
 
+    # 6. A letter that did not arrive: the delivery rows already name the
+    # family; the note used to say only "1 failed".
+    try:
+        for row in ((ev.get("data") or {}).get("delivery") or {}).get("rows") or []:
+            status = _text(row.get("delivery_status")).lower()
+            if status not in ("bounced", "suppressed", "failed"):
+                continue
+            email = _text(row.get("email")).lower()
+            p = problems.get("not_delivered") or problems.setdefault(
+                "not_delivered", _new_problem(
+                    "not_delivered", "A family's letter did not arrive", "delivery"))
+            letter = by_id.get(row.get("id")) or by_email.get(email)
+            add_example(p, email, f"The letter {status} and did not reach {_family(email)}.",
+                        "", letter)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[morning-note] delivery problems skipped: {type(exc).__name__}")
+
+    # 7. The second pass that reads the day's emails again for items the
+    # letter left out. Another module owns the lookup; any failure leaves the
+    # note exactly as it was.
+    if "_second_pass" in ev:             # compose() already asked once
+        missed = ev.get("_second_pass")
+    else:
+        try:
+            import missed_item_check as _missed
+            missed = _missed.note_examples(_db_of(ev), day) if _db_of(ev) is not None else None
+        except Exception:  # noqa: BLE001
+            missed = None
+    try:
+        items = (missed or {}).get("items") or []
+        if items:
+            none_added = not any(i.get("added") for i in items)
+            label = ("Possibly left out of the letter (second pass, watching only)"
+                     if none_added else "Items the second pass found missing")
+            p = problems.setdefault("possibly_missed",
+                                    _new_problem("possibly_missed", label, "second_pass"))
+            for i in items:
+                email = _text(i.get("email")).lower()
+                what = (f"\"{_text(i.get('title'))}\" on {_text(i.get('date'))} is in the "
+                        f"email \"{_text(i.get('subject'))}\" but was not in the letter.")
+                if i.get("added"):
+                    what += " It was added before sending."
+                add_example(p, email, what, i.get("quote", ""),
+                            by_email.get(email) or by_email.get(_family(email)),
+                            i.get("gmail_id", ""), i.get("user_id", ""))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[morning-note] second-pass problems skipped: {type(exc).__name__}")
+
     out = []
     for p in problems.values():
         fams = p.pop("_families", set())
@@ -337,7 +385,10 @@ def build_problems(ev: Mapping[str, Any], qa_findings: List[Mapping[str, Any]],
         if t is not None:
             p["week_avg"] = t.get("week_avg")
         out.append(p)
-    out.sort(key=lambda p: (-p["families"], p["source"] != "fact_check"))
+    # Undelivered and left-out letters mean a parent may have missed
+    # something, so they always lead.
+    first = {"not_delivered": 0, "possibly_missed": 1}
+    out.sort(key=lambda p: (first.get(p["id"], 2), -p["families"], p["source"] != "fact_check"))
     return out
 
 
@@ -371,7 +422,13 @@ def facts(ev: Mapping[str, Any], problems: List[Mapping[str, Any]], links: Mappi
     business = br._business_lines(data.get("engagement") or {}, data.get("activation") or {},
                                   data.get("finances") or {})
     standard = ev.get("standard") or {}
-    return {
+    not_delivered = []
+    for row in (delivery.get("rows") or []):
+        if _text(row.get("delivery_status")).lower() in ("bounced", "suppressed", "failed"):
+            fam = _family(row.get("email"))
+            if fam and fam not in not_delivered:
+                not_delivered.append(fam)
+    out = {
         "day": report_date,
         "letters": {
             "delivered": delivery.get("delivered"),
@@ -383,6 +440,7 @@ def facts(ev: Mapping[str, Any], problems: List[Mapping[str, Any]], links: Mappi
                                                  if isinstance(trends, Mapping) else None),
             "letters_meeting_every_rule": standard.get("passing") if isinstance(standard, Mapping) else None,
             "letters_graded_on_rules": standard.get("graded") if isinstance(standard, Mapping) else None,
+            "not_delivered_to": not_delivered,
         },
         "see_email_buttons": dict(links),
         "families_who_never_got_a_letter": list(never_received or [])[:10],
@@ -398,6 +456,17 @@ def facts(ev: Mapping[str, Any], problems: List[Mapping[str, Any]], links: Mappi
         "business": business,
         "editor_headline": _text((ev.get("editor") or {}).get("headline")),
     }
+    missed = ev.get("_second_pass")
+    if isinstance(missed, Mapping):
+        out["second_pass_before_sending"] = {
+            "letters_checked": missed.get("checked"),
+            "could_not_check": missed.get("could_not_check"),
+            "possible_missed_items": len(missed.get("items") or []),
+        }
+    quiet = ev.get("_quiet_inboxes")
+    if isinstance(quiet, Mapping) and quiet.get("status") == "complete":
+        out["connected_inboxes_gone_quiet"] = list(quiet.get("quiet_inboxes") or [])
+    return out
 
 
 WRITER_SYSTEM = (
@@ -509,6 +578,8 @@ def fallback_opening(f: Mapping[str, Any]) -> str:
     if L.get("families_with_a_mistake") is not None and L.get("families_checked"):
         parts.append(f"{L['families_with_a_mistake']} of {L['families_checked']} families had a "
                      f"mistake a parent would notice.")
+    for fam in (L.get("not_delivered_to") or [])[:3]:
+        parts.append(f"{fam}'s letter did not arrive.")
     b = f["see_email_buttons"]
     if b.get("total"):
         parts.append(f"Of {b['total']} See email buttons, {b['exact']} opened the exact email, "
@@ -554,6 +625,19 @@ def compose(ev: Mapping[str, Any], db, report_date: str, writer=None) -> Dict[st
     qa, never = _spot_check(db, report_date)
     ev = dict(ev)
     ev["_db"] = db
+    # Small extras for the facts, computed here so facts() keeps its
+    # signature. Either lookup failing leaves the note as it was.
+    try:
+        import missed_item_check as _missed
+        sp = _missed.note_examples(db, day)
+        ev["_second_pass"] = sp if isinstance(sp, Mapping) else None
+    except Exception:  # noqa: BLE001
+        ev["_second_pass"] = None
+    try:
+        import safety_net_alarms
+        ev["_quiet_inboxes"] = safety_net_alarms.report_lines(db, day)
+    except Exception:  # noqa: BLE001
+        pass
     problems = build_problems(ev, qa, letters, day)
     links = link_health(letters)
     f = facts(ev, problems, links, never, report_date)

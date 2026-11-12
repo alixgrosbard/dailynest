@@ -401,6 +401,13 @@ def _clean_letter_off_unless_asked(monkeypatch):
     # suite so the report tests keep pinning the old renderer and no test
     # reaches a real model. tests/test_morning_note.py turns it back on.
     monkeypatch.setenv('MORNING_NOTE', '0')
+    # The bounce alarm (webhook) and the second pass before a send would
+    # otherwise email the founder or call a model inside unrelated tests.
+    monkeypatch.setenv('SAFETY_NET_ALARMS', '0')
+    # Existing tests build families with old history rows; keep them on the
+    # usual two-day read. tests/test_read_window.py turns it on.
+    monkeypatch.setenv('READ_WINDOW_FROM_LAST_LETTER', '0')
+    monkeypatch.setenv('MISSED_ITEM_CHECK', '0')
 
 
 @pytest.fixture(autouse=True)

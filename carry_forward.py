@@ -496,16 +496,46 @@ def _letter_row(row, kind, origin=None):
     return out
 
 
+def family_zone(db, user_id):
+    """The family's own timezone as a ZoneInfo, or None when it cannot be
+    read. Never raises."""
+    try:
+        from zoneinfo import ZoneInfo
+        name = str(((db.get_user(user_id) or {}).get('timezone')) or '').strip()
+        return ZoneInfo(name) if name else None
+    except Exception:
+        return None
+
+
+def sent_local_day(sent_at, zone):
+    """The 'YYYY-MM-DD' day a UTC digest_history stamp falls on in `zone`.
+    With no zone, or an unreadable stamp, the stamp's own first ten
+    characters (the old UTC-day behaviour)."""
+    raw = str(sent_at or '')
+    if zone is None:
+        return raw[:10]
+    try:
+        from since_yesterday import parse_sent_at
+        parsed = parse_sent_at(raw)
+        if parsed is None:
+            return raw[:10]
+        return parsed.astimezone(zone).strftime('%Y-%m-%d')
+    except Exception:
+        return raw[:10]
+
+
 def last_letter(db, user_id, today_iso):
-    """The most recent letter delivered before today, as (sent_at, html)."""
+    """The most recent letter delivered before today on the family's own
+    clock, as (sent_at, html). `sent_at` stays the raw UTC stamp."""
     try:
         rows = db.get_user_digest_history(user_id, limit=5) or []
     except Exception as exc:
         print(f'[carry-forward] history read failed (non-fatal): {exc}')
         return '', ''
+    zone = family_zone(db, user_id)
     for row in rows:
         sent = str((row or {}).get('sent_at') or '')
-        if sent and sent[:10] < today_iso:
+        if sent and sent_local_day(sent, zone) < today_iso:
             return sent, (row or {}).get('digest_content') or ''
     return '', ''
 

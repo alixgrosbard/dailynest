@@ -27,6 +27,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 
 import hashlib
 import json
+import math
 import os
 import threading
 import re
@@ -45,6 +46,88 @@ import stored_clock
 # input — comfortably inside the model's context, generous enough that a
 # normal week is never truncated.
 MAX_EMAILS = 120
+
+# How far back a daily letter reads. Two days is right for a family who got
+# a letter yesterday; a family cut off, paused or failing for a while must
+# read everything since the last letter that actually read the inbox.
+READ_WINDOW_DAYS = 2
+READ_WINDOW_MAX_DAYS = 14
+READ_WINDOW_SLACK_HOURS = 2
+
+
+def read_window_enabled():
+    """Kill switch READ_WINDOW_FROM_LAST_LETTER (unset = ON). SUNSET:
+    delete once ON two clean fleet weeks with gap letters reading the
+    missed mail; keep as a never-widen kill switch otherwise."""
+    raw = (os.environ.get('READ_WINDOW_FROM_LAST_LETTER') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def window_email_cap(days):
+    """Newest-N messages kept for a window of `days`. A wider window gains
+    nothing if the same 120 newest are all it keeps."""
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        return MAX_EMAILS
+    if days <= READ_WINDOW_DAYS:
+        return MAX_EMAILS
+    return min(MAX_EMAILS * math.ceil(days / 2), MAX_EMAILS * 3)
+
+
+def read_window_days(db, user_id, now=None):
+    """Days of mail today's letter should read: back to the last letter
+    that read the inbox (`digest_history.email_count` above 0; store-only
+    reconnect letters record 0), plus a day of overlap. Fail-open: any problem is the usual two days."""
+    if not read_window_enabled():
+        return READ_WINDOW_DAYS
+    try:
+        import business_report_data as brd
+        import db_portable
+        import since_yesterday
+        now = now or datetime.now(timezone.utc)
+        start = now - timedelta(days=READ_WINDOW_MAX_DAYS + 2)
+        col = db_portable.ts('sent_at', db)
+        lo = db_portable.ts('?', db)
+        hi = db_portable.ts('?', db)
+        rows = brd._read_table(
+            db, 'digest_history', columns='sent_at,email_count',
+            where=f'user_id = ? AND {col} >= {lo} AND {col} < {hi}',
+            params=(user_id, brd._bound_text(start),
+                    brd._bound_text(now + timedelta(minutes=5))))
+        newest = None
+        for row in rows:
+            try:
+                read_count = int(row.get('email_count') or 0)
+            except (TypeError, ValueError):
+                read_count = 0
+            if read_count <= 0:
+                continue
+            stamp = since_yesterday.parse_sent_at(row.get('sent_at'))
+            if stamp is not None and (newest is None or stamp > newest):
+                newest = stamp
+        if newest is not None:
+            hours = max(0.0, (now - newest).total_seconds() / 3600.0)
+            days = math.ceil(
+                max(0.0, hours - READ_WINDOW_SLACK_HOURS) / 24) + 1
+            days = max(READ_WINDOW_DAYS, min(READ_WINDOW_MAX_DAYS, days))
+            if days > READ_WINDOW_DAYS:
+                print(f'[oneshot] read window widened to {days} days '
+                      f'(last letter that read the inbox: {int(hours)} '
+                      f'hours ago)')
+            return days
+        if db.has_digest_history(user_id):
+            print(f'[oneshot] read window widened to {READ_WINDOW_MAX_DAYS} '
+                  f'days (last letter that read the inbox: none in '
+                  f'{READ_WINDOW_MAX_DAYS + 2} days)')
+            return READ_WINDOW_MAX_DAYS
+        return READ_WINDOW_DAYS
+    except Exception as exc:  # noqa: BLE001
+        print(f'[oneshot] read window left at {READ_WINDOW_DAYS} days '
+              f'(non-fatal): {type(exc).__name__}')
+        return READ_WINDOW_DAYS
+
+
 SUNDAY_HANDLED_SOURCE_CAP = 30
 SUNDAY_HANDLED_SOURCE_QUERY = (
     '{RSVP registration "form submitted" "submission received" confirmed '
@@ -2821,6 +2904,33 @@ def _close_truncated_json(text):
     return result
 
 
+_REPLY_CUT_LOCAL = threading.local()
+
+
+def _reset_reply_cut():
+    """Clear this thread's "a reply was repaired from a cut-off" marker."""
+    _REPLY_CUT_LOCAL.cut = False
+
+
+def _reply_was_cut():
+    """True when `_salvage_json` closed a truncated reply on this thread
+    since the last `_reset_reply_cut()`."""
+    return bool(getattr(_REPLY_CUT_LOCAL, 'cut', False))
+
+
+def _reply_ended_normally(resp):
+    """True when the provider says the model finished on its own. A
+    missing or unknown stop reason is NOT a normal ending."""
+    reason = getattr(resp, 'stop_reason', None)
+    return str(reason or '').strip().lower() in (
+        'end_turn', 'stop', 'stop_sequence')
+
+
+class WriterReplyCutOff(Exception):
+    """A writer reply was cut off at the output cap and only the part
+    that parsed would be kept."""
+
+
 def _salvage_json(text):
     """Repair a near-miss writer reply instead of fail-closing the whole
     build. Two classes, in order: (A) a missing comma between pretty-
@@ -2852,6 +2962,7 @@ def _salvage_json(text):
         try:
             data = json.loads(closed)
             print('[oneshot] salvaged writer JSON (truncated)')
+            _REPLY_CUT_LOCAL.cut = True
             return data
         except json.JSONDecodeError as err:
             last_err = err
@@ -5017,6 +5128,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         user, children, writer_source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
     used_lean = False
+    reply_cut = False
     prompted_source = source
     writer_source = [dict(em, body=trim_body(em.get('body', '')))
                      for em in source]
@@ -5024,9 +5136,13 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
         _log_oneshot_call(resp, caller, model, user_id)
+        _reset_reply_cut()
         data, resp = _extract_json_or_nudge(
             client, model, prompt, resp, user_id, caller)
+        reply_cut = _reply_was_cut() and not _reply_ended_normally(resp)
+        _reset_reply_cut()
     except Exception as e:
+        _reset_reply_cut()
         if (not lean_fallback_enabled()
                 or not (_provider_unwell(e) or _is_prompt_too_long(e))
                 or _window_is_already_lean(source)):
@@ -5045,8 +5161,14 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
         _log_oneshot_call(resp, f'{caller}.lean', model, user_id)
+        _reset_reply_cut()
         data, resp = _extract_json_or_nudge(
             client, model, prompt, resp, user_id, f'{caller}.lean')
+        reply_cut = _reply_was_cut() and not _reply_ended_normally(resp)
+        _reset_reply_cut()
+    if reply_cut:
+        print('[oneshot] writer reply cut off at the output cap; kept what '
+              f'parsed (caller={caller}, emails={len(source)})')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed, resp, data = _normalize_and_bind_sources(
@@ -5109,6 +5231,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             'cap': len(writer_source)}
         writer_plan = _single_call_plan(
             source, caller, read=prompted_source, lean=True)
+    if reply_cut:
+        parsed['_reply_cut'] = True
+        if isinstance(writer_plan, dict):
+            writer_plan = dict(writer_plan, reply_cut=1)
     if writer_plan:
         parsed['_writer_plan'] = writer_plan
     if checkpoint_context is not None:
@@ -5897,14 +6023,22 @@ def _html_to_plain(html, max_chars=REMEMBER_BRIEFING_CHARS):
 
 def _yesterday_sent_html(db, user_id, today_iso):
     """Most recent digest sent BEFORE today — not this morning's old-pipeline
-    send (feeding that in would be composing from the junk tables)."""
+    send (feeding that in would be composing from the junk tables).
+    "Before today" is the family's own day, not the UTC day."""
     try:
         rows = db.get_user_digest_history(user_id, limit=5) or []
     except Exception as e:
         print(f'[oneshot] digest_history read failed (non-fatal): {e}')
         return ''
+    try:
+        import carry_forward as _cf
+        zone = _cf.family_zone(db, user_id)
+        day_of = lambda s: _cf.sent_local_day(s, zone)  # noqa: E731
+    except Exception:
+        day_of = lambda s: s[:10]  # noqa: E731
     for row in rows:
-        sent = str((row or {}).get('sent_at') or '')[:10]
+        raw = str((row or {}).get('sent_at') or '')
+        sent = day_of(raw)
         if sent and sent < today_iso:
             return (row or {}).get('digest_content') or ''
     return ''
@@ -15044,6 +15178,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         checkpoint_context=checkpoint_context))
 
         def load_current_sources(**kwargs):
+            if days > READ_WINDOW_DAYS and 'cap' not in kwargs:
+                kwargs['cap'] = window_email_cap(days)
             return (live_source_loader('current', today_iso) if live_source_loader
                     else _fetch_window_emails(
                         user_id, days, checkpoint_context=checkpoint_context,
@@ -15470,6 +15606,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                 {'parsed': parsed})
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
+            # A SECOND PASS BEFORE EVERY SEND (founder 2026-11-10: "zero
+            # missed important dates or reminders"). Every other reader
+            # looks only at rows already in the letter; this one asks what
+            # the emails state that the letter does not. Watch-only unless
+            # MISSED_ITEM_CHECK=act; live builds only; fail-open. An opening
+            # letter already had the fuller second read above.
+            if (persist and not strict_shadow and not emails_injected
+                    and not (isinstance(parsed, dict)
+                             and parsed.get('_second_read'))):
+                try:
+                    import missed_item_check as _missed
+                    if _missed.scope() != 'off':
+                        _missed.check_letter(
+                            db, parsed, emails or [], children, today_iso,
+                            user_id=user_id, user_email=user_email)
+                except Exception as _mic_e:  # noqa: BLE001
+                    print(f'[missed-item-check] skipped (fail-open): {_mic_e}')
             # Checkpoint restoration serializes parsed data and therefore
             # cannot retain the process-local amendment proof.  Rebuild it
             # from the fetched source and current stored state before any
@@ -19695,7 +19848,8 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
 
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                  caller='oneshot_digest.deep', remember_block=None,
-                 one_brain=None, checkpoint_context=None):
+                 one_brain=None, checkpoint_context=None,
+                 accept_cut_reply=True):
     if one_brain is None:
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
@@ -19715,8 +19869,17 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain_override=one_brain)
     resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
+    _reset_reply_cut()
     data, resp = _extract_json_or_nudge(
         client, model, prompt, resp, user_id, caller)
+    reply_cut = _reply_was_cut() and not _reply_ended_normally(resp)
+    _reset_reply_cut()
+    if reply_cut and not accept_cut_reply and len(emails) >= 2:
+        raise WriterReplyCutOff(
+            f'writer reply cut off at the output cap ({len(emails)} emails)')
+    if reply_cut:
+        print('[oneshot] writer reply cut off at the output cap; kept what '
+              f'parsed (caller={caller}, emails={len(emails)})')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     if one_brain is None:
@@ -19748,6 +19911,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                     if isinstance(row, dict):
                         row.pop('sunday_planning', None)
             parsed['already_handled'] = []
+    if reply_cut and isinstance(parsed, dict):
+        parsed['_reply_cut'] = True
     if one_brain and parsed.get('_ignored_email_nums'):
         ignored_email_ids = []
         for value in parsed.get('_ignored_email_nums') or []:
@@ -19877,6 +20042,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 restored.setdefault('_writer_plan', writer_plan)
             return restored
 
+    split_for_cut = []
+
     def _one(bound):
         i, end = bound
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
@@ -19894,15 +20061,19 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             return _brief_chunk(
                 user, children, source_chunk, today_iso, client, model,
                 user_id, caller=caller, remember_block=rb,
-                one_brain=one_brain, checkpoint_context=checkpoint_context)
+                one_brain=one_brain, checkpoint_context=checkpoint_context,
+                accept_cut_reply=False)
         except Exception as exc:
             recoverable = (
                 isinstance(exc, json.JSONDecodeError)
+                or isinstance(exc, WriterReplyCutOff)
                 or type(exc).__name__ == 'APITimeoutError'
                 or _is_prompt_too_long(exc))
             if not recoverable or len(source_chunk) < 2:
                 raise
             midpoint = len(source_chunk) // 2
+            if isinstance(exc, WriterReplyCutOff):
+                split_for_cut.append(1)
             # One split only: this adds two chunk attempts, including their
             # normal JSON nudge and source-check paths, never a retry tree.
             print(f'[oneshot] {caller} writer chunk failed with '
@@ -19933,11 +20104,21 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             chunks.extend(result)
         else:
             chunks.append(result)
+    cut_chunks = sum(
+        1 for chunk in chunks
+        if isinstance(chunk, dict) and chunk.get('_reply_cut'))
     parsed = _union_parsed(
         chunks,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso, finalize=not defer_finalization)
+    if cut_chunks or split_for_cut:
+        if isinstance(writer_plan, dict):
+            writer_plan = dict(
+                writer_plan, reply_cut=cut_chunks,
+                reply_cut_split=len(split_for_cut))
+        if cut_chunks and isinstance(parsed, dict):
+            parsed['_reply_cut'] = cut_chunks
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-gathered', checkpoint_inputs, {'parsed': parsed})
