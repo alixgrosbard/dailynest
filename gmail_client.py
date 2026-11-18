@@ -915,6 +915,12 @@ class GmailClient:
                 return label, sms_media.OcrOutcome(
                     sms_media.STATUS_SKIPPED, reason='too_large')
             allow_vision = self._pdf_picture_ocr_enabled()
+            skip_signature = self._skip_signature_images_enabled()
+            if (skip_signature and size
+                    and size < self._ATTACHED_IMG_MIN_BYTES):
+                self._note_signature_skip(message_id)
+                return label, sms_media.OcrOutcome(
+                    sms_media.STATUS_SKIPPED, reason='signature_size')
         try:
             data = self._part_image_data(part, message_id)
         except Exception as e:                        # noqa: BLE001
@@ -935,6 +941,20 @@ class GmailClient:
                        or len(raw) > self._INLINE_IMG_MAX_BYTES):
             return label, sms_media.OcrOutcome(
                 sms_media.STATUS_SKIPPED, reason='size_window')
+        if not inline and skip_signature:
+            tiny = len(raw) < self._ATTACHED_IMG_MIN_BYTES
+            if not tiny:
+                try:
+                    import upload_limits
+                    dims = upload_limits.image_dimensions(raw)
+                except Exception:                     # noqa: BLE001
+                    dims = None
+                tiny = bool(dims) and min(dims) < \
+                    self._ATTACHED_IMG_MIN_SHORT_SIDE_PX
+            if tiny:
+                self._note_signature_skip(message_id)
+                return label, sms_media.OcrOutcome(
+                    sms_media.STATUS_SKIPPED, reason='signature_size')
         ctype = (part.get('mimeType') or 'image/png').lower()
         return label, self._ocr_image_outcome(
             raw, ctype, allow_vision=allow_vision,
@@ -1451,6 +1471,39 @@ class GmailClient:
     _INLINE_IMG_MAX_BYTES = 5 * 1024 * 1024
     _INLINE_IMG_MAX_PER_EMAIL = 2
     _INLINE_OCR_MIME = ('image/jpeg', 'image/png')
+
+    # Attached images below these are an email signature (Outlook's
+    # image001.png logo and social icons), not a flyer: under 4 KB, or a
+    # short side under 100 px. The provider rejects many of them anyway
+    # (13x13, 20x20, 721x5) after we have paid for the call.
+    _ATTACHED_IMG_MIN_BYTES = 4 * 1024
+    _ATTACHED_IMG_MIN_SHORT_SIDE_PX = 100
+
+    @staticmethod
+    def _skip_signature_images_enabled() -> bool:
+        """Skip signature-sized ATTACHED images before paying a vision read.
+
+        ON by default (founder approved 2026-11-18). Set
+        OCR_SKIP_SIGNATURE_IMAGES=0/false/no/off to restore the old
+        behaviour (every named image attachment is read). Read at call time.
+        Only `_image_part_outcome` consults it, and only for non-inline parts.
+
+        SUNSET: permanent cost floor; retire the switch after two clean
+        weeks with no report of a real flyer skipped, keep the rule."""
+        v = (os.environ.get('OCR_SKIP_SIGNATURE_IMAGES') or '').strip().lower()
+        return v not in ('0', 'false', 'no', 'off')
+
+    def _note_signature_skip(self, message_id):
+        """One log line per email, not per icon. Bounded in memory."""
+        seen = getattr(self, '_signature_skip_logged', None)
+        if seen is None:
+            seen = set()
+            self._signature_skip_logged = seen
+        key = str(message_id or '')
+        if key in seen or len(seen) >= 500:
+            return
+        seen.add(key)
+        print(f"[image-ocr] skipped signature-size image(s) in {key}")
 
     @staticmethod
     def _inline_image_ocr_enabled() -> bool:

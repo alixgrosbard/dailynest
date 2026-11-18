@@ -30136,6 +30136,11 @@ def admin_qa_spot_check():
             }, 200
 
     def _build_client():
+        import maintain_mode as _mm
+        if _mm.test_lanes_paused():
+            print("[admin/qa] AI review paused (maintain mode); "
+                  "deterministic checks still run")
+            return None
         import llm_client as _llmk
         if not _llmk.active_vendor_key_present():
             return None  # deterministic checks still run; AI review skipped
@@ -45431,10 +45436,26 @@ _KNOWN_FLAGS = (
     ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
     # A finished picture read is reused across days per mailbox instead of
     # paid for again (attachment_transcripts.py, AI-cost plan Step C).
-    # Default OFF. SUNSET: make unconditional after two clean fleet weeks.
-    ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None),
+    # KILL SWITCH, unset = ON since 2026-11-18 (cost cut, maintain mode; it
+    # was a default-off bool). 0 turns it off. SUNSET: make unconditional
+    # after two clean fleet weeks.
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'killsw', None),
     ('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv',
      'ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'),
+    # Maintain mode, 2026-11-18 (founder: pause test and report lanes that
+    # spend the live AI key). KILL SWITCHES, unset = ON; the production host
+    # is at its env-var cap so the defaults live in code. TEST_LANES_PAUSED
+    # pauses the nightly letter-ledger shadow tick and the AI read inside
+    # the nightly QA spot-check (maintain_mode.py); 0 runs them again.
+    # The other three are read by the empty-letter retry limits, the
+    # source-correction skip and the signature-image OCR skip (cost cuts).
+    # SUNSET: delete TEST_LANES_PAUSED with maintain_mode.py when the paused
+    # lanes are deleted or Alix leaves maintain mode; retire the other three
+    # after two clean fleet weeks.
+    ('TEST_LANES_PAUSED', 'killsw', None),
+    ('EMPTY_LETTER_RETRY_LIMITS', 'killsw', None),
+    ('SOURCE_CORRECTION_SKIP', 'killsw', None),
+    ('OCR_SKIP_SIGNATURE_IMAGES', 'killsw', None),
     # WRITER_PROMPT_CACHE_PREFIX (AI-cost plan Step D): the writer rulebook
     # rides as a cacheable system prefix. Default OFF. SUNSET: make
     # unconditional and delete the flag after two clean fleet weeks.

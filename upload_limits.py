@@ -50,3 +50,15 @@ def zip_too_big(raw, label=''):
               % (label or 'office file', total, len(infos)))
         return True
     return False
+
+
+def image_dimensions(raw):
+    """`(width, height)` read from the image header only, or None when
+    Pillow is missing or the header is unreadable. Never raises."""
+    try:
+        Image = _pillow_image()
+        with Image.open(io.BytesIO(raw)) as im:
+            w, h = im.size
+        return int(w), int(h)
+    except Exception:
+        return None

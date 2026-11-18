@@ -401,6 +401,20 @@ def _clean_letter_off_unless_asked(monkeypatch):
     # suite so the report tests keep pinning the old renderer and no test
     # reaches a real model. tests/test_morning_note.py turns it back on.
     monkeypatch.setenv('MORNING_NOTE', '0')
+    # The 2026-11-18 cost cuts are kill switches, on by default in the
+    # product. Off for the suite so the older tests keep pinning the
+    # behaviour each switch restores (the paid source-correction call,
+    # the unlimited empty-letter retries, reading every attached image,
+    # the nightly ledger shadow tick) and so no test opens the real
+    # picture-memory store. Each cut's own test file turns it back on:
+    # test_source_correction_skip, test_empty_letter_limits,
+    # test_ocr_signature_floor, test_attachment_transcripts,
+    # test_maintain_mode.
+    monkeypatch.setenv('SOURCE_CORRECTION_SKIP', '0')
+    monkeypatch.setenv('EMPTY_LETTER_RETRY_LIMITS', '0')
+    monkeypatch.setenv('OCR_SKIP_SIGNATURE_IMAGES', '0')
+    monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', '0')
+    monkeypatch.setenv('TEST_LANES_PAUSED', '0')
 
 
 @pytest.fixture(autouse=True)

@@ -4582,6 +4582,25 @@ def _transfer_retry_sources(original, retry):
     return transferred
 
 
+def source_correction_skipped():
+    """True when a bad first-draft citation does NOT trigger a second paid
+    writer call asking for "the COMPLETE JSON again".
+
+    Kill switch `SOURCE_CORRECTION_SKIP`, read at call time. Unset = ON
+    (skip); `0/false/no/off` = the old paid retry. Founder approved
+    2026-11-18. The trade: letter rows are identical either way, because
+    the first draft's rows always ship and the retry only ever lent source
+    metadata; rows whose citation was invalid keep no proven source link,
+    exactly as already happens whenever the retry is discarded (about two
+    times in three).
+
+    SUNSET: retire the switch and delete the retry branch after two clean
+    weeks with the morning note's See email counts about level; or restore
+    the retry in a citations-only form."""
+    return (os.environ.get('SOURCE_CORRECTION_SKIP') or '').strip().lower() \
+        not in ('0', 'false', 'no', 'off')
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
@@ -4746,6 +4765,13 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     try:
         return _trusted(parsed), resp, data
     except SourceBindingError as error:
+        if source_correction_skipped():
+            # No second paid call. Same result as a failed correction call.
+            return (_fallback(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction skipped: ' + str(error))),
+                    resp, data)
         semantic_before = {
             key: sorted(filter(None, (_editorial_fingerprint(row, key)
                                       for row in parsed.get(key) or [])))
@@ -14900,7 +14926,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     rescue_emails=school_retry_may1_emails,
                     open_actions=open_actions, open_events=open_events,
                     school_ctx=school_ctx,
-                    checkpoint_context=checkpoint_context)
+                    checkpoint_context=checkpoint_context,
+                    live=bool(persist))
                 if parsed.get('error'):
                     parsed['_email_count'] = int(
                         parsed.get('_email_count') or 0)
@@ -15280,7 +15307,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 rescue_emails=school_retry_may1_emails,
                 open_actions=open_actions, open_events=open_events,
                 school_ctx=school_ctx,
-                checkpoint_context=checkpoint_context)
+                checkpoint_context=checkpoint_context,
+                live=bool(persist))
             if parsed.get('error'):
                 parsed['_email_count'] = len(emails or [])
                 parsed['_model'] = model
@@ -20118,8 +20146,13 @@ def ensure_one_brain_letter_has_row(
         db, user_id, user_email, parsed, emails, children, today_iso,
         client, model, user=None, emails_injected=False, rescue_emails=None,
         open_actions=None, open_events=None, school_ctx=None,
-        checkpoint_context=None):
-    """Search, recover stored truth, or fail before a zero-row letter ships."""
+        checkpoint_context=None, live=False):
+    """Search, recover stored truth, or fail before a zero-row letter ships.
+
+    `live=True` (a build that persists) does not repeat a paid spring
+    look-back that already found nothing for this family today
+    (`empty_letter_limits`). An empty letter is still held afterwards,
+    never mailed."""
     parsed = parsed or {}
     emails = list(emails or [])
     try:
@@ -20137,11 +20170,31 @@ def ensure_one_brain_letter_has_row(
                 client = _oneshot_client(model)
             except Exception as exc:
                 print(f'[oneshot] empty-rescue client skipped: {exc}')
-        parsed, emails = rescue_empty_letter(
-            user_id, parsed, children, emails, today_iso,
-            client, model, user=user, injected=emails_injected,
-            rescue_emails=rescue_emails, one_brain=True,
-            checkpoint_context=checkpoint_context)
+        limits = None
+        if live:
+            try:
+                import empty_letter_limits as limits
+                if not limits.enabled():
+                    limits = None
+            except Exception:
+                limits = None
+        if limits is not None and limits.rescue_done_today(user_id, today_iso):
+            parsed['_empty_rescue'] = 'skip_done_today'
+            print(f'[oneshot] empty-letter look-back skipped for '
+                  f'{user_email or user_id}: already ran today')
+        else:
+            parsed, emails = rescue_empty_letter(
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
+                rescue_emails=rescue_emails, one_brain=True,
+                checkpoint_context=checkpoint_context)
+            # Only a look-back that found NOTHING is done for the day. One
+            # that recovered rows is not marked: if that build dies before
+            # it saves, the retry must be able to look again.
+            if (limits is not None
+                    and parsed.get('_empty_rescue') in (
+                        'searched', 'nothing_found')):
+                limits.mark_rescue_done(user_id, today_iso)
 
     parsed = stamp_stored_school_days(
         db, user_id, user_email, parsed, today_iso)

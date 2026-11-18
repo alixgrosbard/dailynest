@@ -1183,6 +1183,12 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             # Unknown recovery state means alert. Silence is only earned by
             # proof that another automatic attempt owns the failure.
             automatic_recovery = False
+        try:
+            if oneshot_digest.EMPTY_LETTER_HOLD_ERROR in str(err):
+                import empty_letter_limits as _ell
+                _ell.record_hold(user_id, oneshot_digest._family_today_iso(user))
+        except Exception as _ell_err:
+            print(f"[oneshot] could not record the empty hold: {_ell_err}")
         oneshot_digest.maybe_alert_failclosed(
             f"DailyNest: 2.0 digest failed closed for {user_email}",
             f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}",

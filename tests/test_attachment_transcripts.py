@@ -71,12 +71,20 @@ def test_extractor_version_changes_when_prompt_changes(monkeypatch):
 # switches
 # ---------------------------------------------------------------------------
 
-def test_reuse_is_off_by_default(monkeypatch, tmp_path):
+def test_reuse_is_on_by_default_and_zero_turns_it_off(monkeypatch, tmp_path):
     monkeypatch.delenv('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', raising=False)
     monkeypatch.delenv('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', raising=False)
-    assert att.reuse_enabled() is False
-    assert att.reuse_enabled_for('u1', str(tmp_path / 'x.db')) is False
-    assert att.store_for('u1', str(tmp_path / 'x.db')) is None
+    assert att.reuse_enabled() is True
+    assert att.reuse_enabled_for('u1', str(tmp_path / 'x.db')) is True
+    assert isinstance(att.store_for('u1', str(tmp_path / 'x.db')),
+                      att.TranscriptStore)
+    for off in ('0', 'false', 'No', ' OFF '):
+        monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', off)
+        assert att.reuse_enabled() is False
+        assert att.reuse_enabled_for('u1', str(tmp_path / 'x.db')) is False
+        assert att.store_for('u1', str(tmp_path / 'x.db')) is None
+    monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', '1')
+    assert att.reuse_enabled() is True
 
 
 def test_reuse_accounts_narrow_to_named_families(monkeypatch, tmp_path):
@@ -459,6 +467,6 @@ def test_bind_mailbox_tolerates_test_stand_ins():
 
 def test_flags_are_registered_for_admin_flags_page():
     src = open(os.path.join(os.path.dirname(__file__), '..', 'web_server.py')).read()
-    assert "('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None)" in src
+    assert "('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'killsw', None)" in src
     assert "'ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv'" in src
     assert "id='attachment_transcripts_cleanup'" in src

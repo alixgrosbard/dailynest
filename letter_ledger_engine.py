@@ -3564,6 +3564,10 @@ def daily_tick(db, now_utc=None):
         if not shadow_enabled():
             out['skipped'] = 'flag off'
             return out
+        import maintain_mode
+        if maintain_mode.test_lanes_paused():
+            out['skipped'] = 'test lanes paused (maintain mode)'
+            return out
         from datetime import datetime as _dt
         import digest_qa
         allowed, why = digest_qa.quiet_window_state(now_utc or _dt.utcnow())
