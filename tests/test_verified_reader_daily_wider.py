@@ -188,15 +188,26 @@ def test_both_database_backends_offer_the_count():
 # 2. On by default
 # ===========================================================================
 
-def test_unset_is_on_and_only_the_off_words_turn_it_off(env, monkeypatch):
+def test_unset_is_off_and_only_the_on_words_turn_it_on(env, monkeypatch):
+    # Alix 2026-11-19: stop every test letter. Unset sends nothing.
     monkeypatch.delenv('VERIFIED_READER_SHADOW', raising=False)
-    assert vrd.enabled() is True
-    for off in ('0', 'false', 'no', 'off', ' OFF '):
+    assert vrd.enabled() is False
+    for off in ('0', 'false', 'no', 'off', ' OFF ', '', 'maybe'):
         monkeypatch.setenv('VERIFIED_READER_SHADOW', off)
         assert vrd.enabled() is False
-    for on in ('1', 'true', 'yes', 'on', ''):
+    for on in ('1', 'true', 'yes', 'on', ' ON '):
         monkeypatch.setenv('VERIFIED_READER_SHADOW', on)
         assert vrd.enabled() is True
+
+
+def test_a_tick_with_it_unset_does_nothing_and_mails_nobody(monkeypatch):
+    monkeypatch.delenv('VERIFIED_READER_SHADOW', raising=False)
+
+    def boom(*a, **k):
+        raise AssertionError('must not run while unset')
+    monkeypatch.setattr(vrd, '_tick_one', boom)
+    monkeypatch.setattr(vrd, '_send_to_founder', boom)
+    assert vrd.run_scheduled(_utc_at(2), Db())['status'] == 'off'
 
 
 def test_the_suite_has_it_off_by_default():
@@ -205,10 +216,10 @@ def test_the_suite_has_it_off_by_default():
     assert vrd.enabled() is False
 
 
-def test_it_is_a_kill_switch_on_the_admin_flag_registry():
+def test_it_is_an_off_by_default_switch_on_the_admin_flag_registry():
     import web_server
     rows = {r[0]: r for r in web_server._KNOWN_FLAGS}
-    assert rows['VERIFIED_READER_SHADOW'][1] == 'killsw'
+    assert rows['VERIFIED_READER_SHADOW'][1] == 'bool'
     assert rows['VERIFIED_READER_ACCOUNTS'][1:] == ('csv', 'VERIFIED_READER_SHADOW')
 
 
@@ -227,7 +238,8 @@ def test_off_for_everyone_touches_nothing_and_imports_nothing(monkeypatch):
     assert 'verified_reader' not in sys.modules
 
 
-def test_a_tick_with_it_unset_runs_the_three_plus_the_chosen(env, monkeypatch):
+def test_a_tick_switched_on_runs_the_three_plus_the_chosen(env, monkeypatch):
+    monkeypatch.setenv('VERIFIED_READER_SHADOW', '1')
     monkeypatch.setattr(od, 'bakeoff_running', lambda: False)
     seen = []
     monkeypatch.setattr(vrd, '_tick_one', lambda od_, db, email_, now: seen.append(email_) or 'done')

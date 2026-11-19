@@ -1840,7 +1840,7 @@ def _start_scheduler():
             replace_existing=True,
         )
         print("[Scheduler] verified reader shadow started (every 15 min; "
-              "does nothing when VERIFIED_READER_SHADOW is 0)")
+              "does nothing unless VERIFIED_READER_SHADOW is 1)")
 
         # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
         # card against GitHub and how long since anyone touched it, and
@@ -47081,8 +47081,8 @@ _KNOWN_FLAGS = (
     #   the one test letter she grades. SIMPLE_LETTER_DAILY_ACCOUNTS may
     #   only narrow the founder-only list. SUNSET: delete with the module.
     ('SIMPLE_LETTER_DAILY', 'bool', None),
-    #   VERIFIED_READER_SHADOW -- kill switch, unset = ON (2026-11-01; was
-    #   default OFF). Phase 1 of the verified reader (verified_reader.py): the
+    #   VERIFIED_READER_SHADOW -- unset = OFF since 2026-11-19 (Alix: stop
+    #   every test run; it was a kill switch, unset = ON, from 2026-11-01). Phase 1 of the verified reader (verified_reader.py): the
     #   founder, two friendlies and the five busiest other families (picked
     #   once, stored), in the quiet hours, one Claude read of the inbox into
     #   a code-checked item list, printed with today's renderer and kept as a
@@ -47091,7 +47091,7 @@ _KNOWN_FLAGS = (
     #   customer table. Set 0 to stop. VERIFIED_READER_ACCOUNTS may only
     #   narrow that set. SUNSET: retire when the reader replaces the writer or
     #   the experiment is dropped.
-    ('VERIFIED_READER_SHADOW', 'killsw', None),
+    ('VERIFIED_READER_SHADOW', 'bool', None),
     ('VERIFIED_READER_ACCOUNTS', 'csv', 'VERIFIED_READER_SHADOW'),
     #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
     #   pilot accounts only (founder first). 1 = every family. 0 = nobody.

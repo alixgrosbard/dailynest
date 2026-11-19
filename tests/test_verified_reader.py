@@ -1446,7 +1446,7 @@ def test_admin_route_is_dry_by_default_and_runs_one_step_on_execute(client, db_e
 def test_the_scheduler_job_and_the_flag_are_wired_in_web_server():
     src = open('web_server.py', encoding='utf-8').read()
     assert "id='verified_reader'" in src and 'verified_reader_daily' in src
-    assert "('VERIFIED_READER_SHADOW', 'killsw', None)" in src
+    assert "('VERIFIED_READER_SHADOW', 'bool', None)" in src
 
 
 # ---------------------------------------------------------------------------

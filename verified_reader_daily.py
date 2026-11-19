@@ -113,11 +113,14 @@ def _mono():
     return time.monotonic()
 
 
+_ON_VALUES = ('1', 'true', 'yes', 'on')
+
+
 def enabled():
-    """Kill switch: unset = ON; 0/false/no/off turns it off for everyone.
-    Read at call time. (The default lives here because Render's env list is
-    full.)"""
-    return (os.environ.get(FLAG) or '').strip().lower() not in _OFF_VALUES
+    """Unset = OFF since 2026-11-19 (Alix: stop every test run outside the
+    letters customers already get); only 1/true/yes/on turns it on. Read at
+    call time. (The default lives here because Render's env list is full.)"""
+    return (os.environ.get(FLAG) or '').strip().lower() in _ON_VALUES
 
 
 def _stored_chosen():
