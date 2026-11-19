@@ -1470,6 +1470,14 @@ def test_artifacts_are_kept_under_the_shadow_folder_and_found_again(db_env):
 
 
 def test_run_now_runs_one_step_keeps_the_artifacts_and_releases_the_lock(db_env, monkeypatch):
+    # run_now reads the real clock. Pin it inside this file's world (late
+    # October 2026), or the Nov 7 party below is already over on the day
+    # the suite runs and the item reads as expired instead of open.
+    class _PinnedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return TODAY.astimezone(tz) if tz else TODAY.replace(tzinfo=None)
+    monkeypatch.setattr(vrd, 'datetime', _PinnedClock)
     monkeypatch.setattr(vrd, 'ALLOWLIST', frozenset({OWNER}))
     monkeypatch.setattr(od, 'bakeoff_letters_in_flight', lambda: 0)
     mail = [email('p1', 20, 'Maya party', PARTY_BODY, 'Maya <maya@x.org>')]
