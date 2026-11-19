@@ -511,6 +511,22 @@ class MultiUserScheduler:
                 except Exception as _run_err:  # noqa: BLE001
                     print(f"[Scheduler] running-job guard failed open "
                           f"for household {hh_id}: {_run_err}")
+                # AN EMPTY LETTER IS NOT RETRIED ENDLESSLY (2026-11-18). A
+                # letter held empty re-reads the whole spring in paid calls;
+                # one quick retry is allowed, then catch-up spaces them out
+                # and stops for the day (empty_letter_limits). Fails open.
+                try:
+                    import empty_letter_limits as _ell
+                    import oneshot_digest as _od
+                    _ell_wait, _ell_why = _ell.catch_up_must_wait(
+                        primary_uid, _od._family_today_iso(primary))
+                    if _ell_wait:
+                        print(f"[Scheduler] no catch-up for household "
+                              f"{hh_id} ({email_for_log}): {_ell_why}")
+                        continue
+                except Exception as _ell_err:  # noqa: BLE001
+                    print(f"[Scheduler] empty-letter limit failed open "
+                          f"for household {hh_id}: {_ell_err}")
                 # ONE SHARED LIMIT ON EXTRA BUILDS (2026-11-12, Nov 3 code
                 # review). Catch-up starts its letters on threads of its
                 # own, outside any pool, so a restart in the middle of a

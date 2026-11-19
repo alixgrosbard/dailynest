@@ -33,12 +33,13 @@ accounts, paired households included. Rows leave with the account (the
 table rides `Database.USER_ID_CLEANUP_TABLES`) and age out after
 RETENTION_DAYS without a hit.
 
-Rollout: ATTACHMENT_TRANSCRIPT_REUSE_ENABLED (default OFF).
+Rollout: ON by default since 2026-11-18 (founder approved; the host is at
+its environment-variable cap, so the default lives in code).
+ATTACHMENT_TRANSCRIPT_REUSE_ENABLED=0 turns it off.
 ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS (comma-separated emails) narrows it to
-named families for the founder-first release; empty = every family once
-the switch is on. SUNSET: once ON two clean weeks fleet-wide with the hit
-log showing reused reads and no wrong-text report, make reuse unconditional
-and delete both switches.
+named families; empty = every family. SUNSET: after two clean fleet weeks
+with the hit log showing reused reads and no wrong-text report, make reuse
+unconditional and delete both switches.
 """
 
 from __future__ import annotations
@@ -108,8 +109,15 @@ def _truthy(raw) -> bool:
 
 
 def reuse_enabled() -> bool:
-    """Default OFF. Set ATTACHMENT_TRANSCRIPT_REUSE_ENABLED=1 to turn on."""
-    return _truthy(os.environ.get('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'))
+    """Kill switch: unset = ON (default ON since 2026-11-18, founder
+    approved; the host is at its env-var cap so the default lives in code).
+    ATTACHMENT_TRANSCRIPT_REUSE_ENABLED=0/false/no/off turns it off.
+
+    SUNSET: make reuse unconditional and delete both switches after two
+    clean fleet weeks with the hit log showing reused reads and no
+    wrong-text report."""
+    raw = (os.environ.get('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def reuse_accounts() -> frozenset:

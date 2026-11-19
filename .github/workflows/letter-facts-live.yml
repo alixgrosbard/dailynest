@@ -6,10 +6,15 @@
 # only judge the steps after the writer. This job sets
 # LETTER_FACTS_LIVE_WRITER=1 so the recall cases (needs_model) run the
 # writer that production uses, and the result names that writer's vendor
-# and model. It runs nightly in the quiet window and on demand for a
-# release candidate: Actions -> letter-facts-live -> Run workflow on the
+# and model. It used to run nightly in the quiet window; now it runs on
+# demand for a release candidate: Actions -> letter-facts-live -> Run workflow on the
 # branch or commit about to ship. A run that skipped its real-writer case
 # (no key) is red, never green.
+#
+# THE NIGHTLY RUN WAS SWITCHED OFF ON 2026-11-18 at the founder's request
+# (maintain mode: it spent the live writer key every night and had been
+# failing every night). Run it BY HAND before a release that changes the
+# writer: Actions -> letter-facts-live -> Run workflow.
 #
 # Needs the writer's key as a repository secret: XAI_API_KEY while Grok
 # writes the letters (ONESHOT_XAI_ENABLED=1 here mirrors production), or
@@ -20,10 +25,6 @@
 name: letter-facts-live
 
 on:
-  schedule:
-    # 03:40 UTC nightly (11:40pm ET), inside the quiet window and clear of
-    # the other nightly crons. Costs one writer call per recall case.
-    - cron: "40 3 * * *"
   workflow_dispatch:
 
 concurrency:

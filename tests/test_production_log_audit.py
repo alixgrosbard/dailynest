@@ -455,7 +455,12 @@ class TestReadUnitsOnThisRepo(unittest.TestCase):
         if units is None:
             self.skipTest(f'no git history here: {why}')
         commits, _ = pla.read_git_log(4)
-        self.assertTrue(units, 'expected some history')
+        if not units and not commits:
+            # A quiet stretch is not a failure: when nothing has landed on
+            # main for four days there is nothing to cover. Asserting
+            # "some history" here turned the whole suite red on the fifth
+            # quiet day (Nov 12 to Nov 18, 2026).
+            self.skipTest('nothing landed on main in the last 4 days')
         covered = set().union(*(u['shas'] for u in units))
         missing = [c['sha'] for c in commits or []
                    if c['sha'].lower() not in covered]
