@@ -336,7 +336,7 @@ class NotionClient:
             cursor = resp.get('next_cursor')
         return out
 
-    def _block_to_plain_text(self, block: Dict) -> str:
+    def _block_to_plain_text(self, block: Dict, with_links: bool = False) -> str:
         """
         Render a block's rich_text back to markdown-flavored text so callers
         that parse for **bold** prefixes (e.g. PROPERTY_RE) keep working.
@@ -354,44 +354,69 @@ class NotionClient:
             text = part.get('plain_text', '')
             if not text:
                 continue
+            href = ''
+            if with_links:
+                href = part.get('href') or ''
+                if not href:
+                    link = (part.get('text') or {}).get('link') or {}
+                    if isinstance(link, dict):
+                        href = link.get('url') or ''
+            if href:
+                label = text.replace('[', '').replace(']', '')
+                safe_href = href.replace(')', '%29').replace(' ', '%20').replace('\n', '').replace('\r', '')
+                text = f'[{label}]({safe_href})'
             if part.get('annotations', {}).get('bold'):
-                parts.append(f'**{text}**')
-            else:
-                parts.append(text)
+                text = f'**{text}**'
+            parts.append(text)
         return ''.join(parts)
 
     def _blocks_to_markdown(self, blocks: List[Dict]) -> str:
-        """Render a list of blocks back to markdown. Minimal, lossy."""
+        """Render a list of blocks back to markdown.
+
+        Each paragraph is its own block, so paragraphs are separated by a
+        blank line. Consecutive list items stay together, or the publisher
+        would turn one list into many single-item lists.
+        """
         lines = []
+        prev_type = None
+        list_types = {'bulleted_list_item', 'numbered_list_item'}
         for block in blocks:
             block_type = block.get('type', '')
-            text = self._block_to_plain_text(block)
+            text = self._block_to_plain_text(block, with_links=True)
             if block_type == 'heading_1':
-                lines.append(f"# {text}")
+                line = f"# {text}"
             elif block_type == 'heading_2':
-                lines.append(f"## {text}")
+                line = f"## {text}"
             elif block_type == 'heading_3':
-                lines.append(f"### {text}")
+                line = f"### {text}"
             elif block_type == 'bulleted_list_item':
-                lines.append(f"- {text}")
+                line = f"- {text}"
             elif block_type == 'numbered_list_item':
-                lines.append(f"1. {text}")
+                line = f"1. {text}"
             elif block_type == 'quote':
-                lines.append(f"> {text}")
+                line = f"> {text}"
             elif block_type == 'divider':
-                lines.append('---')
+                line = '---'
             elif block_type == 'code':
                 payload = block.get('code', {})
                 lang = payload.get('language', '')
-                lines.append(f"```{lang}\n{text}\n```")
+                line = f"```{lang}\n{text}\n```"
             elif block_type == 'child_page':
-                lines.append(f"[child page] {block.get('child_page', {}).get('title', '')}")
+                line = f"[child page] {block.get('child_page', {}).get('title', '')}"
             elif block_type == 'paragraph':
-                lines.append(text)
+                if not text:
+                    prev_type = block_type
+                    continue
+                line = text
             else:
-                # Unsupported block types fall back to plain text if any.
-                if text:
-                    lines.append(text)
+                if not text:
+                    continue
+                line = text
+            same_list = block_type in list_types and prev_type == block_type
+            if lines and not same_list:
+                lines.append('')
+            lines.append(line)
+            prev_type = block_type
         return '\n'.join(lines)
 
     def _markdown_to_blocks(self, markdown: str) -> List[Dict]:
