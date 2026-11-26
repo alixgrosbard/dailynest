@@ -19,9 +19,11 @@ What this module decides, and what it refuses to be:
   it becomes inactive. ``VERIFIED_READER_ACCOUNTS`` can only NARROW that
   set; an address outside it is ignored there, never admitted.
 * Flag ``VERIFIED_READER_SHADOW`` is a kill switch, read at call time:
-  unset = ON (Render's env list is full, so the default lives here),
-  ``0/false/no/off`` = off for everyone. OFF = the tick does nothing and
-  nothing imports the reader.
+  unset = OFF since 2026-11-26 (owner direction: stop the nightly test
+  letters and their model cost; Render's env list is full, so the
+  default lives here), ``1/true/yes/on`` = on, anything else = off for
+  everyone. OFF = the tick does nothing and nothing imports the reader.
+  Same idiom as SIMPLE_LETTER_DAILY (paused 2026-11-03).
 * Every step makes at most one model call, one at a time. The cold read-back
   (older kid mail, 120 days; the first step only plans it, then one batch
   per step) may take several steps in one tick, round-robin across
@@ -102,6 +104,7 @@ MAX_ATTEMPTS = 3
 TERMINAL = frozenset({'done', 'gave_up'})
 
 _OFF_VALUES = ('0', 'false', 'no', 'off')
+_ON_VALUES = ('1', 'true', 'yes', 'on')
 _DEFAULT_ZONE = 'America/New_York'
 
 
@@ -114,10 +117,12 @@ def _mono():
 
 
 def enabled():
-    """Kill switch: unset = ON; 0/false/no/off turns it off for everyone.
-    Read at call time. (The default lives here because Render's env list is
-    full.)"""
-    return (os.environ.get(FLAG) or '').strip().lower() not in _OFF_VALUES
+    """Kill switch: unset = OFF since 2026-11-26 (owner direction: stop
+    the nightly test letters and their model cost); 1/true/yes/on turns
+    it on for everyone. Read at call time. (The default lives here
+    because Render's env list is full.) Same idiom as
+    simple_letter_daily.enabled()."""
+    return (os.environ.get(FLAG) or '').strip().lower() in _ON_VALUES
 
 
 def _stored_chosen():
