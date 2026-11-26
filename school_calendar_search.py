@@ -20,8 +20,11 @@ practice run never searched. `SCHOOL_CALENDAR_SEARCH_VENDOR=anthropic`
 puts it back on Anthropic's web search. Only the finding step changed;
 every check on what gets saved is the same.
 
-Unset = ON since 2026-10-10 (`SCHOOL_CALENDAR_WEB_SEARCH`, `0` stops it;
-Render's env list is full, so the default lives in code). A second switch
+Was unset = ON from 2026-10-10 to 2026-11-26 (`SCHOOL_CALENDAR_WEB_SEARCH`,
+`0` stopped it; Render's env list is full, so the default lives in code).
+Since 2026-11-26 the nightly search is OFF unless the flag is set to a
+truthy value (owner direction: stop the nightly search runs, their model
+cost, and the daily report email). A second switch
 (`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`, also unset = ON) lets the run write
 its search memory; a calendar is still only saved after Alix confirms it.
 With it set to 0 the whole run is a dry rehearsal: it searches,
@@ -141,10 +144,12 @@ def _on_unless_off(name):
 
 
 def web_search_enabled():
-    """The nightly tick runs at all. Unset = ON since 2026-10-10 (Alix:
-    "turn it on"; Render's web service is at its 300 env-var cap, so the
-    default lives here). Set 0 to stop it."""
-    return _on_unless_off('SCHOOL_CALENDAR_WEB_SEARCH')
+    """The nightly tick runs at all. Unset = OFF since 2026-11-26 (owner
+    direction: stop the nightly search runs, their model cost, and the
+    daily report email; Render's web service is at its 300 env-var cap,
+    so the default lives here). Set 1/true/yes/on to turn it back on.
+    Same idiom as simple_letter_daily.enabled()."""
+    return _truthy(os.environ.get('SCHOOL_CALENDAR_WEB_SEARCH'))
 
 
 def web_search_execute_enabled():
