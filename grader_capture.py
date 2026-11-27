@@ -59,7 +59,12 @@ _ROW_KINDS = ('events', 'action_items', 'schedule_changes',
               'items_to_bring', 'coming_up')
 _EMAIL_KEYS = ('id', 'threadId', 'message_id', 'in_reply_to', 'received_at',
                'date', 'sender', 'to', 'subject', 'snippet', 'has_pdf',
-               'has_ics', 'has_docx', 'has_xlsx', 'has_image', 'ics_prose')
+               'has_ics', 'has_docx', 'has_xlsx', 'has_image', 'ics_prose',
+               # Whether every attachment was read: the letter standard's
+               # missed-asks check cannot judge an email whose attachment
+               # was never transcribed (letter_standard_report.py).
+               'attachment_extraction_status', 'pdf_extraction_failed',
+               'pdf_no_text')
 
 
 def enabled_for(user_email):

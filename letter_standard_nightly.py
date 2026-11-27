@@ -118,7 +118,7 @@ def _default_fetch(message_id):
     return None, None
 
 
-def grade_row(db, row, fetch=None):
+def grade_row(db, row, fetch=None, sources=None):
     """Grade one delivered letter. Never raises."""
     fetch = fetch or _default_fetch
     html, subject = fetch(row.get('resend_message_id'))
@@ -156,7 +156,70 @@ def grade_row(db, row, fetch=None):
         'findings': [{'rule': f['rule'], 'hard': f['hard'],
                       'detail': f['detail']} for f in result['findings']],
         'standard_version': result['standard_version'],
+        # Four newer rules, REPORT-ONLY: never in the score or `passes`.
+        'report_only': _report_only(html or '', roster, row,
+                                    db=db, sources=sources),
     }
+
+
+def _capture_for(row):
+    """The grader capture of the build that shipped this letter: the
+    newest capture built before the send and no more than 30 hours
+    earlier. None when the family is not captured or none matches."""
+    sent = _parse_ts(row.get('sent_at'))
+    uid = row.get('user_id')
+    if sent is None or not uid:
+        return None
+    try:
+        import grader_capture
+        for entry in grader_capture.list_captures(uid, limit=60):
+            built = _parse_ts(entry.get('built_at'))
+            if built is None or built > sent:
+                continue
+            if (sent - built) > timedelta(hours=30):
+                return None
+            text = grader_capture.read_capture(uid, entry.get('file'))
+            return json.loads(text) if text else None
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _handled_titles(db, user_id):
+    """Titles of to-dos and events this family tapped Done or Hide on in
+    the last 60 days, so a missed-asks check does not count them."""
+    out = []
+    since = (datetime.now(timezone.utc) - timedelta(days=60)).strftime(
+        '%Y-%m-%d %H:%M:%S')
+    queries = (
+        "SELECT task FROM action_items WHERE user_id = ? AND "
+        "(done = 1 OR dismissed_at IS NOT NULL) AND created_at >= ?",
+        "SELECT title FROM pending_events WHERE user_id = ? AND "
+        "dismissed_at IS NOT NULL AND created_at >= ?",
+    )
+    for q in queries:
+        try:
+            with db._connection() as conn:
+                out += [r[0] for r in conn.execute(q, (user_id, since)).fetchall()
+                        if r and r[0]]
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _report_only(html, roster, row, db=None, sources=None):
+    """The four report-only rules for one letter. Never raises."""
+    try:
+        import letter_standard_report as lsr
+        if sources is None:
+            sources = _capture_for(row)
+            if sources is not None and db is not None:
+                sources['handled'] = _handled_titles(db, row.get('user_id'))
+        return lsr.grade(html, roster=roster,
+                         sent_at=_parse_ts(row.get('sent_at')),
+                         sources=sources)
+    except Exception as e:  # noqa: BLE001
+        return {'error': 'report-only rules did not run: %s' % e}
 
 
 def already_graded(db, report_day):
@@ -250,7 +313,16 @@ def summarize(records):
             'first': next((f['detail'] for f in r.get('findings') or []
                            if f.get('hard')), ''),
         } for r in worst[:WORST_N] if not r.get('passes')],
+        'report_only': _report_only_summary(graded),
     }
+
+
+def _report_only_summary(graded):
+    try:
+        import letter_standard_report as lsr
+        return lsr.summarize([r.get('report_only') for r in graded])
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def summary_for_day(db, report_day):
@@ -277,4 +349,9 @@ def report_lines(summary):
     if summary.get('from_stored_copy'):
         lines.append("%d graded from our own copy because Resend could not "
                      "be read." % summary['from_stored_copy'])
+    try:
+        import letter_standard_report as lsr
+        lines += lsr.report_lines(summary.get('report_only'))
+    except Exception:  # noqa: BLE001
+        lines.append("The four report-only rules could not be read.")
     return lines
