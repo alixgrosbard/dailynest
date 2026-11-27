@@ -218,10 +218,9 @@ def run_backup() -> dict:
             summary['error'] = f'db not found at {src_path}'
             summary['duration_s'] = round(time.time() - started, 3)
             return summary
-        # Temp files live in the same disk dir as the DB so the snapshot
-        # never crosses a filesystem boundary and always has room next to
-        # the source.
-        work_dir = os.path.dirname(os.path.abspath(src_path)) or '.'
+        # Stage the snapshot and transforms in temporary storage, away from
+        # the persistent disk that holds the live database.
+        work_dir = tempfile.gettempdir()
     snap_path = gz_path = enc_path = None
     try:
         fd, snap_path = tempfile.mkstemp(suffix='.db', dir=work_dir,
