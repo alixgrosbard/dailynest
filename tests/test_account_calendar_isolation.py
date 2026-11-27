@@ -6,6 +6,7 @@ its own copy, and a marketing subject line cannot cross accounts.
 """
 import os
 import sqlite3
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -79,6 +80,11 @@ def _dashboard(db, user_id):
     return ' '.join((item.get('item_text') or '') for item in items)
 
 
+def _next_day_event_time(hour=15):
+    tomorrow = datetime.now().date() + timedelta(days=1)
+    return datetime.combine(tomorrow, time(hour=hour)).isoformat()
+
+
 def _dashboard_page(db, user_id, monkeypatch):
     """The real dashboard page, v3 and the home layout, as HTML."""
     import web_server as ws
@@ -137,10 +143,10 @@ def test_two_accounts_at_riverside_do_not_share_days(tmp_path):
 
     db.add_pending_event(
         'ada-picnic', 'Riverside only for account A',
-        '2026-10-20T15:00:00', user_id=ada, child_name='Ari')
+        _next_day_event_time(), user_id=ada, child_name='Ari')
     db.add_pending_event(
         'bea-snack', 'Bea snack duty',
-        '2026-10-20T15:00:00', user_id=bea, child_name='Bo')
+        _next_day_event_time(), user_id=bea, child_name='Bo')
     ada_kids = [{'name': 'Ari', 'school': 'Riverside Elementary'}]
     bea_kids = [{'name': 'Bo', 'school': 'Riverside Elementary School'}]
     ada_letter = _letter(db, ada, ada_kids)
@@ -174,7 +180,7 @@ def test_preset_and_discovery_stay_on_the_account(tmp_path):
         source='web', user_id=ada)
     db.add_pending_event(
         'ada-extra', 'Ada only preset extra',
-        '2026-10-20T15:00:00', user_id=ada, child_name='Ari')
+        _next_day_event_time(), user_id=ada, child_name='Ari')
     ics = """BEGIN:VCALENDAR
 VERSION:2.0
 BEGIN:VEVENT
@@ -373,24 +379,24 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
                (event_id, user_id, title, start_time, source_subject,
                 school_calendar_key, source_email_id)
            VALUES ('leak-a', ?, 'Leaked picnic from the shared calendar',
-                   '2026-10-20T15:00:00', 'published school calendar',
+                   ?, 'published school calendar',
                    'riverside', '')""",
-        (ada,))
+        (ada, _next_day_event_time()))
     conn.execute(
         """INSERT INTO pending_events
                (event_id, user_id, title, start_time, source_subject,
                 school_calendar_key, source_email_id)
            VALUES ('leak-b', ?, 'Leaked picnic from the shared calendar',
-                   '2026-10-20T15:00:00', 'published school calendar',
+                   ?, 'published school calendar',
                    'riverside', '')""",
-        (bea,))
+        (bea, _next_day_event_time()))
     conn.execute(
         """INSERT INTO pending_events
                (event_id, user_id, title, start_time, source_subject,
                 source_email_id)
            VALUES ('bea-mail', ?, 'Bea email reminder',
-                   '2026-10-20T16:00:00', 'class note', 'msg-1')""",
-        (bea,))
+                   ?, 'class note', 'msg-1')""",
+        (bea, _next_day_event_time(hour=16)))
     conn.commit()
     conn.close()
     Database._initialized_dbs.discard(str(Path(path).resolve()))
