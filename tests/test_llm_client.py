@@ -30,10 +30,21 @@ def test_on_unknown_claude_still_maps(monkeypatch):
 def test_on_model_override(monkeypatch):
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_XAI_MODEL', 'grok-4.5')
-    assert llm_client.resolve_model('claude-sonnet-4-6') == 'grok-4.6'
-    # Override only applies to unmapped leftover names, not the table.
+    # Dec 2026: the override now reaches the table too, so one Render env
+    # var really picks the model (it used to touch only unmapped names).
+    assert llm_client.resolve_model('claude-sonnet-4-6') == 'grok-4.5'
     assert llm_client.grok_model_name() == 'grok-4.5'
     assert llm_client.resolve_model('claude-mystery') == 'grok-4.5'
+
+
+def test_on_model_override_reaches_the_writer(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_XAI_MODEL', 'grok-4.3')
+    assert oneshot_digest._oneshot_model('claude-sonnet-4-6') == 'grok-4.3'
+    assert oneshot_digest._oneshot_model(None) == 'grok-4.3'
+    kw = oneshot_digest._oneshot_create_kwargs('grok-4.3', 'prompt')
+    assert kw['model'] == 'grok-4.3'
+    assert 'temperature' not in kw
 
 
 def test_on_without_key_raises(monkeypatch):
@@ -143,3 +154,5 @@ def test_flag_is_registered():
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
     text = src.read_text()
     assert "('ONESHOT_XAI_ENABLED', 'bool', None)" in text
+
+

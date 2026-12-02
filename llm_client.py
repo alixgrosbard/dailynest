@@ -36,6 +36,20 @@ _CLAUDE_TO_GROK = {
     'claude-haiku-4-5-20251001': DEFAULT_GROK_MODEL,
 }
 
+# Grok ids ONESHOT_XAI_MODEL and IMAGE_OCR_MODEL may name (cost cut, Dec
+# 2026: "can we switch to a cheaper model?"). A typo in a Render env var
+# must not take every letter down with a 404 from xAI, so anything not on
+# this list is ignored with a printed warning and the default is used.
+# Prices for each id live in llm_pricing.LIST_PRICES.
+KNOWN_GROK_MODELS = frozenset({
+    'grok-4.7',
+    'grok-4.6',
+    'grok-4.5',
+    'grok-4.3',
+    'grok-4.20-0309-reasoning',
+    'grok-4.20-0309-non-reasoning',
+})
+
 
 def _truthy(raw):
     return (raw or '').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -51,17 +65,44 @@ def anthropic_base_url():
     return raw or DEFAULT_XAI_ANTHROPIC_BASE_URL
 
 
+_WARNED_UNKNOWN = set()
+
+
+def _known_grok(raw, env_name):
+    """`raw` lowercased when it is a known Grok id, else None (with a
+    printed warning when something was set but not recognised)."""
+    name = (raw or '').strip().lower()
+    if not name:
+        return None
+    if name in KNOWN_GROK_MODELS:
+        return name
+    if (env_name, name) not in _WARNED_UNKNOWN:
+        _WARNED_UNKNOWN.add((env_name, name))
+        print(f'[llm-client] {env_name}={name!r} is not a known Grok '
+              f'model; ignoring it and using the default')
+    return None
+
+
 def grok_model_name():
-    raw = (os.environ.get('ONESHOT_XAI_MODEL') or '').strip()
-    return raw or DEFAULT_GROK_MODEL
+    """The Grok model every Claude-named call is sent to when the xAI
+    switch is on. ONESHOT_XAI_MODEL picks it (read at call time, so a
+    Render env change applies with no code change); unset, blank or
+    unknown = DEFAULT_GROK_MODEL, exactly as before. Rollback = unset."""
+    return (_known_grok(os.environ.get('ONESHOT_XAI_MODEL'),
+                        'ONESHOT_XAI_MODEL')
+            or DEFAULT_GROK_MODEL)
 
 
 def resolve_model(model):
     """Identity when the xAI switch is off. Maps Claude names to Grok when on.
 
-    An already-Grok name is left alone. Unknown Claude names still map to
-    grok-4.6 so a forgotten hardcoded snapshot cannot silently keep
-    calling a dead Anthropic org.
+    An already-Grok name is left alone. Every Claude name, known or
+    not, goes to `grok_model_name()`, so ONESHOT_XAI_MODEL really does
+    choose the model (before Dec 2026 the known names in _CLAUDE_TO_GROK
+    were pinned to grok-4.6 and the env var only reached unknown ones).
+    With ONESHOT_XAI_MODEL unset the answer is grok-4.6, as before, so a
+    forgotten hardcoded snapshot still cannot keep calling a dead
+    Anthropic org.
     """
     name = (model or '').strip() or 'claude-sonnet-4-6'
     if not oneshot_xai_enabled():
@@ -69,11 +110,6 @@ def resolve_model(model):
     lower = name.lower()
     if lower.startswith('grok-'):
         return name
-    mapped = _CLAUDE_TO_GROK.get(lower)
-    if mapped:
-        return mapped
-    if lower.startswith('claude-'):
-        return grok_model_name()
     return grok_model_name()
 
 
@@ -133,6 +169,28 @@ def image_reasoning_scope():
     if effort.startswith('budget:'):
         return 'budget'
     return effort
+
+
+# Picture reading (photos, picture PDFs, texted flyers) model, apart from
+# the letter writer (cost cut, Dec 2026). Reading text off a flyer does not
+# need the writer's model, and every read is billed mostly in output
+# (reasoning) tokens. IMAGE_OCR_MODEL names a known Grok id for picture
+# reads only; unset/blank/unknown, or the xAI switch off = the reads use
+# the same model as before (config.yaml, remapped). Read at call time.
+# Rollback = unset. The per-mailbox transcript memory keys on the model,
+# so a change here pays for one fresh read of each picture, then reuses.
+IMAGE_OCR_MODEL_ENV = 'IMAGE_OCR_MODEL'
+
+
+def image_ocr_model():
+    """The Grok id picture reads should use, or None for "no override"."""
+    if not oneshot_xai_enabled():
+        return None
+    try:
+        raw = os.environ.get(IMAGE_OCR_MODEL_ENV)
+    except Exception:
+        return None
+    return _known_grok(raw, IMAGE_OCR_MODEL_ENV)
 
 
 def reasoning_kwargs(effort, model):

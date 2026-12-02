@@ -206,7 +206,14 @@ def _shrink_for_ocr(image_bytes: bytes, content_type: str):
 
 def _model():
     """Resolve the digest model from config the same way the rest of the
-    pipeline does; fall back to the pinned default if config is unreadable."""
+    pipeline does; fall back to the pinned default if config is unreadable.
+
+    IMAGE_OCR_MODEL (a known Grok id, xAI switch on) overrides it for
+    picture reads only; see `llm_client.image_ocr_model`. Unset = exactly
+    the old answer."""
+    override = llm_client.image_ocr_model()
+    if override:
+        return override
     try:
         from main import load_config
         return (load_config().get('claude', {}).get('model')
@@ -542,3 +549,5 @@ def ocr_image(image_bytes: bytes, content_type: str,
     """
     return ocr_image_outcome(image_bytes, content_type,
                              client=client, caller=caller).text_or_none
+
+
