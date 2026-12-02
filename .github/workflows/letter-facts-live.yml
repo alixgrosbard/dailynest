@@ -27,6 +27,11 @@
 # `bench` instead runs model_cost_bench.py: the owner-only writer pack and
 # synthetic flyers on each candidate, printing pass counts, seconds,
 # tokens and list-price dollars. Both are by hand only.
+#
+# The bench step FAILS the run (red) when any model that ran misses a
+# checklist item, misses or invents a flyer fact, or errors: model_cost_bench.py
+# exits 1 and says which models failed. A green bench run means every model
+# that ran passed. There is no continue-on-error and no `|| true` on it.
 
 name: letter-facts-live
 
@@ -95,4 +100,5 @@ jobs:
           ONESHOT_XAI_WRITER_MODEL: ""
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           BENCH_ARGS: ${{ inputs.bench_args }}
+        # Exits 1 if any model fails its bar; do not soften this step.
         run: python3 model_cost_bench.py $BENCH_ARGS

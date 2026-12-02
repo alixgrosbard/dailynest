@@ -120,6 +120,15 @@ def bench_writer(model, runs=3):
             results.append({
                 'run': i + 1, 'pass': bool(s['pass']),
                 'keep_missed': len((s.get('keep') or {}).get('missed') or []),
+                # Which frozen-checklist items were not found. These are the
+                # fixture's own labels (kid, kind, date, keywords), never
+                # letter text.
+                'keep_missed_items': [
+                    '%s %s %s [%s]' % (m.get('kind'), m.get('child'),
+                                       m.get('date') or 'no date',
+                                       ', '.join(m.get('needles') or ()))
+                    for m in (s.get('keep') or {}).get('missed') or []],
+                'keep_of': (s.get('keep') or {}).get('cardinal'),
                 'junk_hits': len((s.get('junk') or {}).get('hits') or []),
                 'builds_ok': bool((s.get('builds') or {}).get('pass')),
                 'n_events': s.get('n_events'), 'n_actions': s.get('n_actions'),
@@ -253,6 +262,59 @@ def bench_checker(model):
                 'error_type': type(e).__name__}
 
 
+BASELINE_MODEL = llm_client.DEFAULT_GROK_MODEL
+
+
+def evaluate(report):
+    """Every way the report says a model failed. Empty list = every model
+    that ran passed its bar. A skipped part is not a failure; a part that
+    ran and missed or invented anything is.
+
+    - writer: all runs must pass (every frozen checklist item found, no
+      junk row in, the letter builds).
+    - ocr: every flyer, every read: no expected fact missing, nothing
+      invented (flyer_checks), no errors.
+    - checker: the model id must answer.
+    """
+    failures = []
+    for model, res in (report.get('writer') or {}).items():
+        if not res.get('pass_all'):
+            bad = [r for r in res.get('runs') or [] if not r.get('pass')]
+            missed = sum(r.get('keep_missed', 0) or 0 for r in bad)
+            failures.append(
+                f'writer {model}: {len(bad)} of {len(res.get("runs") or [])} '
+                f'runs failed ({missed} checklist items missed in total, '
+                f'{res.get("errors", 0)} errored calls)')
+    for model, res in (report.get('ocr') or {}).items():
+        if not res.get('pass_all') or res.get('errors'):
+            failures.append(
+                f'ocr {model}: {res.get("missing_total", "?")} facts '
+                f'missed, {res.get("invented_total", "?")} invented, '
+                f'{res.get("errors", 0)} errored calls')
+    for model, res in (report.get('checker') or {}).items():
+        if 'skipped' in res:
+            continue
+        if not res.get('ok'):
+            failures.append(f'checker {model}: {res.get("error") or "no answer"}')
+    return failures
+
+
+def _write_step_summary(report, failures):
+    path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if not path:
+        return
+    try:
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write('## Cheaper-model bench: %s\n\n' % (
+                'FAILED' if failures else 'passed'))
+            for line in failures:
+                fh.write('- %s\n' % line)
+            if not failures:
+                fh.write('Every model that ran passed.\n')
+    except OSError:
+        pass
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser()
@@ -282,6 +344,20 @@ def main(argv=None):
         report['writer'][m] = bench_writer(m, runs=args.writer_runs)
         print('WRITER', m, json.dumps(report['writer'][m]), flush=True)
     print('REPORT_JSON ' + json.dumps(report))
+    failures = evaluate(report)
+    _write_step_summary(report, failures)
+    if failures:
+        # Exit non-zero so the workflow run is marked failed. The report
+        # above is still in the log. The baseline (grok-4.6) is held to the
+        # same bar as the candidates, so a failing baseline fails the run
+        # too; the lines below say which model each failure belongs to.
+        print('BENCH FAILED: %d model result(s) missed or invented a fact'
+              % len(failures))
+        for line in failures:
+            tag = 'baseline' if BASELINE_MODEL in line else 'candidate'
+            print(f'  [{tag}] {line}')
+        return 1
+    print('BENCH PASSED: every model that ran passed its bar')
     return 0
 
 
