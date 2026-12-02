@@ -40,14 +40,16 @@ FAITHFUL = {
     'clean_typed': [
         'MAPLEWOOD ELEMENTARY PTA - Fall Carnival - Saturday, Oct 17, 2026, '
         '10:00 AM to 2:00 PM, back field behind the gym. Tickets: $5 at the door.',
-        '**Fall Carnival**\n- Date: Saturday 10/17/2026\n- Time: 10am - 2pm\n'
-        '- Where: Back field behind the gym\n- Tickets $5',
+        'MAPLEWOOD ELEMENTARY PTA\n**Fall Carnival**\n- Date: Saturday '
+        '10/17/2026\n- Time: 10am - 2pm\n- Where: Back field behind the gym\n'
+        '- Tickets $5 at the door',
     ],
     'two_dates': [
         'Grade 3 Field Trip - Science Museum\nPermission slip due: Monday, '
         'November 9\nTrip day: Thursday, Nov 12, 2026\nBus leaves 8:15 AM '
         'sharp\nPack a lunch',
-        '- Slip due Mon 11/9\n- Trip Thu 11/12 (Science Museum)\n- Bus 8:15 AM',
+        'Grade 3 field trip\n- Slip due Mon 11/9\n- Trip Thu 11/12 (Science '
+        'Museum)\n- Bus 8:15 AM\n- Pack a lunch',
         '**Grade 3 Field Trip - Science Museum**\n\n**Permission slip due:**\n'
         'Monday, Nov. 9\n\n**Trip day:**\nThursday, November 12, 2026\n\n'
         '**Bus:** leaves 8:15 AM sharp\nPack a lunch',
@@ -68,9 +70,9 @@ FAITHFUL = {
         'WINTER BOOK FAIR\nMon Dec 7 - Fri Dec 11\nLibrary, 8:00-8:30 AM and '
         '2:45-3:30 PM\nFamily night Thursday Dec 10, 5-7 PM\nVolunteers sign '
         'up by Dec 2',
-        'Winter Book Fair, Dec 7-11, in the library 8:00-8:30 AM and '
-        '2:45-3:30 PM. Family night: Thu Dec 10, 5-7 PM. Volunteer sign-up '
-        'deadline: Dec 2.',
+        'Winter Book Fair, Monday Dec 7 to Friday Dec 11, in the library '
+        '8:00-8:30 AM and 2:45-3:30 PM. Family night: Thu Dec 10, 5-7 PM. '
+        'Volunteer sign-up deadline: Dec 2.',
         'WINTER BOOK FAIR\nMon Dec. 7 - Fri Dec. 11\nLibrary, 8:00-8:30 AM and '
         '2:45-3:30 PM\nFamily night Thursday Dec. 10, 5-7 PM\nVolunteers sign '
         'up by Dec. 2 (deadline)',
@@ -107,7 +109,7 @@ MISSES = [
      'field. Tickets at the door.', 'ticket $5'),
     ('clean_typed',
      'Fall Carnival, Saturday October 17, 2026, 10:00 AM, back field. '
-     'Tickets $5.', 'end 2:00'),
+     'Tickets $5.', 'end 2:00 PM'),
     ('clean_typed',
      'Fall Carnival, 10:00 AM - 2:00 PM, back field. Tickets $5.',
      'carnival date Oct 17'),
@@ -119,10 +121,10 @@ MISSES = [
      'leaves 8:15 AM.', 'trip day Nov 12 (next to "trip")'),
     ('small_font_with_logo',
      'Riverbend Youth Soccer. Picture Day: Sat 3/14/2027. U8 teams 9:30 AM. '
-     'Field 4, Riverbend Park. Wear full uniform.', 'U10 at 11:00'),
+     'Field 4, Riverbend Park. Wear full uniform.', 'U10 at 11:00 AM'),
     ('low_contrast_rotated',
      'Spring Concert, Wednesday April 22, 2026 at 6:30 PM, Oak Hall '
-     'auditorium.', 'doors 6:00 (next to "doors")'),
+     'auditorium.', 'doors 6:00 PM (next to "doors")'),
     ('busy_photo_jpeg',
      'WINTER BOOK FAIR. Mon Dec 7 - Fri Dec 11. Library 8:00-8:30 AM and '
      '2:45-3:30 PM. Family night Thursday Dec 10, 5-7 PM.',
@@ -130,7 +132,7 @@ MISSES = [
     ('busy_photo_jpeg',
      'WINTER BOOK FAIR. Mon Dec 7 - Fri Dec 11. Library 8:00-8:30 AM. Family '
      'night Thursday Dec 10, 5-7 PM. Volunteers sign up by Dec 2.',
-     'afternoon 2:45'),
+     'afternoon 2:45 PM'),
     ('no_date_on_purpose',
      'Lost and Found. Please check the bin. Unclaimed items are donated.',
      'place: office'),
@@ -150,7 +152,7 @@ SHIFTED = [
     ('clean_typed', 'Fall Carnival Saturday October 18, 2026 10:00 AM - 2:00 '
      'PM back field. Tickets $5.', 'carnival date Oct 17', 'date 10/18'),
     ('clean_typed', 'Fall Carnival Saturday October 17, 2026 10:30 AM - 2:00 '
-     'PM back field. Tickets $5.', 'start 10:00', 'time 10:30'),
+     'PM back field. Tickets $5.', 'start 10:00 AM', 'time 10:30 AM'),
     ('clean_typed', 'Fall Carnival Saturday October 17, 2026 10:00 AM - 2:00 '
      'PM back field. Tickets $10.', 'ticket $5', 'amount $10'),
     ('two_dates', 'Field Trip - Science Museum. Permission slip due Monday, '
@@ -192,8 +194,8 @@ def test_swapped_team_times_fail():
                 'Riverbend Youth Soccer. Picture Day: Sat 3/14/2027. U8 teams '
                 '11:00 AM, U10 teams 9:30 AM. Field 4. Wear full uniform.')
     assert not res['ok']
-    assert 'U8 at 9:30' in res['missing']
-    assert 'U10 at 11:00' in res['missing']
+    assert 'U8 at 9:30 AM' in res['missing']
+    assert 'U10 at 11:00 AM' in res['missing']
 
 
 def test_swapped_family_night_and_volunteer_dates_fail():
@@ -251,7 +253,7 @@ def test_the_no_date_flyer_returns_no_date_time_weekday_or_deadline():
     for extra, expect in [
             ('Pick up by Nov 6', 'date 11/6'),
             ('Open every Friday', 'weekday fri'),
-            ('Doors at 9:00 AM', 'time 9:00'),
+            ('Doors at 9:00 AM', 'time 9:00 AM'),
             ('Posted October 2026', 'year 2026'),
             ('Items cost $3', 'amount $3'),
             ('Claim items within the week, no later than tomorrow',
@@ -264,10 +266,178 @@ def test_the_no_date_flyer_returns_no_date_time_weekday_or_deadline():
 def test_an_invented_time_or_weekday_fails():
     res = _read('clean_typed', fc.source_text(BY_NAME['clean_typed'])
                 + '\nParking opens 9:00 AM')
-    assert 'time 9:00' in res['invented']
+    assert 'time 9:00 AM' in res['invented']
     res = _read('clean_typed', fc.source_text(BY_NAME['clean_typed'])
                 .replace('Saturday', 'Sunday'))
     assert 'weekday sun' in res['invented']
+
+
+# --- AM and PM matter ---------------------------------------------------
+
+PICKUP = {'name': 'pickup', 'lines': ['Pickup 3:00 PM'],
+          'facts': [fc._t('pickup 3:00 PM', 15, 0)]}
+
+
+@pytest.mark.parametrize('read', [
+    'Pickup 3:00 PM', 'Pickup 3 pm', 'Pickup 3:00 p.m.', 'Pickup 03:00 PM',
+    'Pickup 15:00', 'pickup at 3PM'])
+def test_3pm_read_as_3pm_passes(read):
+    assert fc.check_read(PICKUP, read)['ok'], read
+
+
+def test_3_pm_read_as_3_am_fails():
+    res = fc.check_read(PICKUP, 'Pickup 3:00 AM')
+    assert not res['ok']
+    assert 'pickup 3:00 PM' in res['missing']
+    assert 'time 3:00 AM' in res['invented']
+
+
+def test_3_am_flyer_read_as_3_pm_fails():
+    am = {'name': 'am', 'lines': ['Early bus 3:00 AM'],
+          'facts': [fc._t('bus 3:00 AM', 3, 0)]}
+    assert fc.check_read(am, 'Early bus 3:00 AM')['ok']
+    res = fc.check_read(am, 'Early bus 3:00 PM')
+    assert not res['ok'] and 'bus 3:00 AM' in res['missing']
+    assert 'time 3:00 PM' in res['invented']
+
+
+def test_a_time_with_no_am_pm_is_never_enough():
+    res = fc.check_read(PICKUP, 'Pickup 3:00')
+    assert not res['ok']
+    assert res['missing'] == ['pickup 3:00 PM']
+    # ...and an unprinted bare time is an invention.
+    res = fc.check_read(PICKUP, 'Pickup 3:00 PM, gates 9:15')
+    assert 'time 9:15 (no AM/PM)' in res['invented']
+
+
+def test_noon_and_midnight_hours():
+    noon = {'name': 'noon', 'lines': ['Lunch 12:00 PM'],
+            'facts': [fc._t('lunch noon', 12, 0)]}
+    assert fc.check_read(noon, 'Lunch 12 PM')['ok']
+    assert not fc.check_read(noon, 'Lunch 12:00 AM')['ok']
+
+
+@pytest.mark.parametrize('read,ok', [
+    ('Camp 10:00 AM - 2:00 PM', True),
+    ('Camp 10-2 PM', True),               # 10 PM would end before 2 PM
+    ('Camp 10am-2pm', True),
+    ('Camp 10:00 PM - 2:00 PM', False),
+    ('Camp 10:00 AM - 2:00 AM', False),
+    ('Camp 10:00 - 2:00', False),         # no AM/PM anywhere
+])
+def test_time_ranges_keep_their_am_pm(read, ok):
+    camp = {'name': 'camp', 'lines': ['Camp 10:00 AM - 2:00 PM'],
+            'facts': [fc._t('start', 10, 0), fc._t('end', 14, 0)]}
+    assert fc.check_read(camp, read)['ok'] is ok, read
+
+
+def _flip_each_meridiem(src):
+    """Yield src with exactly one AM/PM flipped, one variant per AM/PM."""
+    import re
+    for m in re.finditer(r'\b(AM|PM)\b', src):
+        flipped = 'PM' if m.group(1) == 'AM' else 'AM'
+        yield src[:m.start()] + flipped + src[m.end():]
+
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_flipping_any_one_am_pm_on_a_flyer_fails(spec):
+    src = fc.source_text(spec)
+    variants = list(_flip_each_meridiem(src))
+    assert bool(variants) == ('AM' in src or 'PM' in src)
+    for text in variants:
+        res = fc.check_read(spec, text)
+        assert not res['ok'], text
+        assert res['missing'], text
+
+
+def test_specific_flyer_am_pm_flips_name_the_fact():
+    res = _read('low_contrast_rotated',
+                'Spring Concert, Wednesday, April 22, 2026 at 6:30 AM, Oak '
+                'Hall auditorium. Doors open 6:00 PM.')
+    assert 'concert 6:30 PM' in res['missing']
+    assert 'time 6:30 AM' in res['invented']
+    res = _read('busy_photo_jpeg',
+                'WINTER BOOK FAIR Mon Dec 7 - Fri Dec 11. Library, 8:00-8:30 '
+                'AM and 2:45-3:30 AM. Family night Thursday Dec 10, 5-7 PM. '
+                'Volunteers sign up by Dec 2')
+    assert 'afternoon 2:45 PM' in res['missing']
+    assert 'afternoon 3:30 PM' in res['missing']
+    res = _read('busy_photo_jpeg',
+                'WINTER BOOK FAIR Mon Dec 7 - Fri Dec 11. Library, 8:00-8:30 '
+                'AM and 2:45-3:30 PM. Family night Thursday Dec 10, 5-7 AM. '
+                'Volunteers sign up by Dec 2')
+    assert 'family night from 5:00 PM (next to "family")' in res['missing']
+    assert 'family night to 7:00 PM' in res['missing']
+
+
+# --- an incomplete read fails: every expected fact must be present -------
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_fact_lists_cover_everything_printed(spec):
+    """No printed date, time, weekday or price lacks an expected fact, so a
+    read cannot leave one out and still pass."""
+    assert fc.uncovered(spec) == []
+
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_an_empty_or_blank_read_misses_every_fact(spec):
+    for text in ('', '   \n', None):
+        res = fc.check_read(spec, text)
+        assert not res['ok']
+        assert res['missing'] == [f['label'] for f in spec['facts']]
+
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_leaving_out_the_line_with_a_fact_fails_and_names_it(spec):
+    """For every expected fact: take the flyer's words, remove every line
+    that supplies that fact, and the read must fail naming that fact."""
+    lines = spec['lines']
+    for fact in spec['facts']:
+        supplying = [i for i, ln in enumerate(lines)
+                     if fc._fact_check(fact, ln)]
+        assert supplying, f"no line of {spec['name']} supplies {fact['label']}"
+        kept = '\n'.join(ln for i, ln in enumerate(lines)
+                         if i not in supplying)
+        res = fc.check_read(spec, kept)
+        assert not res['ok'], fact['label']
+        assert fact['label'] in res['missing'], (fact['label'], res)
+
+
+INCOMPLETE = [
+    # (flyer, a read that is right as far as it goes, a fact it leaves out; there may be more)
+    ('clean_typed',
+     '**Fall Carnival**\n- Date: Saturday 10/17/2026\n- Time: 10am - 2pm\n'
+     '- Where: Back field behind the gym\n- Tickets $5',
+     'host: Maplewood'),
+    ('two_dates',
+     '- Slip due Mon 11/9\n- Trip Thu 11/12 (Science Museum)\n- Bus 8:15 AM',
+     'pack a lunch'),
+    ('busy_photo_jpeg',
+     'Winter Book Fair, Dec 7-11, in the library 8:00-8:30 AM and 2:45-3:30 '
+     'PM. Family night: Thu Dec 10, 5-7 PM. Volunteer sign-up deadline: Dec 2.',
+     'fair starts Monday'),
+    ('small_font_with_logo',
+     'Riverbend Youth Soccer. Picture Day: Sat 3/14/2027. U8 teams 9:30 AM, '
+     'U10 teams 11:00 AM. Field 4. Wear full uniform.',
+     'place: Riverbend Park'),
+    ('low_contrast_rotated',
+     'Spring Concert, April 22, 2026 at 6:30 PM, Oak Hall auditorium. Doors '
+     'open 6:00 PM.',
+     'weekday Wednesday'),
+]
+
+
+@pytest.mark.parametrize('name,text,label', INCOMPLETE)
+def test_a_partly_right_read_still_fails(name, text, label):
+    res = _read(name, text)
+    assert not res['ok']
+    assert res['invented'] == []   # nothing wrong, just not everything
+    assert label in res['missing'], res
+
+
+def test_a_flyer_with_no_expected_facts_is_an_error_not_a_pass():
+    with pytest.raises(ValueError):
+        fc.check_read({'name': 'x', 'lines': ['hello'], 'facts': []}, 'hello')
 
 
 # --- the pictures themselves, and the bench end to end, offline -----------

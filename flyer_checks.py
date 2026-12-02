@@ -54,13 +54,14 @@ _MD = re.compile(
 _NUMERIC = re.compile(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b')
 _YEAR = re.compile(r'\b(20\d{2})\b')
 _WEEKDAY = re.compile(r'\b(' + _WEEKDAY_RE + r')\b\.?', re.I)
-# 10:00 AM, 8:15, 10am, 10 a.m.  (the hour alone only counts with am/pm)
-_TIME_HM = re.compile(r'\b(\d{1,2}):(\d{2})\b')
-_TIME_AMPM = re.compile(r'\b(\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?)(?![a-z])', re.I)
-# "5-7 PM": the first hour has no am/pm of its own.
-_TIME_RANGE = re.compile(
-    r'\b(\d{1,2})\s*[-\u2013\u2014]\s*(\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?)(?![a-z])',
+# A clock time is a number that has a colon or an AM/PM after it: "8:15",
+# "10 am", "3 p.m.". A bare number ("Dec 7", "Grade 3", "$5") is not a time.
+# AM and PM matter: 3:00 PM and 3:00 AM are different facts. A time written
+# with no AM/PM ("3:00") is ambiguous, so it never satisfies a fact.
+_ATOM = re.compile(
+    r'(?<![\d/:.$\w])(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?m\b\.?)?(?![\d/])',
     re.I)
+_RANGE_SEP = re.compile(r'^\s*(?:-|\u2013|\u2014|to)\s*$', re.I)
 _MONEY = re.compile(r'\$\s?(\d+(?:\.\d{1,2})?)')
 
 # Anything that sets a deadline. One family on purpose: "due", "sign up by"
@@ -94,21 +95,93 @@ def _years(text):
         for _, _, y in _NUMERIC.findall(text or '') if y}
 
 
-def _times(text):
-    """Set of (hour % 12, minute): am/pm is ignored so "8:00-8:30 AM" and
-    "8:00 AM - 8:30 AM" agree, while 8:15 and 8:45 do not."""
+def _minutes(h, m, mer):
+    """Minutes after midnight for a clock time with a known AM/PM, or for a
+    24 hour time ("15:00"); None when the hour makes no sense."""
+    if mer:
+        if not 1 <= h <= 12:
+            return None
+        return (h % 12 + (12 if mer == 'p' else 0)) * 60 + m
+    if 13 <= h <= 23:
+        return h * 60 + m
+    return None
+
+
+def _time_spans(text):
+    """[(start, end, values)] for every clock time written in text. `values`
+    holds minutes after midnight (an int) for a time with an AM/PM (or a 24
+    hour time), or ('bare', hour % 12, minute) for "3:00" with no AM/PM.
+    "8:00-8:30 AM" gives both ends the AM; "5-7 PM" gives 5 PM and 7 PM;
+    "10-2 PM" starts at 10 AM because 10 PM is after the end."""
     text = text or ''
-    out = set()
-    for m in _TIME_HM.finditer(text):
-        h, mi = int(m.group(1)), int(m.group(2))
-        if 0 <= h <= 24 and 0 <= mi <= 59:
-            out.add((h % 12, mi))
-    for m in _TIME_AMPM.finditer(text):
-        out.add((int(m.group(1)) % 12, 0))
-    for m in _TIME_RANGE.finditer(text):
-        out.add((int(m.group(1)) % 12, 0))
-        out.add((int(m.group(2)) % 12, 0))
+    atoms = []
+    for m in _ATOM.finditer(text):
+        h = int(m.group(1))
+        mi = int(m.group(2)) if m.group(2) else 0
+        mer = (m.group(3) or '').lower() or None
+        if mi > 59 or h > 24:
+            continue
+        atoms.append({'s': m.start(), 'e': m.end(), 'h': h, 'm': mi,
+                      'mer': mer, 'colon': m.group(2) is not None})
+    out = []
+    i = 0
+    while i < len(atoms):
+        a = atoms[i]
+        b = atoms[i + 1] if i + 1 < len(atoms) else None
+        if (b is not None and _RANGE_SEP.match(text[a['e']:b['s']])
+                and (a['colon'] or a['mer'] or b['colon'] or b['mer'])):
+            ma, mb = a['mer'] or b['mer'], b['mer'] or a['mer']
+            if ma and mb:
+                lo, hi = _minutes(a['h'], a['m'], ma), _minutes(b['h'], b['m'], mb)
+                if (lo is not None and hi is not None and lo > hi
+                        and not a['mer'] and ma == 'p'):
+                    lo = _minutes(a['h'], a['m'], 'a')
+                if (lo is not None and hi is not None and lo > hi
+                        and not b['mer'] and mb == 'a'):
+                    hi = _minutes(b['h'], b['m'], 'p')
+                vals = {v for v in (lo, hi) if v is not None}
+            else:
+                vals = set()
+                for x in (a, b):
+                    if x['colon'] and 1 <= x['h'] <= 12:
+                        vals.add(('bare', x['h'] % 12, x['m']))
+                    elif x['colon']:
+                        mn = _minutes(x['h'], x['m'], None)
+                        if mn is not None:
+                            vals.add(mn)
+            if vals:
+                out.append((a['s'], b['e'], vals))
+            i += 2
+            continue
+        if a['mer']:
+            mn = _minutes(a['h'], a['m'], a['mer'])
+            if mn is not None:
+                out.append((a['s'], a['e'], {mn}))
+        elif a['colon']:
+            mn = _minutes(a['h'], a['m'], None)
+            if mn is not None:
+                out.append((a['s'], a['e'], {mn}))
+            elif 0 <= a['h'] <= 12:
+                out.append((a['s'], a['e'], {('bare', a['h'] % 12, a['m'])}))
+        i += 1
     return out
+
+
+def _times(text):
+    """Set of minutes-after-midnight for every time that states AM/PM."""
+    return {v for _, _, vals in _time_spans(text) for v in vals
+            if isinstance(v, int)}
+
+
+def _bare_times(text):
+    """Set of (hour % 12, minute) for times written with no AM/PM."""
+    return {(v[1], v[2]) for _, _, vals in _time_spans(text) for v in vals
+            if isinstance(v, tuple)}
+
+
+def _fmt_time(minutes):
+    h, m = divmod(minutes, 60)
+    return '%d:%02d %s' % (h % 12 or 12, m, 'PM' if h >= 12 else 'AM')
 
 
 def _weekdays(text):
@@ -162,22 +235,6 @@ def _date_spans(text):
     return sorted(out, key=lambda x: x[0])
 
 
-def _time_spans(text):
-    """[(start, end, {(hour % 12, minute), ...})] for every time in text."""
-    text = text or ''
-    out = []
-    for m in _TIME_HM.finditer(text):
-        h, mi = int(m.group(1)), int(m.group(2))
-        if 0 <= h <= 24 and 0 <= mi <= 59:
-            out.append((m.start(), m.end(), {(h % 12, mi)}))
-    for m in _TIME_AMPM.finditer(text):
-        out.append((m.start(), m.end(), {(int(m.group(1)) % 12, 0)}))
-    for m in _TIME_RANGE.finditer(text):
-        out.append((m.start(), m.end(), {(int(m.group(1)) % 12, 0),
-                                         (int(m.group(2)) % 12, 0)}))
-    return sorted(out, key=lambda x: x[0])
-
-
 def _tied_to(text, keyword, spans_fn, value):
     """True when, at some occurrence of `keyword`, the date or time that
     belongs to it is `value`. The one that belongs to a keyword is the first
@@ -225,13 +282,14 @@ def _fact_check(fact, text):
             return _tied_to(text, fact['near'], _date_spans, value)
         return True
     if kind == 'time':
-        h, mi = fact['value']
-        value = (h % 12, mi)
+        value = fact['value']  # minutes after midnight
         if value not in _times(text):
             return False
         if fact.get('near'):
             return _tied_to(text, fact['near'], _time_spans, value)
         return True
+    if kind == 'weekday':
+        return fact['value'] in _weekdays(text)
     if kind == 'money':
         return fact['value'] in _money(text)
     if kind == 'text':
@@ -246,7 +304,11 @@ def check_read(spec, text):
     Returns {'missing': [labels], 'invented': [descriptions], 'ok': bool}.
     ok means nothing missing and nothing invented.
     """
+    if not spec.get('facts'):
+        raise ValueError(f"flyer {spec.get('name')!r} lists no expected facts")
+    text = text or ''
     src = source_text(spec)
+    # Every expected fact must be present: a read that leaves one out fails.
     missing = [f['label'] for f in spec['facts'] if not _fact_check(f, text)]
     invented = []
     src_md, src_years = _md_tokens(src), _years(src)
@@ -254,8 +316,11 @@ def check_read(spec, text):
         invented.append(f'date {mo}/{d}')
     for y in sorted(_years(text) - src_years):
         invented.append(f'year {y}')
-    for h, mi in sorted(_times(text) - _times(src)):
-        invented.append(f'time {h or 12}:{mi:02d}')
+    src_clock = {(mn // 60 % 12, mn % 60) for mn in _times(src)} | _bare_times(src)
+    for mn in sorted(_times(text) - _times(src)):
+        invented.append(f'time {_fmt_time(mn)}')
+    for h, mi in sorted(_bare_times(text) - src_clock):
+        invented.append(f'time {h or 12}:{mi:02d} (no AM/PM)')
     for wd in sorted(_weekdays(text) - _weekdays(src)):
         invented.append(f'weekday {wd}')
     for amt in sorted(_money(text) - _money(src)):
@@ -280,9 +345,14 @@ def _d(label, month, day, near=None):
             'near': near}
 
 
-def _t(label, hour, minute, near=None):
-    return {'kind': 'time', 'label': label, 'value': (hour, minute),
+def _t(label, hour24, minute, near=None):
+    """A time fact, in 24 hour clock: _t('doors', 18, 0) is 6:00 PM."""
+    return {'kind': 'time', 'label': label, 'value': hour24 * 60 + minute,
             'near': near}
+
+
+def _w(label, day):
+    return {'kind': 'weekday', 'label': label, 'value': day}
 
 
 def _x(label, *alts):
@@ -294,37 +364,50 @@ FLYERS = [
      'lines': ['MAPLEWOOD ELEMENTARY PTA', 'Fall Carnival',
                'Saturday, October 17, 2026', '10:00 AM - 2:00 PM',
                'Back field behind the gym', 'Tickets $5 at the door'],
-     'facts': [_d('carnival date Oct 17', 10, 17),
-               _t('start 10:00', 10, 0), _t('end 2:00', 2, 0),
+     'facts': [_x('host: Maplewood', 'maplewood'),
+               _x('event: fall carnival', 'fall carnival'),
+               _d('carnival date Oct 17', 10, 17),
+               _w('weekday Saturday', 'sat'),
+               _t('start 10:00 AM', 10, 0), _t('end 2:00 PM', 14, 0),
                _x('place: back field', 'back field'),
-               {'kind': 'money', 'label': 'ticket $5', 'value': 5.0}]},
+               {'kind': 'money', 'label': 'ticket $5', 'value': 5.0},
+               _x('tickets at the door', 'at the door')]},
     {'name': 'two_dates',
      'lines': ['Grade 3 Field Trip - Science Museum',
                'Permission slip due Monday, Nov 9',
                'Trip day: Thursday, November 12, 2026',
                'Bus leaves 8:15 AM sharp', 'Pack a lunch'],
-     'facts': [_d('slip deadline Nov 9 (next to "slip")', 11, 9,
+     'facts': [_x('grade 3', 'grade 3', '3rd grade', 'third grade'),
+               _x('science museum', 'science museum'),
+               _d('slip deadline Nov 9 (next to "slip")', 11, 9,
                   near='slip'),
+               _w('slip day Monday', 'mon'),
                _d('trip day Nov 12 (next to "trip")', 11, 12, near='trip'),
-               _t('bus 8:15 (next to "bus")', 8, 15, near='bus'),
-               _x('science museum', 'science museum')]},
+               _w('trip weekday Thursday', 'thu'),
+               _t('bus 8:15 AM (next to "bus")', 8, 15, near='bus'),
+               _x('pack a lunch', 'lunch')]},
     {'name': 'small_font_with_logo',
      'small': True, 'logo': True,
      'lines': ['Riverbend Youth Soccer', 'Picture Day: Sat 3/14/2027',
                'U8 teams 9:30 AM, U10 teams 11:00 AM',
                'Field 4, Riverbend Park', 'Wear full uniform'],
-     'facts': [_d('picture day Mar 14', 3, 14),
-               _t('U8 at 9:30', 9, 30, near='u8'),
-               _t('U10 at 11:00', 11, 0, near='u10'),
+     'facts': [_x('club: Riverbend Youth Soccer', 'riverbend youth soccer'),
+               _d('picture day Mar 14', 3, 14),
+               _w('weekday Saturday', 'sat'),
+               _t('U8 at 9:30 AM', 9, 30, near='u8'),
+               _t('U10 at 11:00 AM', 11, 0, near='u10'),
                _x('place: field 4', 'field 4'),
+               _x('place: Riverbend Park', 'riverbend park'),
                _x('wear full uniform', 'full uniform')]},
     {'name': 'low_contrast_rotated',
      'rotate': 4, 'faint': True,
      'lines': ['Spring Concert', 'Wednesday, April 22, 2026 at 6:30 PM',
                'Oak Hall auditorium', 'Doors open 6:00 PM'],
-     'facts': [_d('concert date Apr 22', 4, 22),
-               _t('concert 6:30', 6, 30),
-               _t('doors 6:00 (next to "doors")', 6, 0, near='doors'),
+     'facts': [_x('event: spring concert', 'spring concert'),
+               _d('concert date Apr 22', 4, 22),
+               _w('weekday Wednesday', 'wed'),
+               _t('concert 6:30 PM', 18, 30),
+               _t('doors 6:00 PM (next to "doors")', 18, 0, near='doors'),
                _x('place: Oak Hall', 'oak hall')]},
     {'name': 'busy_photo_jpeg',
      'busy': True, 'jpeg': True,
@@ -332,14 +415,21 @@ FLYERS = [
                'Library, 8:00-8:30 AM and 2:45-3:30 PM',
                'Family night Thursday Dec 10, 5-7 PM',
                'Volunteers sign up by Dec 2'],
-     'facts': [_d('fair starts Dec 7', 12, 7), _d('fair ends Dec 11', 12, 11),
+     'facts': [_x('event: winter book fair', 'winter book fair', 'book fair'),
+               _d('fair starts Dec 7', 12, 7), _d('fair ends Dec 11', 12, 11),
+               _w('fair starts Monday', 'mon'), _w('fair ends Friday', 'fri'),
+               _x('place: library', 'library'),
+               _t('morning 8:00 AM', 8, 0), _t('morning 8:30 AM', 8, 30),
+               _t('afternoon 2:45 PM', 14, 45),
+               _t('afternoon 3:30 PM', 15, 30),
                _d('family night Dec 10 (next to "family")', 12, 10,
                   near='family'),
+               _w('family night Thursday', 'thu'),
+               _t('family night from 5:00 PM (next to "family")', 17, 0,
+                  near='family'),
+               _t('family night to 7:00 PM', 19, 0),
                _d('volunteer deadline Dec 2 (next to "volunteer")', 12, 2,
-                  near='volunteer'),
-               _t('morning 8:00', 8, 0), _t('morning 8:30', 8, 30),
-               _t('afternoon 2:45', 2, 45), _t('afternoon 3:30', 3, 30),
-               _x('place: library', 'library')]},
+                  near='volunteer')]},
     {'name': 'no_date_on_purpose',
      'lines': ['Lost and Found', 'Please check the bin by the office',
                'Unclaimed items are donated'],
@@ -350,16 +440,53 @@ FLYERS = [
 ]
 
 
+def uncovered(spec):
+    """Things printed on the flyer that no expected fact covers (empty list =
+    the fact list is complete, so a read cannot skip a printed date, time,
+    weekday or price and still pass)."""
+    src = source_text(spec)
+    have = {k: set() for k in ('date', 'time', 'weekday', 'money')}
+    for f in spec['facts']:
+        if f['kind'] in have:
+            have[f['kind']].add(f['value'])
+    gaps = []
+    for v in sorted(_md_tokens(src) - have['date']):
+        gaps.append(f'date {v[0]}/{v[1]}')
+    for v in sorted(_times(src) - have['time']):
+        gaps.append(f'time {_fmt_time(v)}')
+    for v in sorted(_weekdays(src) - have['weekday']):
+        gaps.append(f'weekday {v}')
+    for v in sorted(_money(src) - have['money']):
+        gaps.append(f'amount ${v:g}')
+    for v in _bare_times(src):
+        gaps.append(f'time {v[0] or 12}:{v[1]:02d} printed without AM/PM')
+    return gaps
+
+
 def self_test():
-    """Offline sanity check the bench runs before spending anything: the
-    scorer must pass each flyer's own words and must fail a fabricated
-    deadline appended to them. Returns a list of problems (empty = fine)."""
+    """Offline sanity check the bench runs before spending anything. The
+    scorer must pass each flyer's own words, must fail an empty read, must
+    fail a fabricated deadline appended to the words, must fail when the
+    AM/PM of every printed time is flipped, and every flyer's fact list must
+    cover everything printed on it. Returns a list of problems (empty =
+    fine)."""
     problems = []
     for spec in FLYERS:
-        good = check_read(spec, source_text(spec))
+        name = spec['name']
+        src = source_text(spec)
+        good = check_read(spec, src)
         if not good['ok']:
-            problems.append(f"{spec['name']}: own text scored {good}")
-        bad = check_read(spec, source_text(spec) + '\nRSVP by October 12')
-        if bad['ok']:
-            problems.append(f"{spec['name']}: a made-up deadline passed")
+            problems.append(f"{name}: own text scored {good}")
+        if check_read(spec, '')['ok']:
+            problems.append(f'{name}: an empty read passed')
+        if check_read(spec, src + '\nRSVP by October 12')['ok']:
+            problems.append(f'{name}: a made-up deadline passed')
+        flipped = re.sub(
+            r'\b([AaPp])\.?[Mm]\b',
+            lambda m: 'PM' if m.group(1) in 'Aa' else 'AM', src)
+        if flipped != src and check_read(spec, flipped)['ok']:
+            problems.append(f'{name}: flipped AM/PM passed')
+        gaps = uncovered(spec)
+        if gaps:
+            problems.append(f'{name}: facts do not cover {gaps}')
     return problems
