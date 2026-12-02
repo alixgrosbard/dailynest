@@ -36,8 +36,8 @@ _CLAUDE_TO_GROK = {
     'claude-haiku-4-5-20251001': DEFAULT_GROK_MODEL,
 }
 
-# Grok ids ONESHOT_XAI_MODEL and IMAGE_OCR_MODEL may name (cost cut, Dec
-# 2026: "can we switch to a cheaper model?"). A typo in a Render env var
+# Grok ids ONESHOT_XAI_WRITER_MODEL and IMAGE_OCR_MODEL may name (cost cut,
+# Dec 2026: "can we switch to a cheaper model?"). A typo in a Render env var
 # must not take every letter down with a 404 from xAI, so anything not on
 # this list is ignored with a printed warning and the default is used.
 # Prices for each id live in llm_pricing.LIST_PRICES.
@@ -84,25 +84,45 @@ def _known_grok(raw, env_name):
 
 
 def grok_model_name():
-    """The Grok model every Claude-named call is sent to when the xAI
-    switch is on. ONESHOT_XAI_MODEL picks it (read at call time, so a
-    Render env change applies with no code change); unset, blank or
-    unknown = DEFAULT_GROK_MODEL, exactly as before. Rollback = unset."""
-    return (_known_grok(os.environ.get('ONESHOT_XAI_MODEL'),
-                        'ONESHOT_XAI_MODEL')
-            or DEFAULT_GROK_MODEL)
+    """The Grok id for a Claude name the table below does not list. This is
+    the ORIGINAL behaviour, untouched by the Dec 2026 cost cut: it reads
+    ONESHOT_XAI_MODEL as-is and never reaches the names in
+    _CLAUDE_TO_GROK (the live writer's config name is one of them)."""
+    raw = (os.environ.get('ONESHOT_XAI_MODEL') or '').strip()
+    return raw or DEFAULT_GROK_MODEL
+
+
+# The one setting that moves the writer (cost cut, Dec 2026: "can we switch
+# to a cheaper model?"). It is a NEW name on purpose. ONESHOT_XAI_MODEL
+# already exists in production environments and, since before this change,
+# has only ever touched Claude names missing from the table, so honouring it
+# for the live writer would let a merge change every family's letter if
+# somebody had set it long ago. Nothing reads this name on main, so merging
+# changes nothing until someone sets it. Only known Grok ids are honoured.
+# Read at call time. Needs ONESHOT_XAI_ENABLED. Rollback = unset.
+WRITER_MODEL_ENV = 'ONESHOT_XAI_WRITER_MODEL'
+
+
+def writer_model_override():
+    """The known Grok id ONESHOT_XAI_WRITER_MODEL names, or None for "no
+    override". None whenever the xAI switch is off, the setting is unset or
+    blank, or the value is not on KNOWN_GROK_MODELS."""
+    if not oneshot_xai_enabled():
+        return None
+    return _known_grok(os.environ.get(WRITER_MODEL_ENV), WRITER_MODEL_ENV)
 
 
 def resolve_model(model):
     """Identity when the xAI switch is off. Maps Claude names to Grok when on.
 
-    An already-Grok name is left alone. Every Claude name, known or
-    not, goes to `grok_model_name()`, so ONESHOT_XAI_MODEL really does
-    choose the model (before Dec 2026 the known names in _CLAUDE_TO_GROK
-    were pinned to grok-4.6 and the env var only reached unknown ones).
-    With ONESHOT_XAI_MODEL unset the answer is grok-4.6, as before, so a
-    forgotten hardcoded snapshot still cannot keep calling a dead
-    Anthropic org.
+    An already-Grok name is left alone. Unknown Claude names still map to
+    grok-4.6 so a forgotten hardcoded snapshot cannot silently keep
+    calling a dead Anthropic org.
+
+    With ONESHOT_XAI_WRITER_MODEL unset every answer below is exactly what
+    it was before the Dec 2026 cost cut (grok-4.6 for the table names,
+    ONESHOT_XAI_MODEL or grok-4.6 for the rest). Set to a known Grok id, it
+    sends every Claude-named call to that id.
     """
     name = (model or '').strip() or 'claude-sonnet-4-6'
     if not oneshot_xai_enabled():
@@ -110,6 +130,14 @@ def resolve_model(model):
     lower = name.lower()
     if lower.startswith('grok-'):
         return name
+    override = writer_model_override()
+    if override:
+        return override
+    mapped = _CLAUDE_TO_GROK.get(lower)
+    if mapped:
+        return mapped
+    if lower.startswith('claude-'):
+        return grok_model_name()
     return grok_model_name()
 
 
