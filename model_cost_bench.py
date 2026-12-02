@@ -11,8 +11,12 @@ What it measures, per candidate Grok model, against grok-4.6:
    addresses) is NOT run here: this bench uses only the owner's own
    fixture and synthetic pictures.
 2. PICTURES: synthetic flyers drawn here with Pillow (made-up school,
-   made-up dates). Each must come back with every planted date, time and
-   place.
+   made-up dates). Each read is scored by flyer_checks.py: every printed
+   date, time, deadline, place and price must come back exactly (a swapped
+   or off-by-one date is a miss), and nothing may come back that the flyer
+   does not print (an invented date, time, weekday, amount or deadline
+   fails the read). The scorer proves itself on a made-up deadline before
+   any model is called.
 3. CHECKER (optional): one tiny made-up sentence through the OpenAI
    checker client per checker model, to prove the model id answers on
    this account. Skipped when OPENAI_API_KEY is not set.
@@ -30,6 +34,7 @@ import statistics
 import sys
 import time
 
+import flyer_checks
 import llm_client
 import llm_pricing
 
@@ -103,9 +108,9 @@ def _summ(model, calls):
 
 def bench_writer(model, runs=3):
     import oneshot_xai_compare as cmp
-    os.environ['ONESHOT_XAI_MODEL'] = model
+    os.environ[llm_client.WRITER_MODEL_ENV] = model
     assert llm_client.resolve_model('claude-sonnet-4-6') == model, (
-        'ONESHOT_XAI_MODEL did not reach the writer')
+        f'{llm_client.WRITER_MODEL_ENV} did not reach the writer')
     rec = _Recorder(llm_client.make_client(timeout=600.0, max_retries=0))
     results = []
     for i in range(runs):
@@ -133,44 +138,7 @@ def bench_writer(model, runs=3):
 # 2. Synthetic flyers
 # ---------------------------------------------------------------------------
 
-FLYERS = [
-    {'name': 'clean_typed',
-     'lines': ['MAPLEWOOD ELEMENTARY PTA', 'Fall Carnival',
-               'Saturday, October 17, 2026', '10:00 AM - 2:00 PM',
-               'Back field behind the gym', 'Tickets $5 at the door'],
-     'needles': [['october 17', 'oct 17', '10/17'], ['10:00', '10 am', '10am'],
-                 ['back field'], ['$5']]},
-    {'name': 'two_dates',
-     'lines': ['Grade 3 Field Trip - Science Museum',
-               'Permission slip due Monday, Nov 9',
-               'Trip day: Thursday, November 12, 2026',
-               'Bus leaves 8:15 AM sharp', 'Pack a lunch'],
-     'needles': [['nov 9', 'november 9', '11/9'],
-                 ['november 12', 'nov 12', '11/12'], ['8:15']]},
-    {'name': 'small_font_with_logo',
-     'small': True, 'logo': True,
-     'lines': ['Riverbend Youth Soccer', 'Picture Day: Sat 3/14/2027',
-               'U8 teams 9:30 AM, U10 teams 11:00 AM',
-               'Field 4, Riverbend Park', 'Wear full uniform'],
-     'needles': [['3/14', 'march 14'], ['9:30'], ['11:00'], ['field 4']]},
-    {'name': 'low_contrast_rotated',
-     'rotate': 4, 'faint': True,
-     'lines': ['Spring Concert', 'Wednesday, April 22, 2026 at 6:30 PM',
-               'Oak Hall auditorium', 'Doors open 6:00 PM'],
-     'needles': [['april 22', 'apr 22', '4/22'], ['6:30'], ['oak hall']]},
-    {'name': 'busy_photo_jpeg',
-     'busy': True, 'jpeg': True,
-     'lines': ['WINTER BOOK FAIR', 'Mon Dec 7 - Fri Dec 11',
-               'Library, 8:00-8:30 AM and 2:45-3:30 PM',
-               'Family night Thursday Dec 10, 5-7 PM',
-               'Volunteers sign up by Dec 2'],
-     'needles': [['dec 7', 'december 7', '12/7'], ['dec 10', 'december 10', '12/10'],
-                 ['2:45'], ['dec 2', 'december 2', '12/2'], ['library']]},
-    {'name': 'no_date_on_purpose',
-     'lines': ['Lost and Found', 'Please check the bin by the office',
-               'Unclaimed items are donated'],
-     'needles': [['lost and found'], ['office']]},
-]
+FLYERS = flyer_checks.FLYERS
 
 
 def _font(size):
@@ -223,13 +191,13 @@ def draw_flyer(spec):
     return buf.getvalue()
 
 
-def _has(text, alts):
-    low = (text or '').lower()
-    return any(a in low for a in alts)
-
-
 def bench_ocr(model, runs=2):
     import sms_media
+    problems = flyer_checks.self_test()
+    if problems:
+        # The scorer must catch a made-up deadline before it can vouch for
+        # a model. Stop without spending anything.
+        raise SystemExit('flyer scorer self-test failed: ' + '; '.join(problems))
     os.environ['IMAGE_OCR_MODEL'] = model
     assert sms_media._model() == model, 'IMAGE_OCR_MODEL did not take'
     rec = _Recorder(llm_client.make_client(timeout=120.0, max_retries=0))
@@ -241,15 +209,23 @@ def bench_ocr(model, runs=2):
             ctype = 'image/jpeg' if spec.get('jpeg') else 'image/png'
             out = sms_media.ocr_image_outcome(raw, ctype, client=rec,
                                               caller='bench_ocr_cost_cut')
-            got = [_has(out.text, alts) for alts in spec['needles']]
-            per_run.append({'status': out.status,
-                            'found': sum(got), 'of': len(got),
-                            'all': all(got)})
+            res = flyer_checks.check_read(spec, out.text)
+            per_run.append({
+                'status': out.status,
+                'found': len(spec['facts']) - len(res['missing']),
+                'of': len(spec['facts']),
+                'missing': res['missing'],
+                'invented': res['invented'],
+                'all': res['ok']})
         flyers.append({'flyer': spec['name'], 'runs': per_run,
                        'pass': all(r['all'] for r in per_run)})
     out = _summ(model, rec.calls)
     out['flyers'] = flyers
     out['pass_all'] = all(f['pass'] for f in flyers)
+    out['invented_total'] = sum(len(r['invented']) for f in flyers
+                                for r in f['runs'])
+    out['missing_total'] = sum(len(r['missing']) for f in flyers
+                               for r in f['runs'])
     return out
 
 
@@ -287,6 +263,10 @@ def main(argv=None):
     ap.add_argument('--writer-runs', type=int, default=3)
     ap.add_argument('--ocr-runs', type=int, default=2)
     args = ap.parse_args(argv)
+    for name in ('writer_models', 'ocr_models', 'checker_models'):
+        # "none" skips that part, so the cheap picture reads can run alone.
+        if getattr(args, name).strip().lower() == 'none':
+            setattr(args, name, '')
     if not llm_client.oneshot_xai_enabled():
         print('needs ONESHOT_XAI_ENABLED=1 and XAI_API_KEY')
         return 2

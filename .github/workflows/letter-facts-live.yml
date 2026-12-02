@@ -23,7 +23,7 @@
 # job fails with a named gap, which is the honest state.
 #
 # Cost cut (Dec 2026): `xai_model` runs the same cases with a candidate
-# Grok model (sets ONESHOT_XAI_MODEL, empty = production's default), and
+# Grok model (sets ONESHOT_XAI_WRITER_MODEL, empty = production's default), and
 # `bench` instead runs model_cost_bench.py: the owner-only writer pack and
 # synthetic flyers on each candidate, printing pass counts, seconds,
 # tokens and list-price dollars. Both are by hand only.
@@ -42,6 +42,10 @@ on:
         type: boolean
         required: false
         default: false
+      bench_args:
+        description: "Bench only: extra flags, e.g. --writer-models none --checker-models none for the picture reads alone"
+        required: false
+        default: ""
 
 concurrency:
   group: letter-facts-live-${{ github.ref_name }}-${{ inputs.xai_model }}-${{ inputs.bench }}
@@ -54,7 +58,7 @@ jobs:
     env:
       LETTER_FACTS_LIVE_WRITER: "1"
       ONESHOT_XAI_ENABLED: "1"
-      ONESHOT_XAI_MODEL: ${{ inputs.xai_model }}
+      ONESHOT_XAI_WRITER_MODEL: ${{ inputs.xai_model }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
@@ -88,6 +92,7 @@ jobs:
       - name: Cheaper-model bench (owner-only pack, synthetic flyers)
         if: ${{ inputs.bench }}
         env:
-          ONESHOT_XAI_MODEL: ""
+          ONESHOT_XAI_WRITER_MODEL: ""
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: python3 model_cost_bench.py
+          BENCH_ARGS: ${{ inputs.bench_args }}
+        run: python3 model_cost_bench.py $BENCH_ARGS

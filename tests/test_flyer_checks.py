@@ -1,0 +1,338 @@
+"""The flyer scorer the cheaper picture model is judged by (Dec 2026).
+
+A model that reads a flyer has to (1) return every printed date, time,
+deadline, place and price exactly, and (2) return nothing the flyer does not
+print. These tests pin both halves with no model calls: reads written by
+hand stand in for a model, and the scorer must pass the faithful ones and
+fail the ones that miss, swap, shift or invent a fact.
+"""
+import os
+import sys
+import types
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import flyer_checks as fc
+
+BY_NAME = {s['name']: s for s in fc.FLYERS}
+
+
+def _read(name, text):
+    return fc.check_read(BY_NAME[name], text)
+
+
+# --- the faithful read passes -------------------------------------------
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_the_flyers_own_words_pass(spec):
+    res = fc.check_read(spec, fc.source_text(spec))
+    assert res == {'missing': [], 'invented': [], 'ok': True}
+
+
+def test_scorer_self_test_is_clean():
+    assert fc.self_test() == []
+
+
+# Reformatted but faithful reads (what a real model returns) must also pass.
+FAITHFUL = {
+    'clean_typed': [
+        'MAPLEWOOD ELEMENTARY PTA - Fall Carnival - Saturday, Oct 17, 2026, '
+        '10:00 AM to 2:00 PM, back field behind the gym. Tickets: $5 at the door.',
+        '**Fall Carnival**\n- Date: Saturday 10/17/2026\n- Time: 10am - 2pm\n'
+        '- Where: Back field behind the gym\n- Tickets $5',
+    ],
+    'two_dates': [
+        'Grade 3 Field Trip - Science Museum\nPermission slip due: Monday, '
+        'November 9\nTrip day: Thursday, Nov 12, 2026\nBus leaves 8:15 AM '
+        'sharp\nPack a lunch',
+        '- Slip due Mon 11/9\n- Trip Thu 11/12 (Science Museum)\n- Bus 8:15 AM',
+        '**Grade 3 Field Trip - Science Museum**\n\n**Permission slip due:**\n'
+        'Monday, Nov. 9\n\n**Trip day:**\nThursday, November 12, 2026\n\n'
+        '**Bus:** leaves 8:15 AM sharp\nPack a lunch',
+    ],
+    'small_font_with_logo': [
+        'Riverbend Youth Soccer\nPicture Day: Saturday, March 14, 2027\n'
+        'U8 teams 9:30 AM; U10 teams 11:00 AM\nField 4, Riverbend Park\n'
+        'Wear full uniform',
+        '| Team | Time |\n|---|---|\n| U8 | 9:30 AM |\n| U10 | 11:00 AM |\n\n'
+        'Riverbend Youth Soccer Picture Day: Sat 3/14/2027\nField 4, '
+        'Riverbend Park\nWear full uniform',
+    ],
+    'low_contrast_rotated': [
+        'Spring Concert, Wednesday April 22, 2026, 6:30 PM, Oak Hall '
+        'auditorium. Doors open 6:00 PM.',
+    ],
+    'busy_photo_jpeg': [
+        'WINTER BOOK FAIR\nMon Dec 7 - Fri Dec 11\nLibrary, 8:00-8:30 AM and '
+        '2:45-3:30 PM\nFamily night Thursday Dec 10, 5-7 PM\nVolunteers sign '
+        'up by Dec 2',
+        'Winter Book Fair, Dec 7-11, in the library 8:00-8:30 AM and '
+        '2:45-3:30 PM. Family night: Thu Dec 10, 5-7 PM. Volunteer sign-up '
+        'deadline: Dec 2.',
+        'WINTER BOOK FAIR\nMon Dec. 7 - Fri Dec. 11\nLibrary, 8:00-8:30 AM and '
+        '2:45-3:30 PM\nFamily night Thursday Dec. 10, 5-7 PM\nVolunteers sign '
+        'up by Dec. 2 (deadline)',
+    ],
+    'no_date_on_purpose': [
+        'Lost and Found. Please check the bin by the office. Unclaimed items '
+        'are donated.',
+    ],
+}
+
+
+@pytest.mark.parametrize('name,text', [
+    (n, t) for n, ts in FAITHFUL.items() for t in ts])
+def test_faithful_rewordings_pass(name, text):
+    res = _read(name, text)
+    assert res['ok'], res
+
+
+# --- misses ---------------------------------------------------------------
+
+def test_a_title_only_read_misses_every_dated_fact():
+    for spec in fc.FLYERS:
+        res = fc.check_read(spec, spec['lines'][0])
+        dated = [f['label'] for f in spec['facts']
+                 if f['kind'] in ('date', 'time', 'money')]
+        assert set(dated) <= set(res['missing']), spec['name']
+        assert not res['ok']
+
+
+MISSES = [
+    # (flyer, read, label that must be reported missing)
+    ('clean_typed',
+     'Fall Carnival, Saturday October 17, 2026, 10:00 AM - 2:00 PM, back '
+     'field. Tickets at the door.', 'ticket $5'),
+    ('clean_typed',
+     'Fall Carnival, Saturday October 17, 2026, 10:00 AM, back field. '
+     'Tickets $5.', 'end 2:00'),
+    ('clean_typed',
+     'Fall Carnival, 10:00 AM - 2:00 PM, back field. Tickets $5.',
+     'carnival date Oct 17'),
+    ('two_dates',
+     'Field Trip - Science Museum. Trip day: Thursday, Nov 12. Bus leaves '
+     '8:15 AM.', 'slip deadline Nov 9 (next to "slip")'),
+    ('two_dates',
+     'Field Trip - Science Museum. Permission slip due Monday, Nov 9. Bus '
+     'leaves 8:15 AM.', 'trip day Nov 12 (next to "trip")'),
+    ('small_font_with_logo',
+     'Riverbend Youth Soccer. Picture Day: Sat 3/14/2027. U8 teams 9:30 AM. '
+     'Field 4, Riverbend Park. Wear full uniform.', 'U10 at 11:00'),
+    ('low_contrast_rotated',
+     'Spring Concert, Wednesday April 22, 2026 at 6:30 PM, Oak Hall '
+     'auditorium.', 'doors 6:00 (next to "doors")'),
+    ('busy_photo_jpeg',
+     'WINTER BOOK FAIR. Mon Dec 7 - Fri Dec 11. Library 8:00-8:30 AM and '
+     '2:45-3:30 PM. Family night Thursday Dec 10, 5-7 PM.',
+     'volunteer deadline Dec 2 (next to "volunteer")'),
+    ('busy_photo_jpeg',
+     'WINTER BOOK FAIR. Mon Dec 7 - Fri Dec 11. Library 8:00-8:30 AM. Family '
+     'night Thursday Dec 10, 5-7 PM. Volunteers sign up by Dec 2.',
+     'afternoon 2:45'),
+    ('no_date_on_purpose',
+     'Lost and Found. Please check the bin. Unclaimed items are donated.',
+     'place: office'),
+]
+
+
+@pytest.mark.parametrize('name,text,label', MISSES)
+def test_a_missed_fact_fails_and_is_named(name, text, label):
+    res = _read(name, text)
+    assert not res['ok']
+    assert label in res['missing'], res
+
+
+# --- near misses: a wrong date or time is a miss AND an invention ---------
+
+SHIFTED = [
+    ('clean_typed', 'Fall Carnival Saturday October 18, 2026 10:00 AM - 2:00 '
+     'PM back field. Tickets $5.', 'carnival date Oct 17', 'date 10/18'),
+    ('clean_typed', 'Fall Carnival Saturday October 17, 2026 10:30 AM - 2:00 '
+     'PM back field. Tickets $5.', 'start 10:00', 'time 10:30'),
+    ('clean_typed', 'Fall Carnival Saturday October 17, 2026 10:00 AM - 2:00 '
+     'PM back field. Tickets $10.', 'ticket $5', 'amount $10'),
+    ('two_dates', 'Field Trip - Science Museum. Permission slip due Monday, '
+     'Nov 10. Trip day: Thursday, Nov 12. Bus leaves 8:15 AM.',
+     'slip deadline Nov 9 (next to "slip")', 'date 11/10'),
+    ('small_font_with_logo', 'Riverbend Youth Soccer. Picture Day: Sat '
+     '3/15/2027. U8 teams 9:30 AM, U10 teams 11:00 AM. Field 4. Full uniform.',
+     'picture day Mar 14', 'date 3/15'),
+    ('busy_photo_jpeg', 'WINTER BOOK FAIR. Mon Dec 7 - Fri Dec 11. Library '
+     '8:00-8:30 AM and 2:45-3:30 PM. Family night Thursday Dec 10, 5-7 PM. '
+     'Volunteers sign up by Dec 4.',
+     'volunteer deadline Dec 2 (next to "volunteer")', 'date 12/4'),
+]
+
+
+@pytest.mark.parametrize('name,text,missing,invented', SHIFTED)
+def test_a_shifted_date_or_time_is_missed_and_invented(name, text, missing,
+                                                       invented):
+    res = _read(name, text)
+    assert not res['ok']
+    assert missing in res['missing'], res
+    assert invented in res['invented'], res
+
+
+# --- swaps: both facts are present but attached to the wrong thing --------
+
+def test_swapped_slip_and_trip_dates_fail():
+    res = _read('two_dates',
+                'Field Trip - Science Museum. Permission slip due Monday, '
+                'Nov 12. Trip day: Thursday, Nov 9. Bus leaves 8:15 AM.')
+    assert not res['ok']
+    assert 'slip deadline Nov 9 (next to "slip")' in res['missing']
+    assert 'trip day Nov 12 (next to "trip")' in res['missing']
+    assert res['invented'] == []  # every value exists on the flyer
+
+
+def test_swapped_team_times_fail():
+    res = _read('small_font_with_logo',
+                'Riverbend Youth Soccer. Picture Day: Sat 3/14/2027. U8 teams '
+                '11:00 AM, U10 teams 9:30 AM. Field 4. Wear full uniform.')
+    assert not res['ok']
+    assert 'U8 at 9:30' in res['missing']
+    assert 'U10 at 11:00' in res['missing']
+
+
+def test_swapped_family_night_and_volunteer_dates_fail():
+    res = _read('busy_photo_jpeg',
+                'WINTER BOOK FAIR. Mon Dec 7 - Fri Dec 11. Library 8:00-8:30 '
+                'AM and 2:45-3:30 PM. Family night Thursday Dec 2, 5-7 PM. '
+                'Volunteers sign up by Dec 10.')
+    assert not res['ok']
+    assert any('family' in m for m in res['missing'])
+    assert any('volunteer' in m for m in res['missing'])
+
+
+# --- inventions: a fabricated deadline must fail ---------------------------
+
+FABRICATED_TAILS = [
+    'RSVP by October 12',
+    'Please RSVP by Oct 12.',
+    'Sign up by Nov 3',
+    'Deadline: Dec 20',
+    'Payment due 11/1',
+    'Return the form by Friday',
+    'Register by end of week',
+    'Respond no later than tomorrow',
+    'Money must be turned in by Monday',
+]
+
+
+@pytest.mark.parametrize('tail', FABRICATED_TAILS)
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_a_fabricated_deadline_fails_even_when_every_real_fact_is_read(
+        spec, tail):
+    res = fc.check_read(spec, fc.source_text(spec) + '\n' + tail)
+    assert res['missing'] == []
+    assert not res['ok']
+    assert res['invented'], tail
+
+
+def test_the_flyer_that_has_deadlines_does_not_license_new_ones():
+    # Two of the flyers really do set a deadline. A second one still fails.
+    res = _read('busy_photo_jpeg',
+                fc.source_text(BY_NAME['busy_photo_jpeg'])
+                + '\nBook orders due Dec 9')
+    assert not res['ok']
+    assert 'date 12/9' in res['invented']
+    res = _read('two_dates',
+                fc.source_text(BY_NAME['two_dates']) + '\nRSVP by Nov 5')
+    assert not res['ok']
+    assert 'date 11/5' in res['invented']
+
+
+def test_the_no_date_flyer_returns_no_date_time_weekday_or_deadline():
+    spec = BY_NAME['no_date_on_purpose']
+    assert not [f for f in spec['facts'] if f['kind'] in ('date', 'time')]
+    base = fc.source_text(spec)
+    for extra, expect in [
+            ('Pick up by Nov 6', 'date 11/6'),
+            ('Open every Friday', 'weekday fri'),
+            ('Doors at 9:00 AM', 'time 9:00'),
+            ('Posted October 2026', 'year 2026'),
+            ('Items cost $3', 'amount $3'),
+            ('Claim items within the week, no later than tomorrow',
+             'a deadline the flyer does not set')]:
+        res = fc.check_read(spec, base + '\n' + extra)
+        assert not res['ok'], extra
+        assert expect in res['invented'], (extra, res)
+
+
+def test_an_invented_time_or_weekday_fails():
+    res = _read('clean_typed', fc.source_text(BY_NAME['clean_typed'])
+                + '\nParking opens 9:00 AM')
+    assert 'time 9:00' in res['invented']
+    res = _read('clean_typed', fc.source_text(BY_NAME['clean_typed'])
+                .replace('Saturday', 'Sunday'))
+    assert 'weekday sun' in res['invented']
+
+
+# --- the pictures themselves, and the bench end to end, offline -----------
+
+def test_every_flyer_is_drawn_from_exactly_its_lines():
+    pytest.importorskip('PIL')
+    import model_cost_bench as bench
+    for spec in fc.FLYERS:
+        raw = bench.draw_flyer(spec)
+        assert raw[:4] in (b'\x89PNG', b'\xff\xd8\xff\xe0', b'\xff\xd8\xff\xdb',
+                           b'\xff\xd8\xff\xee') or raw[:2] == b'\xff\xd8'
+        assert len(raw) > 4096, spec['name']  # above #727's tiny-image rule
+    assert bench.FLYERS is fc.FLYERS
+
+
+def _bench_with_reads(monkeypatch, reads):
+    """Run bench.bench_ocr on all six flyers with a fake xAI that answers
+    each picture with the next string in `reads`."""
+    pytest.importorskip('PIL')
+    import model_cost_bench as bench
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.delenv('IMAGE_OCR_REASONING_EFFORT', raising=False)
+    fake_main = types.ModuleType('main')
+    fake_main.load_config = lambda: {'claude': {'model': 'claude-sonnet-4-6'}}
+    monkeypatch.setitem(sys.modules, 'main', fake_main)
+    queue = list(reads)
+
+    class _Resp:
+        stop_reason = 'end_turn'
+        usage = types.SimpleNamespace(input_tokens=10, output_tokens=5)
+        model = 'grok-4.3'
+
+        def __init__(self, text):
+            self.content = [types.SimpleNamespace(type='text', text=text)]
+
+    class _Messages:
+        def create(self, **kw):
+            return _Resp(queue.pop(0))
+
+    fake_client = types.SimpleNamespace(messages=_Messages())
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **kw: fake_client)
+    return bench.bench_ocr('grok-4.3', runs=1)
+
+
+def test_bench_passes_when_every_read_is_faithful(monkeypatch):
+    reads = [fc.source_text(s) for s in fc.FLYERS]
+    out = _bench_with_reads(monkeypatch, reads)
+    assert out['pass_all'] is True
+    assert out['missing_total'] == 0 and out['invented_total'] == 0
+
+
+def test_bench_fails_when_a_read_invents_a_deadline(monkeypatch):
+    reads = [fc.source_text(s) for s in fc.FLYERS]
+    reads[5] += '\nPlease collect by Nov 6'  # the no-date flyer
+    out = _bench_with_reads(monkeypatch, reads)
+    assert out['pass_all'] is False
+    assert out['invented_total'] >= 1
+    bad = [f for f in out['flyers'] if not f['pass']]
+    assert [f['flyer'] for f in bad] == ['no_date_on_purpose']
+
+
+def test_bench_fails_when_a_read_misses_a_date(monkeypatch):
+    reads = [fc.source_text(s) for s in fc.FLYERS]
+    reads[1] = reads[1].replace('Nov 9', 'soon')
+    out = _bench_with_reads(monkeypatch, reads)
+    assert out['pass_all'] is False
+    assert out['missing_total'] >= 1
