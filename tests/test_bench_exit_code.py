@@ -288,7 +288,13 @@ def test_main_prints_the_checklist_revisions_before_a_writer_run(
               '--checker-models', 'none'])
     assert code == 0
     assert out.count('CHECKLIST REVISED') == 2
-    assert 'must be undated' in out and 'Lucie/Unknown/Family' in out
+    assert 'must be undated' in out
+    handbook_line = next(line for line in out.splitlines()
+                         if 'CHECKLIST REVISED handbook' in line)
+    now_part = handbook_line.split(' | now: ', 1)[1].split(' | why:', 1)[0]
+    assert 'Lucie/Unknown' in now_part
+    assert 'Lucie/Unknown/Family' not in now_part
+    assert 'Family' not in now_part
     code, out = _run_main(
         monkeypatch, capsys,
         args=['--writer-models', 'none', '--ocr-models', 'none',

@@ -46,7 +46,7 @@ ALIX_KIDS = [
 # and PR #708 (commit 6fa49674) deleted the stamping code, so a letter
 # that follows today's rules can never carry 2026-09-08 on that RSVP.
 # Row 10 was an action for Family with keyword handbook. It now accepts
-# Lucie, Unknown or Family. The sentence sits in an email addressed to
+# Lucie or Unknown (no label). The sentence sits in an email addressed to
 # "Dear Pre-K families" and Lucie is the Pre-K child. On Aug 23 writer
 # rule 3 named the handbook as its example of a Family task ("a true
 # household task (handbook, volunteer shift, background check), is
@@ -55,8 +55,16 @@ ALIX_KIDS = [
 # or a grade fits one kid, if unsure use Unknown, never Family. The same
 # commit added a last step to the real letter build
 # (oneshot_digest.apply_unsure_family_blank) that turns a Family label on
-# this very to-do into Unknown, so a shipped letter cannot show Family
-# here. A label of Jack still fails.
+# this very to-do into Unknown.
+# Family was first accepted on this row as a harmless alternative. It was
+# removed on the founder's instruction of Dec 3 2026, for two reasons.
+# First, today's writer rule 3 allows Family only when the email is
+# explicitly for the whole household, and this email is addressed to
+# Pre-K families and the sentence is about Lucie's records. Second, in the
+# letter customers actually get, the kid-label cleanup (kid_tag.py, applied
+# by oneshot_digest._one_brain_audit_kid_pills and again by the renderer)
+# turns a Family label on this to-do into no label, so a printed Family is
+# never a correct outcome. A label of Family or Jack fails.
 # `cardinal_before_revisions()` returns the Aug 23 rows, so a run can be
 # scored both ways and the two results compared.
 # Named, dated kid things from the Aug 22 letter. Missing one is a fail.
@@ -79,7 +87,7 @@ CARDINAL = (
      'needles': ('soccer stars',)},
     {'kind': 'event', 'child': 'Jack', 'date': '2026-09-10',
      'needles': ('chess',)},
-    {'kind': 'action', 'child': ('Lucie', 'Unknown', 'Family'),
+    {'kind': 'action', 'child': ('Lucie', 'Unknown'),
      'date': None, 'needles': ('handbook',)},
 )
 
@@ -95,11 +103,12 @@ CARDINAL_REVISIONS = (
     {'row': 'handbook to-do',
      'was': {'kind': 'action', 'child': 'Family', 'date': None,
              'needles': ('handbook',)},
-     'now': {'kind': 'action', 'child': ('Lucie', 'Unknown', 'Family'),
+     'now': {'kind': 'action', 'child': ('Lucie', 'Unknown'),
              'date': None, 'needles': ('handbook',)},
-     'why': ('The sentence is in a Pre-K families email, and the writer '
-             'rules now say a school-wide item is Unknown, never Family. '
-             'Lucie, Unknown or Family all pass; Jack fails.')},
+     'why': ('The sentence is in a Pre-K families email about Lucie, and '
+             'the writer rules say never Family unless the email is '
+             'explicitly for the whole household. Lucie or no label '
+             '(Unknown) pass; Family and Jack fail.')},
 )
 
 

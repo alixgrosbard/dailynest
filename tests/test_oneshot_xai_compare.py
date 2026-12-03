@@ -231,11 +231,12 @@ def test_kid_ok_string_behaviour_unchanged():
 
 
 def test_kid_ok_tuple_want():
-    want = ('Lucie', 'Unknown', 'Family')
+    want = ('Lucie', 'Unknown')
     assert cmp._kid_ok({'child': 'Unknown'}, want)
-    assert cmp._kid_ok({'child': 'Family'}, want)
+    assert cmp._kid_ok({'child': 'Lucie'}, want)
     assert cmp._kid_ok({'child': 'Jack & Lucie'}, want)
     assert cmp._kid_ok({'child': 'Jack'}, ['Jack', 'Lucie'])
+    assert not cmp._kid_ok({'child': 'Family'}, want)
     assert not cmp._kid_ok({'child': 'Jack'}, want)
     assert not cmp._kid_ok({'child': ''}, want)
     assert cmp._kid_ok({'child': 'Jack'}, ())
@@ -270,17 +271,37 @@ def test_old_gold_shape_fails_rsvp_for_the_right_reason():
 
 
 def test_handbook_child_labels():
-    for label in ('Lucie', 'Unknown', 'Family', 'Jack & Lucie'):
+    for label in ('Lucie', 'Unknown', 'Jack & Lucie'):
         parsed = _keep_parsed()
         _handbook(parsed)['child'] = label
         assert cmp.score_keep(parsed)['pass'] is True, label
+    for label in ('Jack', 'Family'):
+        parsed = _keep_parsed()
+        _handbook(parsed)['child'] = label
+        out = cmp.score_keep(parsed)
+        assert [m['needles'] for m in out['missed']] == [('handbook',)]
+        why = out['missed'][0]['why']
+        assert why == (
+            'a to-do has the keywords, but its child is %s and the '
+            'checklist wants Lucie or Unknown' % label)
+        assert out['missed'][0]['child'] == ('Lucie', 'Unknown')
+
+
+def test_family_is_not_an_accepted_handbook_label():
+    spec = cmp.CARDINAL[9]
+    assert 'handbook' in spec['needles']
+    assert spec['child'] == ('Lucie', 'Unknown')
+    assert 'Family' not in spec['child']
+    assert cmp.CARDINAL_REVISIONS[1]['now'] == spec
     parsed = _keep_parsed()
-    _handbook(parsed)['child'] = 'Jack'
+    _handbook(parsed)['child'] = 'Family'
     out = cmp.score_keep(parsed)
+    assert out['pass'] is False
     assert [m['needles'] for m in out['missed']] == [('handbook',)]
-    why = out['missed'][0]['why']
-    assert 'Jack' in why and 'Lucie or Unknown or Family' in why
-    assert out['missed'][0]['child'] == ('Lucie', 'Unknown', 'Family')
+    assert out['kept'] == 9
+    assert out['missed'][0]['why'] == (
+        'a to-do has the keywords, but its child is Family and the '
+        'checklist wants Lucie or Unknown')
 
 
 def test_no_rsvp_row_anywhere_names_the_missing_keyword():
@@ -366,9 +387,9 @@ def test_miss_label_formats():
     assert cmp.miss_label(base) == 'action Family no date [handbook]'
     assert cmp.miss_label(dict(base, why='because')) == (
         'action Family no date [handbook]: because')
-    tup = dict(base, child=('Lucie', 'Unknown', 'Family'))
+    tup = dict(base, child=('Lucie', 'Unknown'))
     assert cmp.miss_label(tup) == (
-        'action Lucie/Unknown/Family no date [handbook]')
+        'action Lucie/Unknown no date [handbook]')
     dated = dict(base, kind='event', date='2026-09-08',
                  needles=('empire', 'baseball'))
     assert cmp.miss_label(dated) == (
@@ -392,9 +413,9 @@ def test_report_text_handles_tuple_child_and_why():
         'pass': False, 'ping': {'ok': True},
         'packs': [{'pack': 'p', 'runs': 1, 'pass': False,
                    'results': [dict(run, run=1)]}]})
-    assert ('missed action Lucie/Unknown/Family no date [handbook]: '
+    assert ('missed action Lucie/Unknown no date [handbook]: '
             'a to-do has the keywords, but its child is Jack and the '
-            'checklist wants Lucie or Unknown or Family') in text
+            'checklist wants Lucie or Unknown') in text
 
 
 def test_summarize_run_exposes_actions_before_cap():
