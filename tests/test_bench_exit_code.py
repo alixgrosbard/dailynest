@@ -633,8 +633,8 @@ def _use_writer(monkeypatch, writer):
 
 
 RUN_FIELDS = {
-    'run', 'path', 'pass', 'keep_missed', 'keep_missed_items', 'keep_of',
-    'keep_missed_before_revision', 'keep_missed_items_before_revision',
+    'run', 'path', 'kid_match', 'pass', 'keep_missed', 'keep_missed_items',
+    'keep_of', 'keep_missed_before_revision', 'keep_missed_items_before_revision',
     'junk_hits', 'builds_ok', 'n_events', 'n_actions', 'n_events_engine',
     'n_actions_engine', 'todos_not_printed', 'hidden_rows',
     'second_readers', 'problems', 'error', 'engine_log_tags'}
@@ -803,8 +803,8 @@ def test_the_older_path_output_is_unchanged_except_for_the_path_keys(
     out = bench.bench_writer('grok-4.3', runs=1, path='older')
     assert out['path'] == 'older'
     assert set(out['runs'][0]) == {
-        'run', 'path', 'pass', 'keep_missed', 'keep_missed_items',
-        'keep_of', 'keep_missed_before_revision',
+        'run', 'path', 'kid_match', 'pass', 'keep_missed',
+        'keep_missed_items', 'keep_of', 'keep_missed_before_revision',
         'keep_missed_items_before_revision', 'junk_hits', 'builds_ok',
         'n_events', 'n_actions', 'n_actions_before_cap', 'error'}
     assert 'path_report' not in out and 'second_reader_usage' not in out
@@ -815,3 +815,127 @@ def test_the_older_path_output_is_unchanged_except_for_the_path_keys(
 def test_an_unknown_writer_path_is_refused():
     with pytest.raises(ValueError):
         bench.bench_writer('grok-4.3', runs=1, path='newest')
+
+
+# ---------------------------------------------------------------------------
+# which kid rule scored a run
+# ---------------------------------------------------------------------------
+
+PRODUCTION_RULE_LINE = (
+    'WRITER_KID_RULE production: a kid tag must be exactly the child the '
+    'answer key names; a combined tag such as Jack & Lucie fails a '
+    'one-child row')
+OLDER_RULE_LINE = (
+    'WRITER_KID_RULE older: a combined tag such as Jack & Lucie counts for '
+    'either child (the rule the earlier runs were scored with)')
+
+
+def test_bench_writer_production_says_the_exact_rule_scored_it(
+        monkeypatch, offline_production):
+    twp = offline_production
+    _use_writer(monkeypatch, twp.FakeWriter(twp.writer_payload()))
+    out = bench.bench_writer('grok-4.3', runs=2, path='production')
+    assert out['kid_match'] == 'exact'
+    assert [r['kid_match'] for r in out['runs']] == ['exact', 'exact']
+    assert out['pass_all'] is True
+
+
+def _gold_older_letter(picnic_child='Lucie'):
+    return {
+        'events': [
+            {'title': 'Empire Baseball practice', 'date': '2026-09-02',
+             'child': 'Jack'},
+            {'title': 'Welcome Picnic', 'date': '2026-09-08',
+             'child': picnic_child},
+            {'title': 'Pre-K Orientation', 'date': '2026-09-09',
+             'child': 'Lucie'},
+            {'title': 'First day of school', 'date': '2026-09-10',
+             'child': 'Jack'},
+            {'title': 'Chess lessons begin', 'date': '2026-09-10',
+             'child': 'Jack'}],
+        'action_items': [
+            {'task': 'Upload OTC form to Magnus', 'child': 'Jack'},
+            {'task': 'Upload immunization records to Magnus',
+             'child': 'Lucie'},
+            {'task': 'RSVP for the Welcome Picnic', 'child': 'Lucie'},
+            {'task': 'Register for Soccer Stars', 'child': 'Jack'},
+            {'task': 'Sign the Handbook Attestation', 'child': 'Lucie'}],
+        '_actions_before_cap': 5,
+    }
+
+
+def test_the_older_path_keeps_the_lenient_kid_rule(monkeypatch):
+    """Reproducibility of the older mode: a letter whose picnic event is
+    tagged 'Jack & Lucie' still passes that row there, and says which rule
+    scored it. The same letter through the exact rule misses the row."""
+    import oneshot_xai_compare as cmp
+    letter = _gold_older_letter(picnic_child='Jack & Lucie')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **kw: types.SimpleNamespace(
+                            messages=types.SimpleNamespace()))
+    monkeypatch.setattr(cmp, '_run_brief',
+                        lambda emails, client: dict(letter))
+    out = bench.bench_writer('grok-4.3', runs=1, path='older')
+    assert out['kid_match'] == 'combined label counts'
+    run = out['runs'][0]
+    assert run['kid_match'] == 'combined label counts'
+    assert run['pass'] is True and run['keep_missed'] == 0
+    exact = cmp.summarize_run(letter, exact_kid=True)
+    assert exact['pass'] is False
+    assert [m['needles'] for m in exact['keep']['missed']] == [('picnic',)]
+    assert 'Jack & Lucie' in exact['keep']['missed'][0]['why']
+
+
+def test_the_older_path_kid_rule_is_on_an_errored_run_too(monkeypatch):
+    import oneshot_xai_compare as cmp
+
+    def boom(emails, client):
+        raise RuntimeError('writer down')
+
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **kw: types.SimpleNamespace(
+                            messages=types.SimpleNamespace()))
+    monkeypatch.setattr(cmp, '_run_brief', boom)
+    out = bench.bench_writer('grok-4.3', runs=1, path='older')
+    assert out['runs'][0]['kid_match'] == 'combined label counts'
+    assert out['runs'][0]['pass'] is False
+
+
+def test_main_prints_both_kid_rule_lines_for_both_paths(monkeypatch, capsys):
+    code, out = _run_main(
+        monkeypatch, capsys,
+        writer={'grok-4.3': _path_writer('production')},
+        writer_older={'grok-4.3': _path_writer('older')},
+        args=['--writer-models', 'grok-4.3', '--writer-path', 'both']
+        + _NO_OTHER_PARTS)
+    assert code == 0
+    assert PRODUCTION_RULE_LINE in out.splitlines()
+    assert OLDER_RULE_LINE in out.splitlines()
+    assert out.count('WRITER_KID_RULE') == 2
+
+
+def test_main_prints_only_the_production_kid_rule_by_default(
+        monkeypatch, capsys):
+    code, out = _run_main(
+        monkeypatch, capsys, writer={'grok-4.3': _path_writer('production')},
+        args=['--writer-models', 'grok-4.3'] + _NO_OTHER_PARTS)
+    assert code == 0
+    assert PRODUCTION_RULE_LINE in out.splitlines()
+    assert 'WRITER_KID_RULE older' not in out
+
+
+def test_main_prints_only_the_older_kid_rule_for_the_older_path(
+        monkeypatch, capsys):
+    code, out = _run_main(
+        monkeypatch, capsys, writer={'grok-4.3': _path_writer('older')},
+        args=['--writer-models', 'grok-4.3', '--writer-path', 'older']
+        + _NO_OTHER_PARTS)
+    assert code == 0
+    assert OLDER_RULE_LINE in out.splitlines()
+    assert 'WRITER_KID_RULE production' not in out
+
+
+def test_the_kid_rule_lines_have_no_em_dash():
+    assert '\u2014' not in PRODUCTION_RULE_LINE + OLDER_RULE_LINE

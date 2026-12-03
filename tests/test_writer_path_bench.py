@@ -220,6 +220,8 @@ def test_a_rule_following_writer_passes_all_ten_rows(checker):
     assert res['error'] == ''
     assert s['keep']['missed'] == [] and s['keep']['kept'] == 10
     assert s['junk']['hits'] == [] and s['pass'] is True
+    exact = cmp.summarize_run(res['printed'], exact_kid=True)
+    assert exact['keep']['missed'] == [] and exact['pass'] is True
     assert res['one_brain'] is True
     assert res['problems'] == []
     assert res['path'] == wpb.PATH_PRODUCTION
@@ -984,3 +986,138 @@ def test_a_family_pill_in_a_real_letter_scores_as_family(checker):
         'September 5', 2, subject=PICNIC))
     res = run(FakeWriter(payload))
     assert _row(res, 'events', 'family picnic')['child'] == 'Family'
+
+
+# a combined kid tag on the production path
+
+THREE_KIDS = cmp.ALIX_KIDS + [
+    {'name': 'Mia', 'school': 'Riverside Day School', 'grade': '5th',
+     'activities': []}]
+
+
+def _picnic_payload(child='Lucie',
+                    title='All-School Welcome Picnic',
+                    quote='you are invited to the ECFS Welcome Picnic on '
+                          'Tuesday, September 8'):
+    payload = writer_payload()
+    picnic = payload['events'][1]
+    picnic['title'] = title
+    picnic['child'] = child
+    picnic['source_quote'] = quote
+    return payload
+
+
+def _missed_needles(summ):
+    return [m['needles'] for m in summ['keep']['missed']]
+
+
+def test_an_unsupported_both_kids_tag_never_prints_on_the_production_path(
+        checker):
+    """The writer labels the handbook to-do 'Jack & Lucie' (and, separately,
+    the picnic event). Production does not keep it: the writer's JSON is
+    read by oneshot_digest._normalize_child_one_brain, which accepts only a
+    registered name, a nickname or Family, so any combined label becomes
+    Unknown before any later step sees it, whatever the row's own words say.
+    The handbook row then prints with no tag and passes (Unknown is an
+    accepted handbook label). The picnic event prints with no tag and is a
+    miss on the missing tag, not on the combined one."""
+    res = run(FakeWriter(writer_payload(handbook_child='Jack & Lucie')))
+    assert _row(res, 'action_items', 'handbook')['child'] == 'Unknown'
+    assert cmp.summarize_run(
+        res['printed'], exact_kid=True)['keep']['missed'] == []
+
+    payload = writer_payload()
+    payload['events'][1]['child'] = 'Jack & Lucie'
+    res = run(FakeWriter(payload))
+    assert _row(res, 'events', 'picnic')['child'] == 'Unknown'
+    missed = cmp.summarize_run(res['printed'], exact_kid=True)['keep'][
+        'missed']
+    assert [m['needles'] for m in missed] == [('picnic',)]
+    assert 'child is Unknown' in missed[0]['why']
+
+
+def test_a_two_kid_tag_the_row_supports_prints_and_fails_the_one_child_row(
+        checker):
+    """A both-kids tag can reach print by another door: kid_tag.decide gives
+    a whole-school row the tag of every registered kid at that school (here
+    Jack and Lucie, with a third kid at another school so it is not
+    Family). The picnic event is titled all-school and its cited words name
+    no single kid, so the writer's 'Lucie' is replaced and the finished
+    letter prints two tags, which the benchmark reads as 'Jack & Lucie'.
+    The checklist wants Lucie on that row: the exact rule (the production
+    scoring) misses it and says why; the lenient rule would have passed
+    the same printed rows, which is the bug this scoring change fixes."""
+    res = run(FakeWriter(_picnic_payload()), kids=THREE_KIDS)
+    assert res['error'] == '' and res['problems'] == []
+    assert _row(res, 'events', 'picnic')['child'] == 'Jack & Lucie'
+
+    exact = cmp.summarize_run(res['printed'], exact_kid=True)
+    assert _missed_needles(exact) == [('picnic',)]
+    assert 'Jack & Lucie' in exact['keep']['missed'][0]['why']
+    assert 'wants Lucie' in exact['keep']['missed'][0]['why']
+    assert exact['keep']['kid_match'] == 'exact'
+    assert exact['pass'] is False
+
+    lenient = cmp.summarize_run(res['printed'])
+    assert lenient['keep']['missed'] == []
+    assert lenient['keep']['kid_match'] == 'combined label counts'
+    assert lenient['pass'] is True
+
+
+def test_the_benchmark_fails_a_printed_two_kid_tag_on_the_production_path(
+        monkeypatch, checker):
+    """The same letter through bench_writer(path='production') is a failed
+    run that names the picnic row and says which rule scored it."""
+    writer = FakeWriter(_picnic_payload())
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **_k: writer)
+    original = wpb.run_production_letter
+
+    def with_three_kids(client, **kw):
+        return original(client, kids=THREE_KIDS, **kw)
+
+    monkeypatch.setattr(wpb, 'run_production_letter', with_three_kids)
+    out = bench.bench_writer('grok-4.3', runs=1, path='production',
+                             second_readers=False)
+    assert out['kid_match'] == 'exact'
+    run_result = out['runs'][0]
+    assert run_result['kid_match'] == 'exact'
+    assert run_result['pass'] is False
+    assert run_result['keep_missed'] == 1
+    assert 'Jack & Lucie' in run_result['keep_missed_items'][0]
+    assert out['pass_all'] is False
+
+
+def test_printed_from_rows_with_both_kids_fails_one_child_rows_when_exact():
+    printed = wpb.printed_from_rows([
+        {'kind': 'event', 'title': 'ECFS Welcome Picnic',
+         'date': '2026-09-08', 'time': '', 'kids': ['Jack', 'Lucie'],
+         'description': ''}])
+    row = printed['events'][0]
+    assert row['child'] == 'Jack & Lucie'
+    assert not cmp._kid_ok(row, 'Lucie', exact=True)
+    assert not cmp._kid_ok(row, ('Lucie', 'Unknown'), exact=True)
+    assert cmp._kid_ok(row, 'Lucie')
+    assert cmp._kid_ok(row, ('Lucie', 'Unknown'))
+
+
+def test_the_production_scoring_runs_the_exact_rule(monkeypatch, checker):
+    writer = FakeWriter(writer_payload())
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **_k: writer)
+    out = bench.bench_writer('grok-4.3', runs=1, path='production',
+                             second_readers=False)
+    assert out['kid_match'] == 'exact'
+    assert out['runs'][0]['kid_match'] == 'exact'
+    assert out['runs'][0]['keep_missed'] == 0
+    assert out['runs'][0]['pass'] is True
+
+
+def test_a_handbook_to_do_that_prints_with_no_tag_passes_the_exact_rule(
+        checker):
+    res = run(FakeWriter(writer_payload(handbook_child='')))
+    assert _row(res, 'action_items', 'handbook')['child'] == 'Unknown'
+    assert cmp.summarize_run(
+        res['printed'], exact_kid=True)['keep']['missed'] == []

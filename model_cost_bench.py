@@ -21,6 +21,11 @@ What it measures, per candidate Grok model, against grok-4.6:
      older: the pre-September letter mode (oneshot_xai_compare._run_brief)
        with the engine's cap of five undated to-dos. Kept for side by side
        comparison; production no longer writes customer letters that way.
+   Two kid rules score the checklist: production needs a kid tag to be
+   exactly the child the answer key names (a combined tag such as Jack &
+   Lucie fails a one-child row), while the older path keeps the lenient rule
+   its earlier runs were scored with (a combined tag counts for either
+   child). Every result says which rule scored it (`kid_match`).
    `--writer-path older|production|both` picks (both: production decides
    pass or fail, the older results are printed as WRITER_OLDER and are for
    comparison only). `--second-readers off` skips the two second readers.
@@ -173,6 +178,7 @@ def bench_writer(model, runs=3, path='older', second_readers=True,
                                  cardinal=cmp.cardinal_before_revisions())
             results.append({
                 'run': i + 1, 'path': 'older', 'pass': bool(s['pass']),
+                'kid_match': 'combined label counts',
                 'keep_missed': len((s.get('keep') or {}).get('missed') or []),
                 # Which frozen-checklist items were not found, and why.
                 # Built from the fixture's own labels (kid, kind, date,
@@ -195,9 +201,11 @@ def bench_writer(model, runs=3, path='older', second_readers=True,
             })
         except Exception as e:  # noqa: BLE001
             results.append({'run': i + 1, 'path': 'older', 'pass': False,
+                            'kid_match': 'combined label counts',
                             'error': type(e).__name__})
     out = _summ(model, rec.calls)
     out['path'] = 'older'
+    out['kid_match'] = 'combined label counts'
     out['runs'] = results
     out['pass_all'] = all(r['pass'] for r in results)
     return out
@@ -245,6 +253,7 @@ def _bench_writer_production(model, runs, rec, second_readers,
             built = not res.get('error')
             run = {
                 'run': i + 1, 'path': 'production',
+                'kid_match': 'exact',
                 'second_readers': {k: v for k, v in readers.items()
                                    if k != 'calls'},
                 'problems': problems, 'error': res.get('error') or None,
@@ -258,7 +267,7 @@ def _bench_writer_production(model, runs, rec, second_readers,
                 'builds_ok': built,
             }
             if built:
-                s = cmp.summarize_run(res['printed'])
+                s = cmp.summarize_run(res['printed'], exact_kid=True)
                 old = cmp.score_keep(
                     res['printed'], cardinal=cmp.cardinal_before_revisions())
                 keep = s.get('keep') or {}
@@ -284,9 +293,11 @@ def _bench_writer_production(model, runs, rec, second_readers,
             results.append(run)
         except Exception as e:  # noqa: BLE001
             results.append({'run': i + 1, 'path': 'production',
+                            'kid_match': 'exact',
                             'pass': False, 'error': type(e).__name__})
     out = _summ(model, rec.calls)
     out['path'] = 'production'
+    out['kid_match'] = 'exact'
     out['path_report'] = path_report
     out['second_reader_usage'] = dict(
         reader_calls, served_models=sorted(m for m in reader_models if m),
@@ -380,6 +391,14 @@ def _print_writer_path_lines(paths):
         print('WRITER_PATH_SETTINGS flags: %s; forced: %s' % (
             writer_path_bench.flags_label(
                 writer_path_bench.load_flags_record()), forced), flush=True)
+    if writer_path_bench.PATH_PRODUCTION in paths:
+        print('WRITER_KID_RULE production: a kid tag must be exactly the '
+              'child the answer key names; a combined tag such as Jack & '
+              'Lucie fails a one-child row', flush=True)
+    if writer_path_bench.PATH_OLDER in paths:
+        print('WRITER_KID_RULE older: a combined tag such as Jack & Lucie '
+              'counts for either child (the rule the earlier runs were '
+              'scored with)', flush=True)
 
 
 def record_flags(saved_path, recorded_by):
