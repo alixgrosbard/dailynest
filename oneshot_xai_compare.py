@@ -6,6 +6,11 @@ Live model calls are opt-in (`XAI_API_KEY` + `--live`). Default tests
 score canned parsed dicts so CI never spends.
 
 Every live pack runs 3 times. All three must pass.
+
+Two checklist rows were revised in Dec 2026 because they encoded writer
+rules the product later reversed on purpose (see `CARDINAL_REVISIONS`).
+Every missed row now carries a plain-English reason built only from
+checklist labels, dates and keywords, never from letter text.
 """
 
 from __future__ import annotations
@@ -30,6 +35,30 @@ ALIX_KIDS = [
      'grade': 'Pre-K', 'activities': ['gymnastics']},
 ]
 
+# CHECKLIST REVISIONS (Dec 2026, PR #729 review round 4). Two of the ten
+# rows below were changed in place; the other eight are unchanged.
+# Row 7 was an action for Lucie dated 2026-09-08 with keywords rsvp and
+# picnic. It is now the same action with no date allowed ('undated').
+# The source email says only "Please RSVP" and states no reply-by date.
+# When the row was written (Aug 23, commit 6b97a822) code copied the
+# event's day onto an undated RSVP. PR #704 (commit cfb40d4c) added to
+# writer rule 1 that an RSVP with no stated due date has a null deadline,
+# and PR #708 (commit 6fa49674) deleted the stamping code, so a letter
+# that follows today's rules can never carry 2026-09-08 on that RSVP.
+# Row 10 was an action for Family with keyword handbook. It now accepts
+# Lucie, Unknown or Family. The sentence sits in an email addressed to
+# "Dear Pre-K families" and Lucie is the Pre-K child. On Aug 23 writer
+# rule 3 named the handbook as its example of a Family task ("a true
+# household task (handbook, volunteer shift, background check), is
+# Family"). Commit 3425cd8e (Aug 31, "Leave the kid blank unless we are
+# sure") removed that sentence: name a kid only when the email names them
+# or a grade fits one kid, if unsure use Unknown, never Family. The same
+# commit added a last step to the real letter build
+# (oneshot_digest.apply_unsure_family_blank) that turns a Family label on
+# this very to-do into Unknown, so a shipped letter cannot show Family
+# here. A label of Jack still fails.
+# `cardinal_before_revisions()` returns the Aug 23 rows, so a run can be
+# scored both ways and the two results compared.
 # Named, dated kid things from the Aug 22 letter. Missing one is a fail.
 CARDINAL = (
     {'kind': 'event', 'child': 'Jack', 'date': '2026-09-02',
@@ -44,15 +73,46 @@ CARDINAL = (
      'needles': ('otc', 'magnus')},
     {'kind': 'action', 'child': 'Lucie', 'date': None,
      'needles': ('immunization', 'magnus')},
-    {'kind': 'action', 'child': 'Lucie', 'date': '2026-09-08',
+    {'kind': 'action', 'child': 'Lucie', 'date': None, 'undated': True,
      'needles': ('rsvp', 'picnic')},
     {'kind': 'action', 'child': 'Jack', 'date': None,
      'needles': ('soccer stars',)},
     {'kind': 'event', 'child': 'Jack', 'date': '2026-09-10',
      'needles': ('chess',)},
-    {'kind': 'action', 'child': 'Family', 'date': None,
-     'needles': ('handbook',)},
+    {'kind': 'action', 'child': ('Lucie', 'Unknown', 'Family'),
+     'date': None, 'needles': ('handbook',)},
 )
+
+CARDINAL_REVISIONS = (
+    {'row': 'picnic RSVP to-do',
+     'was': {'kind': 'action', 'child': 'Lucie', 'date': '2026-09-08',
+             'needles': ('rsvp', 'picnic')},
+     'now': {'kind': 'action', 'child': 'Lucie', 'date': None,
+             'undated': True, 'needles': ('rsvp', 'picnic')},
+     'why': ('The email states no reply-by date, and the writer rules '
+             'now say an RSVP with no stated due date has no deadline. '
+             'A letter that prints the picnic day as the due date fails.')},
+    {'row': 'handbook to-do',
+     'was': {'kind': 'action', 'child': 'Family', 'date': None,
+             'needles': ('handbook',)},
+     'now': {'kind': 'action', 'child': ('Lucie', 'Unknown', 'Family'),
+             'date': None, 'needles': ('handbook',)},
+     'why': ('The sentence is in a Pre-K families email, and the writer '
+             'rules now say a school-wide item is Unknown, never Family. '
+             'Lucie, Unknown or Family all pass; Jack fails.')},
+)
+
+
+def cardinal_before_revisions():
+    """The checklist as it was on Aug 23, before CARDINAL_REVISIONS."""
+    out = []
+    for spec in CARDINAL:
+        for rev in CARDINAL_REVISIONS:
+            if spec == rev['now']:
+                spec = rev['was']
+                break
+        out.append(spec)
+    return tuple(out)
 
 # Same frozen list oneshot_digest hides. One source of truth.
 JUNK_NEEDLES = oneshot_digest.JUNK_NEEDLES
@@ -188,7 +248,7 @@ def _blob(row):
     return ' '.join(str(b) for b in bits).lower()
 
 
-def _kid_ok(row, want):
+def _kid_matches(row, want):
     got = (row.get('child') or '').strip().lower()
     want = (want or '').strip().lower()
     if not want:
@@ -199,13 +259,28 @@ def _kid_ok(row, want):
     return want in got.replace(',', ' ').split()
 
 
-def _date_ok(row, want, kind):
-    if not want:
-        return True
+def _kid_ok(row, want):
+    """`want` is one label or a tuple/list of acceptable labels."""
+    if isinstance(want, (tuple, list)):
+        wants = list(want)
+        if not wants:
+            return True
+        return any(_kid_matches(row, w) for w in wants)
+    return _kid_matches(row, want)
+
+
+def _row_date(row, kind):
     got = (row.get('date') if kind == 'event'
            else row.get('deadline')) or ''
-    got = str(got)[:10]
-    return got == want
+    return str(got)[:10]
+
+
+def _date_ok(row, want, kind, undated=False):
+    if undated:
+        return not _row_date(row, kind)
+    if not want:
+        return True
+    return _row_date(row, kind) == want
 
 
 def _needles_ok(blob, needles):
@@ -224,10 +299,82 @@ def find_cardinal(parsed, spec):
             continue
         if not _kid_ok(row, spec['child']):
             continue
-        if not _date_ok(row, spec['date'], spec['kind']):
+        if not _date_ok(row, spec['date'], spec['kind'],
+                        undated=bool(spec.get('undated'))):
             continue
         return row
     return None
+
+
+_KIND_WORD = {'action': 'to-do', 'event': 'event'}
+_KIND_A = {'action': 'a to-do', 'event': 'an event'}
+
+
+def _rows_of(parsed, kind):
+    rows = (parsed.get('events') if kind == 'event'
+            else parsed.get('action_items')) or []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def explain_miss(parsed, spec):
+    """Why a checklist row was not found. Built only from the checklist's
+    own labels, dates and keywords plus the kind and child label of rows;
+    never a letter row's title, task or description."""
+    parsed = parsed or {}
+    kind = spec['kind']
+    other = 'event' if kind == 'action' else 'action'
+    word = _KIND_WORD[kind]
+    needles = spec['needles']
+    undated = bool(spec.get('undated'))
+    want_date = 'no date' if (undated or not spec.get('date')) \
+        else spec['date']
+    want_child = spec['child']
+    if isinstance(want_child, (tuple, list)):
+        want_child = ' or '.join(want_child)
+
+    same = [r for r in _rows_of(parsed, kind)
+            if _needles_ok(_blob(r), needles)]
+    for r in same:
+        if _kid_ok(r, spec['child']) and not _date_ok(
+                r, spec['date'], kind, undated=undated):
+            return ('%s has the keywords and the child, but its date '
+                    'is %s and the checklist wants %s' % (
+                        _KIND_A[kind], _row_date(r, kind) or 'none',
+                        want_date))
+    for r in same:
+        if not _kid_ok(r, spec['child']):
+            return ('%s has the keywords, but its child is %s and the '
+                    'checklist wants %s' % (
+                        _KIND_A[kind],
+                        (r.get('child') or '').strip() or 'blank',
+                        want_child))
+    if any(_needles_ok(_blob(r), needles) for r in _rows_of(parsed, other)):
+        return 'no %s has the keywords, %s does' % (word, _KIND_A[other])
+    blobs = [_blob(r) for k in ('event', 'action')
+             for r in _rows_of(parsed, k)]
+    never = [n for n in needles if not any(n.lower() in b for b in blobs)]
+    out = 'no row has all the keywords'
+    if never:
+        out += ' (never seen: %s)' % ', '.join(never)
+    return out
+
+
+def miss_label(m):
+    child = m.get('child')
+    if isinstance(child, (tuple, list)):
+        child = '/'.join(child)
+    if m.get('undated'):
+        date_part = 'must be undated'
+    elif m.get('date'):
+        date_part = m['date']
+    else:
+        date_part = 'no date'
+    label = '%s %s %s [%s]' % (
+        m.get('kind'), child, date_part,
+        ', '.join(m.get('needles') or ()))
+    if 'why' in m:
+        label += ': %s' % m['why']
+    return label
 
 
 def score_keep(parsed, cardinal=None):
@@ -239,7 +386,9 @@ def score_keep(parsed, cardinal=None):
                 'child': spec['child'],
                 'kind': spec['kind'],
                 'date': spec['date'],
+                'undated': bool(spec.get('undated')),
                 'needles': spec['needles'],
+                'why': explain_miss(parsed, spec),
             })
     return {
         'pass': not missed,
@@ -313,6 +462,7 @@ def summarize_run(parsed, cardinal=None, junk_needles=None):
         'error': (parsed or {}).get('error'),
         'n_events': len((parsed or {}).get('events') or []),
         'n_actions': len((parsed or {}).get('action_items') or []),
+        'n_actions_before_cap': (parsed or {}).get('_actions_before_cap'),
         'preview': _preview_rows(parsed),
     }
 
@@ -337,7 +487,9 @@ def _run_brief(emails, client, model=None, today_iso=TODAY_ISO,
     parsed = oneshot_digest.recover_rsvp_asks(parsed, emails, kids)
     parsed = oneshot_digest.apply_congregation_adult(parsed)
     parsed = oneshot_digest.apply_other_family_ceremonies(parsed, kids)
+    before_cap = len(parsed.get('action_items') or [])
     parsed = oneshot_digest._cap_action_items(parsed)
+    parsed['_actions_before_cap'] = before_cap
     parsed['_model'] = model
     parsed['_email_count'] = len(emails)
     return parsed
@@ -433,9 +585,7 @@ def report_text(report):
             if r.get('error'):
                 lines.append('    error: %s' % r['error'])
             for m in (r.get('keep') or {}).get('missed') or []:
-                lines.append('    missed %s %s %s %s' % (
-                    m['kind'], m['child'], m.get('date') or '-',
-                    '/'.join(m['needles'])))
+                lines.append('    missed %s' % miss_label(m))
             for h in (r.get('junk') or {}).get('hits') or []:
                 lines.append('    junk [%s] %s' % (
                     h['needle'], h.get('title') or ''))
