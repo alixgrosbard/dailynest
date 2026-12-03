@@ -12,6 +12,12 @@ one of them:
    date, time, weekday, dollar amount and deadline cue in the model's text
    has to be found in the flyer's own words, so a made-up "RSVP by Oct 12"
    fails even when every real fact was read.
+3. DOUBT: a read that says it is unsure ("[unclear]", "I cannot read the
+   last line"), that ran out before the end (cut off at the token limit,
+   "..."), or that says it left something out ("partial", "[...]") fails
+   even when every fact is present. The same goes for a read whose typed
+   outcome is uncertain, cut off or incomplete: only a finished, complete
+   transcription counts.
 
 This file has no model calls. `tests/test_flyer_checks.py` runs it offline on
 every push, including a negative case where a fabricated deadline must fail.
@@ -293,16 +299,120 @@ def _fact_check(fact, text):
     if kind == 'money':
         return fact['value'] in _money(text)
     if kind == 'text':
-        low = (text or '').lower()
+        # Whitespace-insensitive: a read that keeps the picture's line
+        # breaks may split "side doors" over two lines.
+        low = ' '.join((text or '').lower().split())
         return any(alt in low for alt in fact['value'])
     raise ValueError(f'unknown fact kind {kind!r}')
+
+
+# A doubt marker only counts when the flyer does not print it itself: a
+# flyer that says "Questions?" or "maybe" must not fail its own words. Each
+# entry is checked on its own, against the read and against the flyer.
+_B = r"['\u2019]?"
+
+
+def _each(*patterns):
+    return [re.compile(p, re.I) for p in patterns]
+
+
+def _words(*words):
+    return _each(*(r'\b' + w + r'\b' for w in words))
+
+
+_UNCERTAIN = (
+    _each(r'[\[(]\s*(?:unclear|illegible|unreadable|blurry|\?)\s*[\])]')
+    + _words('unclear', 'illegible', 'unreadable', 'indecipherable',
+             'blurry', 'blurred', 'smudged', 'obscured')
+    + _each(
+        r'\b(?:can' + _B + r't|cannot|can not|could not|couldn' + _B +
+        r't|unable to)\s+(?:read|make out|tell|determine|decipher)\b',
+        r'\b(?:hard|difficult) to read\b',
+        r'\btoo (?:small|faint|blurry|dark|light) to read\b',
+        r'\bnot legible\b',
+        r'\bnot\s+(?:(?:entirely|completely|fully|quite)\s+)?'
+        r'(?:sure|certain|clear|confident)\b')
+    + _words('unsure', 'uncertain', 'low confidence', 'best guess',
+             'my guess', 'i think', 'i believe', 'possibly', 'probably',
+             'perhaps', 'maybe', 'likely', 'might be', 'may be', 'could be',
+             'looks like')
+    + _each(r'\b(?:appears|seems) to (?:be|say|read)\b'))
+_TRUNCATED = _each(r'\btruncated\b', r'\bcuts? off\b', r'\btext continues\b',
+                   r'\bcontinues below\b')
+_INCOMPLETE = (
+    _each(r'[\[(]\s*(?:\.\.\.|\u2026)\s*[\])]')
+    + _words('partial(?:ly)?', 'incomplete', 'omitted', 'remaining text',
+             'rest of the (?:text|flyer|image|page|picture)',
+             'not (?:shown|visible)', 'and so on'))
+_ENDS_ELLIPSIS = re.compile(r'(?:\.\.\.|\u2026)$')
+
+
+def _doubts_in(patterns, prefix, text, src):
+    found, spans, seen = [], [], set()
+    for rx in patterns:
+        if rx.search(src):
+            continue
+        for m in rx.finditer(text):
+            key = ' '.join(m.group(0).lower().split())
+            if key in seen or any(m.start() < e and s < m.end()
+                                  for s, e in spans):
+                continue
+            seen.add(key)
+            spans.append((m.start(), m.end()))
+            found.append(f'{prefix}"{" ".join(m.group(0).split())}"')
+    return found
+
+
+def read_doubts(spec, text):
+    """Doubt markers in the words of a read, each worded with one of the
+    prefixes 'uncertain: ', 'truncated: ' or 'incomplete: '. A marker the
+    flyer prints itself does not count, so a flyer that says "Questions?"
+    passes its own words. Looks only at the text, never at the typed
+    outcome (see outcome_problems)."""
+    text = (text or '').replace('\u2019', "'")
+    src = source_text(spec).replace('\u2019', "'")
+    out = _doubts_in(_UNCERTAIN, 'uncertain: ', text, src)
+    if text.count('?') > src.count('?'):
+        out.append('uncertain: a question mark the flyer does not print')
+    out += _doubts_in(_TRUNCATED, 'truncated: ', text, src)
+    if (_ENDS_ELLIPSIS.search(text.strip())
+            and not _ENDS_ELLIPSIS.search(src.strip())):
+        out.append('truncated: the read ends with an ellipsis')
+    out += _doubts_in(_INCOMPLETE, 'incomplete: ', text, src)
+    return out
+
+
+STATUS_TEXT = 'text'  # mirrors sms_media.STATUS_TEXT; a test checks they match
+FINISHED_STOP_REASONS = frozenset({'end_turn', 'stop', 'stop_sequence'})
+CUT_OFF_STOP_REASONS = frozenset(
+    {'max_tokens', 'length', 'model_context_window_exceeded'})
+
+
+def outcome_problems(status, stop_reason, reason=''):
+    """Why a typed read outcome is not a complete, finished transcription
+    (empty list = it is). Judges only the outcome, never the words."""
+    if status == STATUS_TEXT and stop_reason in FINISHED_STOP_REASONS:
+        return []
+    if stop_reason in CUT_OFF_STOP_REASONS or reason == 'truncated':
+        return [f'truncated: the reply was cut off (stop reason '
+                f'{stop_reason or "unknown"})']
+    if status == 'uncertain':
+        return [f'uncertain: the read came back uncertain '
+                f'({reason or "no reason given"})']
+    if status != STATUS_TEXT:
+        return [f'incomplete: the read did not complete (status {status}, '
+                f'{reason or "no reason given"})']
+    return [f'incomplete: the provider did not say the reply finished '
+            f'(stop reason {stop_reason!r})']
 
 
 def check_read(spec, text):
     """Score one picture read against its flyer.
 
-    Returns {'missing': [labels], 'invented': [descriptions], 'ok': bool}.
-    ok means nothing missing and nothing invented.
+    Returns {'missing': [labels], 'invented': [descriptions],
+    'rejected': [doubts], 'ok': bool}. ok means nothing missing, nothing
+    invented and no doubt marker in the words (read_doubts), so a read that
+    carries every fact but says "[unclear]" or trails off with "..." fails.
     """
     if not spec.get('facts'):
         raise ValueError(f"flyer {spec.get('name')!r} lists no expected facts")
@@ -330,8 +440,20 @@ def check_read(spec, text):
         invented.append('a deadline the flyer does not set'
                         if not _deadline_clusters(src)
                         else 'a second deadline the flyer does not set')
-    return {'missing': missing, 'invented': invented,
-            'ok': not missing and not invented}
+    rejected = read_doubts(spec, text)
+    return {'missing': missing, 'invented': invented, 'rejected': rejected,
+            'ok': not missing and not invented and not rejected}
+
+
+def check_outcome(spec, text, status, stop_reason, reason=''):
+    """Score a read together with how it ended. A read is accepted only when
+    it is a complete, finished transcription with no doubt markers, every
+    fact present and nothing invented; so an uncertain, cut-off or
+    incomplete outcome fails even when every expected fact is in the text."""
+    res = check_read(spec, text)
+    res['rejected'] = outcome_problems(status, stop_reason, reason) + res['rejected']
+    res['ok'] = not res['missing'] and not res['invented'] and not res['rejected']
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -463,15 +585,17 @@ def uncovered(spec):
     return gaps
 
 
-def self_test():
+def self_test(flyers=None):
     """Offline sanity check the bench runs before spending anything. The
     scorer must pass each flyer's own words, must fail an empty read, must
     fail a fabricated deadline appended to the words, must fail when the
-    AM/PM of every printed time is flipped, and every flyer's fact list must
-    cover everything printed on it. Returns a list of problems (empty =
+    AM/PM of every printed time is flipped, must fail a doubt marker or a
+    trailing ellipsis appended to the words, must fail an uncertain or
+    unfinished outcome and pass a finished one, and every flyer's fact list
+    must cover everything printed on it. Returns a list of problems (empty =
     fine)."""
     problems = []
-    for spec in FLYERS:
+    for spec in (FLYERS if flyers is None else flyers):
         name = spec['name']
         src = source_text(spec)
         good = check_read(spec, src)
@@ -486,6 +610,17 @@ def self_test():
             lambda m: 'PM' if m.group(1) in 'Aa' else 'AM', src)
         if flipped != src and check_read(spec, flipped)['ok']:
             problems.append(f'{name}: flipped AM/PM passed')
+        if check_read(spec, src + '\n[unclear]')['ok']:
+            problems.append(f'{name}: an [unclear] read passed')
+        if check_read(spec, src + ' ...')['ok']:
+            problems.append(f'{name}: a read trailing off with ... passed')
+        if check_outcome(spec, src, 'uncertain', 'max_tokens',
+                         'truncated')['ok']:
+            problems.append(f'{name}: a cut-off outcome passed')
+        if not check_outcome(spec, src, 'text', 'end_turn')['ok']:
+            problems.append(f'{name}: a finished read of its own words failed')
+        if check_outcome(spec, src, 'text', '')['ok']:
+            problems.append(f'{name}: a read with no stop reason passed')
         gaps = uncovered(spec)
         if gaps:
             problems.append(f'{name}: facts do not cover {gaps}')

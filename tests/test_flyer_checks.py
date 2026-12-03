@@ -1,10 +1,12 @@
 """The flyer scorer the cheaper picture model is judged by (Dec 2026).
 
 A model that reads a flyer has to (1) return every printed date, time,
-deadline, place and price exactly, and (2) return nothing the flyer does not
-print. These tests pin both halves with no model calls: reads written by
-hand stand in for a model, and the scorer must pass the faithful ones and
-fail the ones that miss, swap, shift or invent a fact.
+deadline, place and price exactly, (2) return nothing the flyer does not
+print, and (3) hand back a finished, confident transcription. These tests
+pin all three with no model calls: reads written by hand stand in for a
+model, and the scorer must pass the faithful ones and fail the ones that
+miss, swap, shift or invent a fact, or that come back uncertain, cut off or
+incomplete even with every fact present.
 """
 import os
 import sys
@@ -28,7 +30,7 @@ def _read(name, text):
 @pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
 def test_the_flyers_own_words_pass(spec):
     res = fc.check_read(spec, fc.source_text(spec))
-    assert res == {'missing': [], 'invented': [], 'ok': True}
+    assert res == {'missing': [], 'invented': [], 'rejected': [], 'ok': True}
 
 
 def test_scorer_self_test_is_clean():
@@ -453,9 +455,13 @@ def test_every_flyer_is_drawn_from_exactly_its_lines():
     assert bench.FLYERS is fc.FLYERS
 
 
-def _bench_with_reads(monkeypatch, reads):
-    """Run bench.bench_ocr on all six flyers with a fake xAI that answers
-    each picture with the next string in `reads`."""
+def _bench_with_reads(monkeypatch, reads, stop_reasons=None):
+    """Run bench.bench_ocr on all six flyers with a fake xAI. `reads[i]` is
+    the answer for the i-th picture. A string is the answer to every call on
+    that picture; a list is the answers to its 1st, 2nd... call (the last
+    one repeats). `stop_reasons` works the same way and defaults to
+    'end_turn'. Pictures are told apart by their bytes, so production's
+    re-read after a cut-off reply lands on the same picture's next answer."""
     pytest.importorskip('PIL')
     import model_cost_bench as bench
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
@@ -463,19 +469,27 @@ def _bench_with_reads(monkeypatch, reads):
     fake_main = types.ModuleType('main')
     fake_main.load_config = lambda: {'claude': {'model': 'claude-sonnet-4-6'}}
     monkeypatch.setitem(sys.modules, 'main', fake_main)
-    queue = list(reads)
+    stops = stop_reasons if stop_reasons is not None else ['end_turn'] * len(reads)
+    pictures = {}
+    calls = {}
+
+    def _pick(entry, n):
+        return entry if isinstance(entry, str) else entry[min(n, len(entry) - 1)]
 
     class _Resp:
-        stop_reason = 'end_turn'
         usage = types.SimpleNamespace(input_tokens=10, output_tokens=5)
         model = 'grok-4.3'
 
-        def __init__(self, text):
+        def __init__(self, text, stop_reason):
+            self.stop_reason = stop_reason
             self.content = [types.SimpleNamespace(type='text', text=text)]
 
     class _Messages:
         def create(self, **kw):
-            return _Resp(queue.pop(0))
+            data = kw['messages'][0]['content'][0]['source']['data']
+            idx = pictures.setdefault(data, len(pictures))
+            n = calls[idx] = calls.get(idx, -1) + 1
+            return _Resp(_pick(reads[idx], n), _pick(stops[idx], n))
 
     fake_client = types.SimpleNamespace(messages=_Messages())
     monkeypatch.setattr(bench.llm_client, 'make_client',
@@ -506,3 +520,342 @@ def test_bench_fails_when_a_read_misses_a_date(monkeypatch):
     out = _bench_with_reads(monkeypatch, reads)
     assert out['pass_all'] is False
     assert out['missing_total'] >= 1
+
+
+# --- doubt: a read that is unsure, cut off or incomplete fails -------------
+
+CLEAN = BY_NAME['clean_typed']
+CLEAN_SRC = fc.source_text(CLEAN)
+
+DOUBT_READS = [
+    ('bracket_unclear', CLEAN_SRC + '\n[unclear]', 'uncertain: '),
+    ('paren_illegible', CLEAN_SRC + '\n(illegible)', 'uncertain: '),
+    ('bracket_question', CLEAN_SRC + '\n[?]', 'uncertain: '),
+    ('unreadable', CLEAN_SRC + '\nThe last line is unreadable.', 'uncertain: '),
+    ('cannot_read', CLEAN_SRC + '\nI cannot read the bottom line.',
+     'uncertain: '),
+    ('cant_make_out', CLEAN_SRC + "\nI can't make out the logo text.",
+     'uncertain: '),
+    ('curly_cant_make_out', CLEAN_SRC + '\nI can\u2019t make out the logo.',
+     'uncertain: '),
+    ('low_confidence', CLEAN_SRC + '\nNote: low confidence on the time.',
+     'uncertain: '),
+    ('question_mark',
+     CLEAN_SRC.replace('Tickets $5 at the door', 'Tickets $5 at the door?'),
+     'uncertain: '),
+    ('possibly', CLEAN_SRC + '\nPossibly more text below.', 'uncertain: '),
+    ('looks_like', CLEAN_SRC + '\nThe logo looks like a bird.', 'uncertain: '),
+    ('i_think', CLEAN_SRC + '\nI think that is the whole flyer.',
+     'uncertain: '),
+    ('not_entirely_sure', CLEAN_SRC + '\nI am not entirely sure of the name.',
+     'uncertain: '),
+    ('truncated_tag', CLEAN_SRC + '\n[truncated]', 'truncated: '),
+    ('cut_off', CLEAN_SRC + '\nThe text is cut off here.', 'truncated: '),
+    ('ends_three_dots', CLEAN_SRC + ' ...', 'truncated: '),
+    ('ends_ellipsis_char', CLEAN_SRC + '\u2026', 'truncated: '),
+    ('remaining_omitted', CLEAN_SRC + '\n(remaining text omitted)',
+     'incomplete: '),
+    ('bracket_dots', CLEAN_SRC + '\n[...]', 'incomplete: '),
+    ('partial', CLEAN_SRC + '\nPartial transcription.', 'incomplete: '),
+]
+
+
+@pytest.mark.parametrize('label,text,prefix', DOUBT_READS,
+                         ids=[d[0] for d in DOUBT_READS])
+def test_a_read_with_every_fact_but_a_doubt_marker_fails(label, text, prefix):
+    res = fc.check_read(CLEAN, text)
+    assert res['missing'] == [] and res['invented'] == [], res
+    assert not res['ok']
+    assert res['rejected'], label
+    assert any(r.startswith(prefix) for r in res['rejected']), res
+    assert all(r.startswith(('uncertain: ', 'truncated: ', 'incomplete: '))
+               for r in res['rejected'])
+
+
+def test_a_doubt_marker_is_named_once_with_its_words():
+    res = fc.check_read(CLEAN, CLEAN_SRC + '\n[unclear]')
+    assert res['rejected'] == ['uncertain: "[unclear]"']
+    res = fc.check_read(CLEAN, CLEAN_SRC + '\nunclear. unclear.')
+    assert res['rejected'] == ['uncertain: "unclear"']
+
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_the_flyers_own_words_carry_no_doubt(spec):
+    assert fc.read_doubts(spec, fc.source_text(spec)) == []
+
+
+def test_a_marker_the_flyer_prints_itself_is_not_a_doubt():
+    spec = {'name': 'asks', 'lines': ['Questions? Maybe ask the office'],
+            'facts': [fc._x('office', 'office')]}
+    assert fc.check_read(spec, 'Questions? Maybe ask the office')['ok']
+    assert fc.read_doubts(spec, 'Questions? Maybe ask the office') == []
+    res = fc.check_read(spec, 'Questions? Maybe ask the office?')
+    assert not res['ok']
+    assert res['missing'] == [] and res['invented'] == []
+    assert res['rejected'] == [
+        'uncertain: a question mark the flyer does not print']
+    res = fc.check_read(spec, 'Questions? Maybe ask the office. Possibly.')
+    assert res['rejected'] == ['uncertain: "Possibly"']
+
+
+def test_a_flyer_that_itself_ends_with_an_ellipsis_is_not_penalised():
+    spec = {'name': 'dots', 'lines': ['Coming soon...', 'See the office'],
+            'facts': [fc._x('office', 'office')]}
+    assert fc.check_read(spec, 'Coming soon...\nSee the office')['ok']
+    spec2 = {'name': 'dots2', 'lines': ['See the office, coming soon...'],
+             'facts': [fc._x('office', 'office')]}
+    assert fc.check_read(spec2, 'See the office, coming soon...')['ok']
+
+
+def test_the_month_may_is_not_a_doubt():
+    spec = {'name': 'may', 'lines': ['May 5 picnic'],
+            'facts': [fc._d('picnic May 5', 5, 5)]}
+    assert fc.check_read(spec, 'May 5 picnic')['ok']
+    assert fc.check_read(spec, 'Picnic on May 5. May be there.')['rejected'] == [
+        'uncertain: "May be"']
+
+
+# --- the typed outcome ---------------------------------------------------
+
+OUTCOMES = [
+    ('text', 'end_turn', '', None),
+    ('text', 'stop', '', None),
+    ('text', 'stop_sequence', '', None),
+    ('uncertain', 'max_tokens', 'truncated', 'truncated: '),
+    ('text', 'max_tokens', '', 'truncated: '),
+    ('text', 'length', '', 'truncated: '),
+    ('text', 'model_context_window_exceeded', '', 'truncated: '),
+    ('uncertain', 'end_turn', 'blank_reply', 'uncertain: '),
+    ('uncertain', '', 'unreadable_response', 'uncertain: '),
+    ('uncertain', '', '', 'uncertain: '),
+    ('failed', '', 'transient_exhausted', 'incomplete: '),
+    ('skipped', '', 'unsupported_type', 'incomplete: '),
+    ('no_text', 'end_turn', 'model_said_none', 'incomplete: '),
+    ('text', '', '', 'incomplete: '),
+    ('text', None, '', 'incomplete: '),
+    (None, 'end_turn', '', 'incomplete: '),
+    ('', 'end_turn', '', 'incomplete: '),
+    ('text', 'pause_turn', '', 'incomplete: '),
+]
+
+
+@pytest.mark.parametrize('status,stop,reason,prefix', OUTCOMES)
+def test_outcome_problems_table(status, stop, reason, prefix):
+    got = fc.outcome_problems(status, stop, reason)
+    if prefix is None:
+        assert got == []
+    else:
+        assert len(got) == 1 and got[0].startswith(prefix), got
+
+
+def test_outcome_problem_wording():
+    assert fc.outcome_problems('uncertain', 'max_tokens', 'truncated') == [
+        'truncated: the reply was cut off (stop reason max_tokens)']
+    assert fc.outcome_problems('uncertain', 'end_turn', '') == [
+        'uncertain: the read came back uncertain (no reason given)']
+    assert fc.outcome_problems('failed', '', 'transient_exhausted') == [
+        'incomplete: the read did not complete (status failed, '
+        'transient_exhausted)']
+
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_an_unfinished_outcome_fails_even_with_every_fact_present(spec):
+    src = fc.source_text(spec)
+    ok = fc.check_outcome(spec, src, 'text', 'end_turn')
+    assert ok['ok'] and ok['rejected'] == []
+    for args in (('uncertain', 'max_tokens', 'truncated'),
+                 ('uncertain', 'end_turn', 'blank_reply'),
+                 ('failed', '', 'transient_exhausted'),
+                 ('text', '')):
+        res = fc.check_outcome(spec, src, *args)
+        assert not res['ok'], args
+        assert res['missing'] == [] and res['invented'] == [], args
+        assert res['rejected'], args
+
+
+def test_check_outcome_keeps_both_kinds_of_rejection():
+    res = fc.check_outcome(CLEAN, CLEAN_SRC + '\n[unclear]', 'uncertain',
+                           'max_tokens', 'truncated')
+    assert res['rejected'][0].startswith('truncated: the reply was cut off')
+    assert 'uncertain: "[unclear]"' in res['rejected']
+
+
+def test_status_constants_match_sms_media():
+    import sms_media
+    assert fc.STATUS_TEXT == sms_media.STATUS_TEXT
+    others = {n: v for n, v in vars(sms_media).items()
+              if n.startswith('STATUS_') and n != 'STATUS_TEXT'}
+    assert others
+    for name, value in others.items():
+        assert fc.outcome_problems(value, 'end_turn'), name
+
+
+def test_self_test_accepts_a_custom_flyer_list_and_catches_a_bad_one():
+    assert fc.self_test([CLEAN]) == []
+    assert fc.self_test([]) == []
+    bad = {'name': 'bad', 'lines': ['Hello office'],
+           'facts': [fc._x('nothing like it', 'zzz')]}
+    assert fc.self_test([bad])
+
+
+# --- the bench, end to end and offline, rejects unfinished reads -----------
+
+def _faithful():
+    return [fc.source_text(s) for s in fc.FLYERS]
+
+
+def test_bench_rejects_a_read_cut_off_on_every_attempt(monkeypatch):
+    stops = ['end_turn'] * 6
+    stops[2] = 'max_tokens'
+    out = _bench_with_reads(monkeypatch, _faithful(), stops)
+    assert out['pass_all'] is False
+    assert out['rejected_total'] >= 1
+    assert out['missing_total'] == 0 and out['invented_total'] == 0
+    bad = [f for f in out['flyers'] if not f['pass']]
+    assert [f['flyer'] for f in bad] == ['small_font_with_logo']
+    run = bad[0]['runs'][0]
+    assert run['status'] == 'uncertain'
+    assert run['stop_reason'] == 'max_tokens'
+    assert run['reason'] == 'truncated'
+    assert run['rejected'][0].startswith('truncated: ')
+    assert out['reads'] == 6 and out['reads_passed'] == 5
+    assert out['cut_off_calls'] >= 2
+
+
+def test_bench_accepts_a_read_cut_off_once_and_complete_on_the_re_read(
+        monkeypatch):
+    reads = _faithful()
+    reads[0] = [reads[0][:40], reads[0]]
+    stops = ['end_turn'] * 6
+    stops[0] = ['max_tokens', 'end_turn']
+    out = _bench_with_reads(monkeypatch, reads, stops)
+    assert out['pass_all'] is True, out['flyers'][0]
+    assert out['cut_off_calls'] == 1
+    assert out['rejected_total'] == 0
+    assert out['flyers'][0]['runs'][0]['attempts'] == 2
+    assert out['reads_passed'] == out['reads'] == 6
+
+
+def test_bench_rejects_a_doubt_marker_with_every_fact_present(monkeypatch):
+    reads = _faithful()
+    reads[3] += '\n[unclear]'
+    out = _bench_with_reads(monkeypatch, reads)
+    assert out['pass_all'] is False
+    assert out['rejected_total'] == 1
+    assert out['missing_total'] == 0 and out['invented_total'] == 0
+    assert out['flyers'][3]['runs'][0]['rejected'] == ['uncertain: "[unclear]"']
+
+
+def test_bench_rejects_a_reply_with_no_stop_reason(monkeypatch):
+    stops = ['end_turn'] * 6
+    stops[4] = ''
+    out = _bench_with_reads(monkeypatch, _faithful(), stops)
+    assert out['pass_all'] is False
+    run = out['flyers'][4]['runs'][0]
+    assert run['rejected'][0].startswith('incomplete: ')
+    assert run['missing'] == [] and run['invented'] == []
+
+
+def test_bench_fails_when_the_model_says_none_for_a_flyer_with_facts(
+        monkeypatch):
+    reads = _faithful()
+    reads[1] = 'NONE'
+    out = _bench_with_reads(monkeypatch, reads)
+    assert out['pass_all'] is False
+    run = out['flyers'][1]['runs'][0]
+    assert run['status'] == 'no_text'
+    assert run['rejected'][0].startswith('incomplete: ')
+    assert run['missing']
+
+
+# --- --flyer-set realistic wiring (fake module, no dependency on the real one)
+
+def _fake_realistic(monkeypatch, self_test_result):
+    pytest.importorskip('PIL')
+    import model_cost_bench as bench
+    spec = {'name': 'tiny_realistic',
+            'lines': ['Mock Hill School', 'Bake sale at the gym'],
+            'facts': [fc._x('bake sale', 'bake sale')]}
+    fake = types.ModuleType('flyer_realistic')
+    fake.FLYERS = [spec]
+    fake.draw = lambda sp: (
+        bench.draw_flyer({'name': 'x', 'lines': sp['lines']}), 'image/png')
+    fake.self_test = lambda: list(self_test_result)
+    monkeypatch.setitem(sys.modules, 'flyer_realistic', fake)
+    return bench, spec
+
+
+def _install_fake_client(monkeypatch, bench, text, counter):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.delenv('IMAGE_OCR_REASONING_EFFORT', raising=False)
+    fake_main = types.ModuleType('main')
+    fake_main.load_config = lambda: {'claude': {'model': 'claude-sonnet-4-6'}}
+    monkeypatch.setitem(sys.modules, 'main', fake_main)
+
+    class _Resp:
+        stop_reason = 'end_turn'
+        usage = types.SimpleNamespace(input_tokens=10, output_tokens=5)
+        model = 'grok-4.3'
+        content = [types.SimpleNamespace(type='text', text=text)]
+
+    class _Messages:
+        def create(self, **kw):
+            counter.append(1)
+            return _Resp()
+
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **kw: types.SimpleNamespace(messages=_Messages()))
+
+
+def test_flyer_set_realistic_uses_the_realistic_module(monkeypatch):
+    bench, spec = _fake_realistic(monkeypatch, [])
+    calls = []
+    _install_fake_client(monkeypatch, bench, fc.source_text(spec), calls)
+    out = bench.bench_ocr('grok-4.3', runs=1, flyer_set='realistic')
+    assert [(f['flyer'], f['set']) for f in out['flyers']] == [
+        ('tiny_realistic', 'realistic')]
+    assert out['pass_all'] is True and calls
+    assert out['reads'] == 1 and out['reads_passed'] == 1
+
+
+def test_flyer_set_both_runs_made_up_and_realistic(monkeypatch):
+    bench, spec = _fake_realistic(monkeypatch, [])
+    calls = []
+    _install_fake_client(monkeypatch, bench, 'unreadable', calls)
+    out = bench.bench_ocr('grok-4.3', runs=1, flyer_set='both')
+    sets = [f['set'] for f in out['flyers']]
+    assert sets == ['made_up'] * 6 + ['realistic']
+
+
+def test_the_default_flyer_set_is_the_made_up_six(monkeypatch):
+    bench, spec = _fake_realistic(monkeypatch, [])
+    calls = []
+    _install_fake_client(monkeypatch, bench, 'unreadable', calls)
+    out = bench.bench_ocr('grok-4.3', runs=1)
+    assert {f['set'] for f in out['flyers']} == {'made_up'}
+    assert len(out['flyers']) == 6
+
+
+def test_a_failing_realistic_self_test_stops_before_any_model_call(
+        monkeypatch):
+    bench, spec = _fake_realistic(monkeypatch, ['boom'])
+    calls = []
+    _install_fake_client(monkeypatch, bench, 'x', calls)
+    with pytest.raises(SystemExit) as exc:
+        bench.bench_ocr('grok-4.3', runs=1, flyer_set='realistic')
+    assert 'boom' in str(exc.value)
+    assert calls == []
+
+
+def test_an_unknown_flyer_set_is_an_error(monkeypatch):
+    import model_cost_bench as bench
+    with pytest.raises(ValueError):
+        bench.bench_ocr('grok-4.3', runs=1, flyer_set='nope')
+
+
+def test_a_text_fact_split_over_a_line_break_still_counts():
+    spec = {'name': 'adhoc_wrap', 'lines': ['Use the side doors'],
+            'facts': [fc._x('side doors', 'side doors')]}
+    assert fc.check_read(spec, 'Use the side\ndoors')['ok'] is True
+    assert fc.check_read(spec, 'Use the side   doors')['ok'] is True
+    assert fc.check_read(spec, 'Use the side entrance')['ok'] is False

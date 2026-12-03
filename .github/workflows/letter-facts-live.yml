@@ -29,9 +29,11 @@
 # tokens and list-price dollars. Both are by hand only.
 #
 # The bench step FAILS the run (red) when any model that ran misses a
-# checklist item, misses or invents a flyer fact, or errors: model_cost_bench.py
-# exits 1 and says which models failed. A green bench run means every model
-# that ran passed. There is no continue-on-error and no `|| true` on it.
+# checklist item, misses or invents a flyer fact, returns a picture read that is
+# uncertain, cut off (token limit) or incomplete even when every fact is there,
+# or errors: model_cost_bench.py exits 1 and says which models failed. A
+# green bench run means every model that ran passed. There is no
+# continue-on-error and no `|| true` on it.
 
 name: letter-facts-live
 
@@ -48,7 +50,7 @@ on:
         required: false
         default: false
       bench_args:
-        description: "Bench only: extra flags, e.g. --writer-models none --checker-models none for the picture reads alone"
+        description: "Bench only: extra flags, e.g. --writer-models none --checker-models none for the picture reads alone, or --flyer-set realistic for the synthetic realistic pictures (an uncertain, cut-off or incomplete picture read also fails the run)"
         required: false
         default: ""
 
