@@ -1,0 +1,69 @@
+{
+  "about": "Saved results of earlier writer benchmark runs, kept so a new run can be read beside them. Every entry says which letter path and which checklist produced it. Numbers are copied from the GitHub Actions logs of the runs named here; nothing is retyped from memory. Labels only: no letter text. Add a new entry by hand after a run, in a reviewed change; the benchmark never writes this file.",
+  "paths": {
+    "older": "The older letter mode (oneshot_xai_compare._run_brief): the pre-September writer prompt and clean-up, with the engine's cap of five undated to-dos. Production stopped using it for customers; kept for comparison only.",
+    "production": "The letter path customers get: the one-brain engine, its final clean-up (kid labels, folds, date checks), the second readers, the real renderer and its to-do cap, scored on the rows the letter prints."
+  },
+  "checklists": {
+    "aug23": "The ten rows as written on Aug 23, 2026 (picnic RSVP due 2026-09-08, handbook labelled Family).",
+    "dec2026": "The Aug 23 rows with two corrections: the picnic RSVP must carry no due date; the handbook to-do must be labelled Lucie or carry no label."
+  },
+  "runs": [
+    {
+      "date": "2026-12-01",
+      "run_url": "https://github.com/alixgrosbard/dailynest/actions/runs/46796956534",
+      "commit": "c88efee5",
+      "path": "older",
+      "checklist": "aug23",
+      "note": "Round 1. The log has miss counts only, not which rows.",
+      "models": {
+        "grok-4.6": {
+          "runs_passed": 0, "runs": 3, "missed_per_run": [3, 3, 3],
+          "missed_items_per_run": null,
+          "junk_rows": 0, "letters_built": 3, "events_per_run": [5, 5, 5], "todos_per_run": [5, 5, 5],
+          "seconds_avg": 117.1, "seconds_max": 119.5,
+          "input_tokens": 7526, "cache_read_tokens": 7168, "output_tokens": 31325, "list_usd": 0.2019
+        },
+        "grok-4.3": {
+          "runs_passed": 0, "runs": 3, "missed_per_run": [3, 2, 3],
+          "missed_items_per_run": null,
+          "junk_rows": 0, "letters_built": 3, "events_per_run": [5, 5, 5], "todos_per_run": [5, 5, 5],
+          "seconds_avg": 20.0, "seconds_max": 22.3,
+          "input_tokens": 3644, "cache_read_tokens": 7552, "output_tokens": 6350, "list_usd": 0.0217
+        }
+      }
+    },
+    {
+      "date": "2026-12-02",
+      "run_url": "https://github.com/alixgrosbard/dailynest/actions/runs/46901430112",
+      "commit": "d2e459e9",
+      "path": "older",
+      "checklist": "aug23",
+      "note": "Round 3. First run that names the missed rows.",
+      "models": {
+        "grok-4.6": {
+          "runs_passed": 0, "runs": 3, "missed_per_run": [2, 2, 3],
+          "missed_items_per_run": [
+            ["action Lucie 2026-09-08 [rsvp, picnic]", "action Family no date [handbook]"],
+            ["action Lucie 2026-09-08 [rsvp, picnic]", "action Family no date [handbook]"],
+            ["action Lucie 2026-09-08 [rsvp, picnic]", "action Jack no date [soccer stars]", "action Family no date [handbook]"]
+          ],
+          "junk_rows": 0, "letters_built": 3, "events_per_run": [5, 5, 5], "todos_per_run": [5, 5, 5],
+          "seconds_avg": 108.5, "seconds_max": 119.8,
+          "input_tokens": 3814, "cache_read_tokens": 10880, "output_tokens": 33299, "list_usd": 0.2104
+        },
+        "grok-4.3": {
+          "runs_passed": 0, "runs": 3, "missed_per_run": [3, 3, 2],
+          "missed_items_per_run": [
+            ["action Lucie 2026-09-08 [rsvp, picnic]", "action Jack no date [soccer stars]", "action Family no date [handbook]"],
+            ["action Lucie 2026-09-08 [rsvp, picnic]", "action Jack no date [soccer stars]", "action Family no date [handbook]"],
+            ["action Lucie 2026-09-08 [rsvp, picnic]", "action Family no date [handbook]"]
+          ],
+          "junk_rows": 0, "letters_built": 3, "events_per_run": [5, 5, 5], "todos_per_run": [5, 5, 5],
+          "seconds_avg": 32.3, "seconds_max": 50.1,
+          "input_tokens": 3644, "cache_read_tokens": 7552, "output_tokens": 6489, "list_usd": 0.0221
+        }
+      }
+    }
+  ]
+}
