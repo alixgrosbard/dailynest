@@ -59,6 +59,11 @@ ALLOWLIST = {
         'by the web service): points each run at a temporary folder so '
         'nothing it writes lands beside the real database (inventory: '
         'already covered elsewhere)',
+    'writer_path_bench.py':
+        'the writer benchmark\'s customer-path runner (a development harness '
+        'started by hand, never run by the web service): points each run at '
+        'a temporary folder so nothing it writes lands beside the real '
+        'database (inventory: already covered elsewhere)',
     'attachment_transcripts.py':
         'opens the SQLite file by path for a user-email lookup; goes with '
         'the Postgres cutover (inventory: the database itself)',
