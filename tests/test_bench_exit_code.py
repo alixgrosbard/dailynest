@@ -21,6 +21,15 @@ sys.path.insert(0, HERE)
 import model_cost_bench as bench  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _model_settings_do_not_leak(monkeypatch):
+    """The bench is a script: it writes the two model settings straight into
+    os.environ. Registering both names here makes pytest put them back after
+    each test, so a bench test cannot change the writer for a later test."""
+    for name in (bench.llm_client.WRITER_MODEL_ENV, 'IMAGE_OCR_MODEL'):
+        monkeypatch.setenv(name, os.environ.get(name, ''))
+
+
 def _writer(passed=True, missed=0):
     runs = [{'run': i, 'pass': passed or i != 1,
              'keep_missed': 0 if passed or i != 1 else missed}
@@ -253,7 +262,6 @@ def test_the_writer_bench_reports_why_and_both_checklists(monkeypatch, capsys):
         '_actions_before_cap': 6,
     }
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
-    monkeypatch.delenv(bench.llm_client.WRITER_MODEL_ENV, raising=False)
     monkeypatch.setattr(bench.llm_client, 'make_client',
                         lambda **kw: types.SimpleNamespace(
                             messages=types.SimpleNamespace()))
@@ -286,3 +294,19 @@ def test_main_prints_the_checklist_revisions_before_a_writer_run(
         args=['--writer-models', 'none', '--ocr-models', 'none',
               '--checker-models', 'none'])
     assert 'CHECKLIST REVISED' not in out
+
+
+def test_a_bench_run_inside_a_test_leaves_no_model_setting_behind(monkeypatch):
+    import oneshot_xai_compare as cmp
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setattr(bench.llm_client, 'make_client',
+                        lambda **kw: types.SimpleNamespace(
+                            messages=types.SimpleNamespace()))
+    monkeypatch.setattr(cmp, '_run_brief',
+                        lambda emails, client: {'events': [],
+                                                'action_items': []})
+    bench.bench_writer('grok-4.3', runs=1)
+    assert os.environ[bench.llm_client.WRITER_MODEL_ENV] == 'grok-4.3'
+    monkeypatch.undo()
+    for name in (bench.llm_client.WRITER_MODEL_ENV, 'IMAGE_OCR_MODEL'):
+        assert not os.environ.get(name)

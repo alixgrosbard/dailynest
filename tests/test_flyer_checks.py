@@ -466,6 +466,9 @@ def _bench_with_reads(monkeypatch, reads, stop_reasons=None):
     import model_cost_bench as bench
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
     monkeypatch.delenv('IMAGE_OCR_REASONING_EFFORT', raising=False)
+    # bench_ocr writes IMAGE_OCR_MODEL straight into os.environ; registering
+    # it here makes pytest put it back after the test.
+    monkeypatch.setenv('IMAGE_OCR_MODEL', os.environ.get('IMAGE_OCR_MODEL', ''))
     fake_main = types.ModuleType('main')
     fake_main.load_config = lambda: {'claude': {'model': 'claude-sonnet-4-6'}}
     monkeypatch.setitem(sys.modules, 'main', fake_main)
@@ -788,6 +791,9 @@ def _fake_realistic(monkeypatch, self_test_result):
 def _install_fake_client(monkeypatch, bench, text, counter):
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
     monkeypatch.delenv('IMAGE_OCR_REASONING_EFFORT', raising=False)
+    # bench_ocr writes IMAGE_OCR_MODEL straight into os.environ; registering
+    # it here makes pytest put it back after the test.
+    monkeypatch.setenv('IMAGE_OCR_MODEL', os.environ.get('IMAGE_OCR_MODEL', ''))
     fake_main = types.ModuleType('main')
     fake_main.load_config = lambda: {'claude': {'model': 'claude-sonnet-4-6'}}
     monkeypatch.setitem(sys.modules, 'main', fake_main)
