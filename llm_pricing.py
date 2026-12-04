@@ -42,16 +42,71 @@ LIST_PRICES = {
         # and will under-count spend on any long-context call. Labelled
         # as an estimate for exactly this reason.
     },
+    # Other Grok ids llm_client.KNOWN_GROK_MODELS allows (short-context
+    # rate; every one doubles at >=200k prompt tokens, same caveat as
+    # grok-4.6 above).
+    'grok-4.7': {
+        'provider': 'xai', 'input': 2.00, 'cached_input': 0.50,
+        'cache_write': None, 'output': 6.00,
+        'source': 'https://docs.x.ai/developers/models', 'as_of': '2026-12-01',
+    },
+    'grok-4.5': {
+        'provider': 'xai', 'input': 2.00, 'cached_input': 0.30,
+        'cache_write': None, 'output': 6.00,
+        'source': 'https://docs.x.ai/developers/models', 'as_of': '2026-12-01',
+    },
+    'grok-4.3': {
+        'provider': 'xai', 'input': 1.25, 'cached_input': 0.20,
+        'cache_write': None, 'output': 2.50,
+        'source': 'https://docs.x.ai/developers/models', 'as_of': '2026-12-01',
+    },
+    'grok-4.20-0309-reasoning': {
+        'provider': 'xai', 'input': 1.25, 'cached_input': 0.20,
+        'cache_write': None, 'output': 2.50,
+        'source': 'https://docs.x.ai/developers/models', 'as_of': '2026-12-01',
+    },
+    'grok-4.20-0309-non-reasoning': {
+        'provider': 'xai', 'input': 1.25, 'cached_input': 0.20,
+        'cache_write': None, 'output': 2.50,
+        'source': 'https://docs.x.ai/developers/models', 'as_of': '2026-12-01',
+    },
     'gpt-5.6-sol': {
         'provider': 'openai',
-        'input': 4.00,
-        'cached_input': 0.40,
+        # Standard rate. The promotional $4 / $0.40 / $20 ended 2026-11-30
+        # (OpenAI notice); cache_write carried over, not re-verified.
+        'input': 5.00,
+        'cached_input': 0.50,
         'cache_write': 5.00,
-        'output': 20.00,
+        'output': 30.00,
         'source': 'https://developers.openai.com/api/docs/pricing',
-        # Promotional rate per the model's own page, in effect through at
-        # least 2026-11-21 as of this writing -- re-verify after that date.
-        'as_of': '2026-09-15 (promotional rate through at least 2026-11-21)',
+        'as_of': '2026-12-01 (standard rate; promo ended 2026-11-30)',
+    },
+    'gpt-6.2-sol': {
+        'provider': 'openai',
+        'input': 2.00,
+        'cached_input': 0.10,
+        'cache_write': 2.50,
+        'output': 10.00,
+        'source': 'https://developers.openai.com/api/docs/models/gpt-6.2-sol',
+        'as_of': '2026-12-01',
+    },
+    'gpt-6.1-terra': {
+        'provider': 'openai',
+        'input': 1.00,
+        'cached_input': 0.05,
+        'cache_write': None,
+        'output': 5.00,
+        'source': 'https://developers.openai.com/api/docs/pricing',
+        'as_of': '2026-12-01',
+    },
+    'gpt-6-luna': {
+        'provider': 'openai',
+        'input': 0.10,
+        'cached_input': 0.01,
+        'cache_write': None,
+        'output': 0.50,
+        'source': 'https://developers.openai.com/api/docs/pricing',
+        'as_of': '2026-12-01',
     },
     'gpt-5.6-terra': {
         'provider': 'openai',
@@ -360,3 +415,5 @@ def classify_caller(caller) -> str:
     if any(n in name for n in _LETTER_NEEDLES):
         return 'letter'
     return 'internal'
+
+

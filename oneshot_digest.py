@@ -629,6 +629,10 @@ ONESHOT_TRIAL_MODELS = frozenset({
     # is unchanged.
     'grok-4.6',
     'grok-4.7',
+    # Cost cut (Alix, Dec 2026): the cheaper writer is tried on the
+    # owner's own copy first. An admin &model=grok-4.3 shadow goes to the
+    # founder only; it changes no family's letter.
+    'grok-4.3',
     'gpt-5.6-sol',
     'gpt-6.1-sol',
     # Founder 2026-10-23: "test opus 5.5 on DailyNest to see if it writes
@@ -695,6 +699,7 @@ _ONESHOT_MODEL_ALIASES = {
     'grok-latest': 'grok-4.7',
     'grok-4-6': 'grok-4.6',
     'grok-4-7': 'grok-4.7',
+    'grok-4-3': 'grok-4.3',
     'opus': 'claude-opus-5-5',
     'opus-5-5': 'claude-opus-5-5',
     'opus-5.5': 'claude-opus-5-5',

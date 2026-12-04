@@ -21,14 +21,41 @@
 # ANTHROPIC_API_KEY with that switch off. Alix adds the secret in GitHub
 # (Settings -> Secrets and variables -> Actions). Until it exists this
 # job fails with a named gap, which is the honest state.
+#
+# Cost cut (Dec 2026): `xai_model` runs the same cases with a candidate
+# Grok model (sets ONESHOT_XAI_WRITER_MODEL, empty = production's default), and
+# `bench` instead runs model_cost_bench.py: the owner-only writer pack and
+# synthetic flyers on each candidate, printing pass counts, seconds,
+# tokens and list-price dollars. Both are by hand only.
+#
+# The bench step FAILS the run (red) when any model that ran misses a
+# checklist item, misses or invents a flyer fact, returns a picture read that is
+# uncertain, cut off (token limit) or incomplete even when every fact is there,
+# or errors: model_cost_bench.py exits 1 and says which models failed. A
+# green bench run means every model that ran passed. There is no
+# continue-on-error and no `|| true` on it.
 
 name: letter-facts-live
 
 on:
   workflow_dispatch:
+    inputs:
+      xai_model:
+        description: "Grok model for the writer (empty = production default)"
+        required: false
+        default: ""
+      bench:
+        description: "Run the cheaper-model bench instead of the facts cases"
+        type: boolean
+        required: false
+        default: false
+      bench_args:
+        description: "Bench only: extra flags, e.g. --writer-models none --checker-models none for the picture reads alone, or --flyer-set realistic for the synthetic realistic pictures (an uncertain, cut-off or incomplete picture read also fails the run)"
+        required: false
+        default: ""
 
 concurrency:
-  group: letter-facts-live-${{ github.ref_name }}
+  group: letter-facts-live-${{ github.ref_name }}-${{ inputs.xai_model }}-${{ inputs.bench }}
   cancel-in-progress: false
 
 jobs:
@@ -38,6 +65,7 @@ jobs:
     env:
       LETTER_FACTS_LIVE_WRITER: "1"
       ONESHOT_XAI_ENABLED: "1"
+      ONESHOT_XAI_WRITER_MODEL: ${{ inputs.xai_model }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
@@ -61,8 +89,18 @@ jobs:
         run: python3 -c "import letter_facts_eval as l, json; print(json.dumps(l.writer_identity()))"
 
       - name: Run every case with the real writer
+        if: ${{ !inputs.bench }}
         run: python3 -m pytest tests/test_letter_facts_eval.py -q --tb=short
 
       - name: Show every case, pass or fail, and the writer
-        if: always()
+        if: ${{ always() && !inputs.bench }}
         run: python3 letter_facts_eval.py diff 2>/dev/null || true
+
+      - name: Cheaper-model bench (owner-only pack, synthetic flyers)
+        if: ${{ inputs.bench }}
+        env:
+          ONESHOT_XAI_WRITER_MODEL: ""
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          BENCH_ARGS: ${{ inputs.bench_args }}
+        # Exits 1 if any model fails its bar; do not soften this step.
+        run: python3 model_cost_bench.py $BENCH_ARGS
