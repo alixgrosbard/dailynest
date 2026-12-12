@@ -46,7 +46,10 @@ North Campus") must be something the row itself says, and a number counts
 with the word it belongs to: "Room 202" is not "Room 101", "Grade 5" is
 not "Grade 4", and "5th grade" is "Grade 5". Words inside a
 forwarded block were written by the address on that block's own From line,
-not by whoever forwarded it. Anything else named between the name and the
+not by whoever forwarded it. A move changes nothing unless the row,
+the correction, every email read as evidence and any twin row all carry
+the same mailbox owner stamp (no other owner named), and the correction
+and each of those emails has its own message id. Anything else named between the name and the
 verb ("planning meeting", "setup", "rain date"), a maybe, a second
 session, or another day is not a move.
 """
@@ -226,12 +229,13 @@ def _repair_rows(parsed, email_list, family_tz, deadline,
             readings,
             _move_statements(row, email_list, family_tz, deadline, event_day,
                              ctx['cache']),
-            have,
+            have, row,
             lambda stmt: _move_applies(stmt, row, have, event_day, ctx))
         if not move:
             return False
         before = dict(row)
-        _apply_move(row, move, have, event_day, family_tz, on_move)
+        if not _apply_move(row, move, have, event_day, family_tz, on_move):
+            return False
         applied.append((before, row, move, have, event_day))
         return True
 
@@ -286,9 +290,9 @@ def _repair_rows(parsed, email_list, family_tz, deadline,
                 try:
                     _check(deadline)
                     if _moves_with(other, row, before, move, have, event_day,
-                                   parent_fixed_ids, same_fact, ctx):
-                        _apply_move(other, move, have, event_day, family_tz,
-                                    on_move)
+                                   parent_fixed_ids, same_fact, ctx
+                                   ) and _apply_move(
+                            other, move, have, event_day, family_tz, on_move):
                         moved += 1
                 except _OutOfTime:
                     raise _OutOfTime(restored, labeled, moved)
@@ -310,9 +314,7 @@ def _moves_with(other, row, before, move, have, event_day, parent_fixed_ids,
         return False
     if _event_day(other) != event_day:
         return False
-    keys = ('source_mailbox_user_id',)
-    mine, theirs = _mailbox(before, keys), _mailbox(other, keys)
-    if mine and theirs and mine != theirs:
+    if not _verified_owner([other, before, move['email']]):
         return False
     try:
         if not same_fact(before, other):
@@ -323,7 +325,7 @@ def _moves_with(other, row, before, move, have, event_day, parent_fixed_ids,
         return False
     readings = _readings(other, ctx['emails'], ctx['tz'], ctx['deadline'],
                          by_age=True)
-    return _evidence_ok(readings, move, have)
+    return _evidence_ok(readings, move, have, other)
 
 
 # ----------------------------------------------------------------- reading
@@ -1621,6 +1623,8 @@ def _move_statements(row, emails, family_tz, deadline, event_day, cache=None):
         _check(deadline)
         if not _same_account(email, row):
             continue
+        if not _verified_owner([row, email]) or not _message_id(email):
+            continue
         held = _held(email, cache)
         text, lowered, _pieces = held
         if name not in lowered:
@@ -1668,6 +1672,16 @@ def _move_statements(row, emails, family_tz, deadline, event_day, cache=None):
 
 def _clock_tail(sentence, end):
     return sentence[_clock_end(sentence, end):]
+
+
+def _verified_owner(records):
+    from source_link_repair import verified_owner
+    return verified_owner(records)
+
+
+def _message_id(email):
+    from source_link_repair import message_id
+    return message_id(email)
 
 
 def _same_email(a, b):
@@ -1778,7 +1792,7 @@ def _name_on_another_day(row, name, event_day, ctx):
     return False
 
 
-def _explicit_move(readings, moves, have, applies=None):
+def _explicit_move(readings, moves, have, row, applies=None):
     """The move statement to apply to this row, or None.
 
     The newest move says one clock, different from the row's, and (when
@@ -1793,25 +1807,35 @@ def _explicit_move(readings, moves, have, applies=None):
     move = _best(top)
     if move['old'] and move['old'] != have:
         return None
-    if not _evidence_ok(readings, move, have):
+    if not _evidence_ok(readings, move, have, row):
         return None
     if applies is not None and not all(applies(m) for m in top):
         return None
     return move
 
 
-def _evidence_ok(readings, move, have):
+def _evidence_ok(readings, move, have, row):
     """Every other email's reading of the row is either older and says
     exactly the row's clock, or is at or after the move and says exactly
     the move's clock (a reminder that agrees with it). At least one older
-    reading came from the move's own sender address."""
+    reading came from the move's own sender address. Each of those emails
+    must be from the same verified mailbox owner as the row and the
+    correction, and have its own message id, different from the
+    correction's."""
     address = move['sender']
     newest = move['when']
-    others = [r for r in readings if not _same_email(r[3], move['email'])]
-    if not address or not others:
+    correction = move['email']
+    correction_id = _message_id(correction)
+    others = [r for r in readings if r[3] is not correction]
+    if not address or not others or not correction_id:
         return False
     older_from_sender = False
-    for kind, when, stmt, _email, sender in others:
+    for kind, when, stmt, email, sender in others:
+        other_id = _message_id(email)
+        if not other_id or other_id == correction_id:
+            return False
+        if not _verified_owner([row, correction, email]):
+            return False
         if kind != 'one' or when is None:
             return False
         if when < newest:
@@ -1831,18 +1855,21 @@ def _holds_one_clock(text):
 
 
 def _apply_move(row, move, have, event_day, family_tz, on_move):
+    """True when the row moved. A callback that answers exactly False
+    refuses the move, and then nothing about the row changes."""
     old_time = row.get('time')
     shown, local_day, date_hhmm = _display(move, event_day, family_tz)
+    if on_move and on_move(row, move['email']) is False:
+        return False
     _write(row, shown, local_day, date_hhmm)
     row['_time_moved_from'] = old_time
     row['source_quote'] = move['clause']
     description = row.get('description')
     if isinstance(description, str) and description:
         row['description'] = drop_time_clause(description, have)
-    if on_move:
-        on_move(row, move['email'])
-    else:
+    if not on_move:
         row['_time_moved_by'] = _email_id(move['email'])
+    return True
 
 
 # ------------------------------------------------- the old time clause

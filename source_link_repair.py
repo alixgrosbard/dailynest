@@ -580,24 +580,40 @@ _SUPERSEDING_WORDS = re.compile(
     r'corrected|instead|now|new|no\s+longer|wrong|not)\b', re.I)
 
 
-def _message_id(em):
-    return str(em.get('gmail_id') or em.get('id') or '').strip()
+def message_id(record):
+    if not isinstance(record, dict):
+        return ''
+    return str(record.get('gmail_id') or record.get('id') or '').strip()
+
+
+_message_id = message_id
+
+
+def verified_owner(records):
+    """The one mailbox owner every record is stamped with, or '' when the
+    records do not all carry the same non-empty owner stamp or any of them
+    names a different owner under another key. Records are emails or rows."""
+    if not isinstance(records, (list, tuple)) or not records:
+        return ''
+    if not all(isinstance(rec, dict) for rec in records):
+        return ''
+    owners = {str(rec.get('source_mailbox_user_id') or '').strip()
+              for rec in records}
+    if len(owners) != 1 or '' in owners:
+        return ''
+    owner = next(iter(owners))
+    for rec in records:
+        for key in ('mailbox_user_id', 'user_id'):
+            other = str(rec.get(key) or '').strip()
+            if other and other != owner:
+                return ''
+    return owner
 
 
 def _verified_owner(hits):
     """True when every hit is stamped with the same mailbox owner and no
     hit names a different one under another key."""
-    owners = {str(em.get('source_mailbox_user_id') or '').strip()
-              for em in hits}
-    if len(owners) != 1 or '' in owners:
-        return False
-    owner = next(iter(owners))
-    for em in hits:
-        for key in ('mailbox_user_id', 'user_id'):
-            other = str(em.get(key) or '').strip()
-            if other and other != owner:
-                return False
-    return True
+    return bool(verified_owner(hits))
 
 
 def _sender_address(em):

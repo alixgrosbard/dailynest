@@ -13486,34 +13486,37 @@ def _one_brain_group_game_occurrences(parsed):
 def _cite_time_correction(row, email):
     """The row now cites the email that moved its time, and carries the
     same source fields attach_source_from_emails leaves on a row it proved
-    to that email. The id it cited before is kept as `_earlier_source_id`."""
+    to that email. The id it cited before is kept as `_earlier_source_id`.
+    Returns True when it re-cited the row. Returns False, with the row
+    exactly as it was, when the email has no message id or the row and the
+    email do not carry the same verified mailbox owner."""
+    from source_link_repair import message_id, verified_owner
     if not isinstance(row, dict) or not isinstance(email, dict):
-        return
-    gid = str(email.get('gmail_id') or email.get('id') or '').strip()
+        return False
+    gid = message_id(email)
+    if not gid or not verified_owner([row, email]):
+        return False
     before = str(row.get('gmail_id') or row.get('source_email_id') or '').strip()
-    if gid and before and before != gid:
+    if before and before != gid:
         row['_earlier_source_id'] = before
     sender = str(email.get('sender') or '').strip()
     if sender:
         row['source_sender'] = sender
-    if gid:
-        row['gmail_id'] = gid
-        row['source_email_id'] = gid
-        row['_source_received_at'] = str(email.get('received_at') or '')
+    row['gmail_id'] = gid
+    row['source_email_id'] = gid
+    row['_source_received_at'] = str(email.get('received_at') or '')
     subject = str(email.get('subject') or '').strip()
     if subject:
         row['source_subject'] = subject
     mailbox = str(email.get('source_mailbox_user_id') or '').strip()
     row['source_mailbox_user_id'] = mailbox
-    if mailbox:
-        row['_source_mailbox_proof'] = (
-            _VERIFIED_SOURCE_MAILBOX,
-            (str(row.get('gmail_id') or '').strip(),
-             str(row.get('source_subject') or '').strip(),
-             str(row.get('source_sender') or '').strip(),
-             mailbox))
-    else:
-        row.pop('_source_mailbox_proof', None)
+    row['_source_mailbox_proof'] = (
+        _VERIFIED_SOURCE_MAILBOX,
+        (str(row.get('gmail_id') or '').strip(),
+         str(row.get('source_subject') or '').strip(),
+         str(row.get('source_sender') or '').strip(),
+         mailbox))
+    return True
 
 
 def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
