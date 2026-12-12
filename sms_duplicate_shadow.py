@@ -13,14 +13,24 @@ offline harness has to add it when it loads one family's rows.
 
 Verified, for a merge: both are tasks; same account; same named children who
 are on the family's roster; same program; same due day; same action family;
-same recipient, document type and delivery method; identical numeric
-identifiers; and no unexplained leftover wording.
+same recipient, exact document wording (only vaccine / shot / immunization and
+medicine / medication are treated as one word) and delivery method; identical
+numeric identifiers; no unexplained leftover wording; and the same `task_id`
+on both rows. Text facets alone never merge two items, even on one thread.
+The live candidate queries select no `task_id` column. An offline harness may
+only fill it from proof that two stored rows are one item (for example the
+permanent item links kept by `item_identity`), never from wording. Without it
+a fully matching pair is only counted as a possible match
+(`possible_matches_without_task_id`) and both items are kept.
 
 Safety invariants:
   - Inert. Imported by nothing, no flag, no database, no network, no files,
     no environment. It emits nothing: `counts_line` only RETURNS a string.
+  - Ownership is checked first, before anything is qualified or handed back:
+    a run with a missing or foreign account stamp returns no items at all.
   - Works on deep copies. The caller's rows and items are never mutated or
-    returned; a stand-down returns the caller's own `existing_items` object.
+    returned; a stand-down after ownership and the baseline are proven
+    returns the caller's own `existing_items` object.
   - Never raises. Any error stands the helper down with `stood_down_error`.
   - The only output is a dict of anonymous integer counts keyed by the closed
     set `REASON_CODES`. No name, text, address, sender, id or exception
@@ -52,6 +62,7 @@ _BLOCKERS = (
     'delivery_unverified', 'delivery_different',
     'compound_unverified',
     'identifier_different', 'detail_unverified', 'detail_different',
+    'task_id_unverified', 'task_id_different',
 )
 
 _DROP_LABELS = ('same_email', 'same_thread', 'same_text', 'word_overlap',
@@ -61,11 +72,13 @@ _ALWAYS_COUNTS = (
     'candidates_before_existing_rules', 'existing_kept', 'existing_dropped',
     'shadow_kept', 'shadow_merged', 'existing_dropped_shadow_agrees',
     'existing_dropped_shadow_keeps', 'existing_kept_shadow_merges',
+    'possible_matches_without_task_id',
 )
 
 REASON_CODES = frozenset(
     ('stood_down_error', 'stood_down_no_account',
-     'stood_down_baseline_mismatch', 'stood_down_mixed_accounts')
+     'stood_down_baseline_mismatch', 'stood_down_mixed_accounts',
+     'stood_down_missing_account')
     + _ALWAYS_COUNTS
     + tuple(f'existing_dropped_{label}' for label in _DROP_LABELS)
     + tuple(f'shadow_keeps_because_{b}' for b in _BLOCKERS)
@@ -206,6 +219,13 @@ _ID_WORDS_RX = re.compile(
     r'eleventh|twelfth|one|two|three|four|five|six|seven|eight|nine|ten|'
     r'eleven|twelve)\b')
 
+_DOCUMENT_SYNONYMS = (
+    ('immunization', frozenset((
+        'vaccine', 'vaccines', 'vaccination', 'vaccinations',
+        'immunizations', 'shot', 'shots'))),
+    ('medication', frozenset(('medicine',))),
+)
+
 _HONORIFIC_RX = re.compile(r'\b(ms|mr|mrs|dr|mx)\.')
 _SENTENCE_SPLIT_RX = re.compile(r'[.!?;]+(?:\s+|$)')
 _TOKEN_RX = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*|,")
@@ -287,6 +307,19 @@ def _identifiers(norm):
     return out
 
 
+def _document_value(key, matched):
+    """Category plus the exact matched wording, so nothing inside a category
+    is collapsed. Only the narrow synonym map above is applied."""
+    words = []
+    for word in matched.split():
+        for target, variants in _DOCUMENT_SYNONYMS:
+            if word in variants:
+                word = target
+                break
+        words.append(word)
+    return f'{key}:' + ' '.join(words)
+
+
 def _due_day(row):
     day = sms_moments._ts_str(row.get('deadline'))[:10]
     try:
@@ -327,6 +360,7 @@ def _facets(item, row, roster, registered):
     facets = {
         'kind': item.get('kind'),
         'user_id': str(row.get('user_id') or '').strip(),
+        'task_id': str(row.get('task_id') or '').strip(),
         'kids': frozenset(), 'child_ok': False,
         'programs': frozenset(), 'due': '',
         'families': frozenset(), 'documents': frozenset(),
@@ -358,8 +392,7 @@ def _facets(item, row, roster, registered):
     delivery.update(implied for _, implied, _ in actions if implied)
     facets['delivery'] = frozenset(delivery)
     facets['documents'] = frozenset(
-        d + (':plural' if matched.endswith('s') else '')
-        for d, _, matched in docs)
+        _document_value(d, matched) for d, _, matched in docs)
     facets['families'] = frozenset(f for f, _, _ in actions)
 
     recipients = _recipients(norm)
@@ -425,6 +458,10 @@ def _blockers(fa, fb, acct):
         out.append('detail_different')
     elif fa['leftover']:
         out.append('detail_unverified')
+    if not fa.get('task_id') or not fb.get('task_id'):
+        out.append('task_id_unverified')
+    elif fa['task_id'] != fb['task_id']:
+        out.append('task_id_different')
     return out
 
 
@@ -514,32 +551,51 @@ def _stand_down(fallback, code):
             'counts': {code: 1}}
 
 
+def _ownership_problem(acct, ev, ac, kids):
+    """Stand-down code if any row is not provably the account's own."""
+    stamps = [str(row.get('user_id') or '').strip() for row in ev + ac]
+    if any(uid and uid != acct for uid in stamps):
+        return 'stood_down_mixed_accounts'
+    for child in kids if isinstance(kids, (list, tuple)) else []:
+        if not isinstance(child, dict):
+            continue
+        uid = str(child.get('user_id') or '').strip()
+        if uid and uid != acct:
+            return 'stood_down_mixed_accounts'
+    if any(not uid for uid in stamps):
+        return 'stood_down_missing_account'
+    return None
+
+
 def shadow_compare(account_id, events, actions, last_digest_sent_at,
                    children=None, existing_items=None):
     """Never raises. Returns {'stood_down': bool, 'items': list,
     'counts': dict}. Items are the shadow rule's survivors (copies) on
-    success; on any stand-down they are the existing rules' own answer."""
-    fallback = existing_items
+    success. Ownership is proven first; until then nothing is handed back, so
+    a missing or foreign account stamp returns no items. After that, a
+    stand-down returns the existing rules' own answer."""
+    fallback = []
     try:
-        ev = copy.deepcopy(list(events or []))
-        ac = copy.deepcopy(list(actions or []))
-        kids = copy.deepcopy(children)
-
-        baseline = _live_qualify(copy.deepcopy(ev), copy.deepcopy(ac),
-                                 last_digest_sent_at)
-        if fallback is None:
-            fallback = baseline
-        elif _core(existing_items) != _core(baseline):
-            return _stand_down(fallback, 'stood_down_baseline_mismatch')
-
         acct = str(account_id or '').strip()
         if not acct:
             return _stand_down(fallback, 'stood_down_no_account')
 
-        for row in ev + ac:
-            uid = str(row.get('user_id') or '').strip()
-            if uid and uid != acct:
-                return _stand_down(fallback, 'stood_down_mixed_accounts')
+        ev = copy.deepcopy(list(events or []))
+        ac = copy.deepcopy(list(actions or []))
+        kids = copy.deepcopy(children)
+
+        problem = _ownership_problem(acct, ev, ac, kids)
+        if problem:
+            return _stand_down(fallback, problem)
+
+        baseline = _live_qualify(copy.deepcopy(ev), copy.deepcopy(ac),
+                                 last_digest_sent_at)
+        if existing_items is None:
+            fallback = baseline
+        elif _core(existing_items) == _core(baseline):
+            fallback = existing_items
+        else:
+            return _stand_down(baseline, 'stood_down_baseline_mismatch')
 
         pairs = _candidates(ev, ac, last_digest_sent_at)
         items = [p[0] for p in pairs]
@@ -579,6 +635,14 @@ def shadow_compare(account_id, events, actions, last_digest_sent_at,
         for idx in sh_merged:
             if idx not in ex_absorbed:
                 bump('existing_kept_shadow_merges')
+        for idx in range(len(facets)):
+            if idx in sh_merged:
+                continue
+            for s in sh_survivors:
+                if s < idx and _blockers(
+                        facets[s], facets[idx], acct) == ['task_id_unverified']:
+                    bump('possible_matches_without_task_id')
+                    break
 
         if not set(counts) <= REASON_CODES:
             return _stand_down(fallback, 'stood_down_error')

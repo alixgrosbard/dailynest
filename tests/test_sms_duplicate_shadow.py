@@ -33,6 +33,7 @@ LAST = '2026-01-01 00:00:00'
 OLD = '2020-01-01 00:00:00'
 ACCT = 'acct-maple-1'
 OTHER_ACCT = 'acct-cedar-2'
+SHARED_TASK = 'task-shared'
 
 SENDER_SCHOOL = 'Maplewood Elementary <office@maplewood.example>'
 SENDER_CAMP = 'Cedar Ridge Day Camp <hello@cedarridge.example>'
@@ -50,13 +51,15 @@ SUBMIT = "Submit vaccine records online to the school nurse"
 
 def act(item_id, task, kid='Mia', thread='', source='', deadline=TOMORROW,
         sender=SENDER_SCHOOL, user_id=ACCT, created_at=OLD,
-        item_type='action'):
+        item_type='action', task_id=None):
     row = {'item_id': item_id, 'task': task, 'child_name': kid,
            'item_type': item_type, 'deadline': deadline,
            'created_at': created_at, 'source_email_id': source,
            'thread_id': thread, 'source_sender': sender}
     if user_id is not None:
         row['user_id'] = user_id
+    if task_id is not None:
+        row['task_id'] = task_id
     return row
 
 
@@ -92,10 +95,13 @@ def pair_blockers(row_a, row_b, children=CHILDREN, acct=ACCT):
 
 
 def shared_pair(task_a, task_b, **b_changes):
-    """Two rows that fully verify, on one thread, from two different emails.
-    `b_changes` overrides row B so a test changes exactly one thing."""
-    a = act('a', task_a, thread='t-shared', source='em-a')
-    b = act('b', task_b, thread='t-shared', source='em-b')
+    """Two rows that fully verify, on one thread, from two different emails,
+    sharing one task ID. `b_changes` overrides row B so a test changes
+    exactly one thing."""
+    a = act('a', task_a, thread='t-shared', source='em-a',
+            task_id=SHARED_TASK)
+    b = act('b', task_b, thread='t-shared', source='em-b',
+            task_id=SHARED_TASK)
     b.update(b_changes)
     return a, b
 
@@ -117,8 +123,8 @@ def assert_kept_both(result, blocker, existing_dropped=1):
 # ---------------------------------------------------------------------------
 
 def test_p1_merges_a_verified_pair_the_existing_rules_keep_apart():
-    a = act('a', UPLOAD, thread='t-1', source='em-1')
-    b = act('b', SUBMIT, thread='t-2', source='em-2')
+    a = act('a', UPLOAD, thread='t-1', source='em-1', task_id=SHARED_TASK)
+    b = act('b', SUBMIT, thread='t-2', source='em-2', task_id=SHARED_TASK)
     assert len(live([a, b])) == 2          # existing rules keep both
     assert pair_blockers(a, b) == []
     res = run([a, b])
@@ -136,9 +142,9 @@ def test_p1_merges_a_verified_pair_the_existing_rules_keep_apart():
 
 def test_p3_identical_identifiers_do_not_block():
     a = act('a', 'Upload Form 2 to the school nurse', thread='t-1',
-            source='em-1')
+            source='em-1', task_id=SHARED_TASK)
     b = act('b', 'Submit Form 2 online to the school nurse', thread='t-2',
-            source='em-2')
+            source='em-2', task_id=SHARED_TASK)
     assert pair_blockers(a, b) == []
     res = run([a, b])
     assert res['stood_down'] is False
@@ -179,9 +185,9 @@ def test_different_recipients_stay_apart():
     assert_kept_both(run([a, b]), 'recipient_different')
     # With less shared wording and different threads the existing rules keep
     # both too; the module still names the reason.
-    a2 = act('a', UPLOAD, thread='t-1', source='em-1')
+    a2 = act('a', UPLOAD, thread='t-1', source='em-1', task_id=SHARED_TASK)
     b2 = act('b', "Upload vaccine records to the front office",
-             thread='t-2', source='em-2')
+             thread='t-2', source='em-2', task_id=SHARED_TASK)
     assert len(live([a2, b2])) == 2
     assert pair_blockers(a2, b2) == ['recipient_different']
 
@@ -230,9 +236,10 @@ def test_empty_roster_is_unverified():
 
 
 def test_different_children_stay_apart():
-    a = act('a', UPLOAD, kid='Mia', thread='t-1', source='em-1')
+    a = act('a', UPLOAD, kid='Mia', thread='t-1', source='em-1',
+            task_id=SHARED_TASK)
     b = act('b', "Upload Theo's immunization records to the school nurse",
-            kid='Theo', thread='t-1', source='em-1')
+            kid='Theo', thread='t-1', source='em-1', task_id=SHARED_TASK)
     assert len(live([a, b])) == 2        # existing rules keep per-kid twins
     assert pair_blockers(a, b) == ['child_different']
     res = run([a, b])
@@ -248,8 +255,8 @@ def test_different_children_stay_apart():
      'Upload sketch #11 form to the school nurse'),
 ])
 def test_different_numeric_identifiers_stay_apart(text_a, text_b):
-    a = act('a', text_a, thread='t-1', source='em-1')
-    b = act('b', text_b, thread='t-2', source='em-2')
+    a = act('a', text_a, thread='t-1', source='em-1', task_id=SHARED_TASK)
+    b = act('b', text_b, thread='t-2', source='em-2', task_id=SHARED_TASK)
     assert len(live([a, b])) == 1        # existing rules fold these twins
     assert pair_blockers(a, b) == ['identifier_different']
     res = run([a, b])
@@ -270,8 +277,10 @@ def test_compound_tasks_cannot_be_cross_assigned(text_a, text_b):
 
 
 def test_a_single_multi_valued_facet_still_verifies():
-    a = act('a', 'Bring the signed consent form to the school nurse')
-    b = act('b', 'Sign and bring the consent form to the school nurse')
+    a = act('a', 'Bring the signed consent form to the school nurse',
+            task_id=SHARED_TASK)
+    b = act('b', 'Sign and bring the consent form to the school nurse',
+            task_id=SHARED_TASK)
     assert pair_blockers(a, b) == []
 
 
@@ -290,8 +299,10 @@ def test_singular_versus_plural_document_stays_apart():
 
 
 def test_via_the_portal_verifies():
-    a = act('a', 'Send the consent form to the school nurse via the portal')
-    b = act('b', 'Upload the consent form to the school nurse')
+    a = act('a', 'Send the consent form to the school nurse via the portal',
+            task_id=SHARED_TASK)
+    b = act('b', 'Upload the consent form to the school nurse',
+            task_id=SHARED_TASK)
     assert pair_blockers(a, b) == []
 
 
@@ -335,15 +346,192 @@ def test_different_obligations_stay_apart():
     assert len(res['items']) == 2
 
 
+# ---------------------------------------------------------------------------
+# Document types stay distinct; no merge without a verified common task ID
+# ---------------------------------------------------------------------------
+
+MED_AUTH = "Upload the medication authorization form to the school nurse"
+MED_ADMIN = "Upload the medication administration form to the school nurse"
+
+
+def test_medication_authorization_and_administration_forms_stay_apart():
+    # No source ids, no task ids: existing rules and shadow both keep both.
+    a = act('a', MED_AUTH)
+    b = act('b', MED_ADMIN)
+    assert 'document_different' in pair_blockers(a, b)
+    res = run([a, b])
+    assert res['stood_down'] is False
+    assert len(res['items']) == 2
+    assert res['counts']['shadow_merged'] == 0
+    assert res['counts']['possible_matches_without_task_id'] == 0
+
+
+def test_medication_forms_stay_apart_on_one_thread():
+    a = act('a', MED_AUTH, thread='t-1', source='em-1')
+    b = act('b', MED_ADMIN, thread='t-1', source='em-2')
+    assert 'document_different' in pair_blockers(a, b)
+    res = run([a, b])
+    assert len(res['items']) == 2
+    assert res['counts']['shadow_merged'] == 0
+    assert res['counts']['possible_matches_without_task_id'] == 0
+
+
+def test_a_common_task_id_does_not_merge_different_medication_forms():
+    a, b = shared_pair(MED_AUTH, MED_ADMIN)
+    assert pair_blockers(a, b) == ['document_different']
+    res = run([a, b])
+    assert len(res['items']) == 2
+    assert res['counts']['shadow_merged'] == 0
+    assert res['counts']['possible_matches_without_task_id'] == 0
+
+
+def test_medication_form_is_its_own_document_too():
+    a, b = shared_pair(MED_AUTH,
+                       "Upload the medication form to the school nurse")
+    assert pair_blockers(a, b) == ['document_different']
+
+
+@pytest.mark.parametrize('doc_a,doc_b', [
+    ('health form', 'physical form'),
+    ('physical form', 'medical form'),
+    ('health form', 'medical form'),
+    ('immunization record', 'immunization certificate'),
+    ('immunization record', 'immunization card'),
+    ('permission slip', 'permission form'),
+    ('waiver', 'release form'),
+    ('emergency contact form', 'emergency card'),
+    ('consent', 'consent form'),
+    ('consent form', 'consent forms'),
+    ('registration', 'registration form'),
+    ('allergy plan', 'allergy action plan'),
+    ('medication form', 'medicine authorization form'),
+])
+def test_document_wording_is_never_collapsed(doc_a, doc_b):
+    a, b = shared_pair(f"Upload the {doc_a} to the school nurse",
+                       f"Upload the {doc_b} to the school nurse")
+    assert pair_blockers(a, b) == ['document_different']
+    res = run([a, b])
+    assert len(res['items']) == 2
+    assert res['counts']['shadow_merged'] == 0
+
+
+@pytest.mark.parametrize('doc_a,doc_b', [
+    ('tuition', 'deposit'), ('tuition', 'balance'), ('balance', 'deposit'),
+    ('invoice', 'fee'), ('payment', 'dues'),
+])
+def test_payment_wording_is_never_collapsed(doc_a, doc_b):
+    a, b = shared_pair(f"Pay the {doc_a} online to the school nurse",
+                       f"Pay the {doc_b} online to the school nurse")
+    assert 'document_different' in pair_blockers(a, b)
+    res = run([a, b])
+    assert len(res['items']) == 2
+    assert res['counts']['shadow_merged'] == 0
+
+
+def test_the_narrow_vaccine_synonym_still_verifies():
+    a, b = shared_pair("Upload vaccine records to the school nurse",
+                       "Upload immunization records to the school nurse")
+    assert pair_blockers(a, b) == []
+    c, d = shared_pair("Upload shot records to the school nurse",
+                       "Upload immunization records to the school nurse")
+    assert pair_blockers(c, d) == []
+    res = run([a, b])
+    assert res['counts']['shadow_merged'] == 1
+
+
+def test_a_matching_pair_without_task_ids_is_only_a_possible_match():
+    a = act('a', UPLOAD, thread='t-1', source='em-1')
+    b = act('b', SUBMIT, thread='t-2', source='em-2')
+    assert pair_blockers(a, b) == ['task_id_unverified']
+    res = run([a, b])
+    c = res['counts']
+    assert res['stood_down'] is False
+    assert len(res['items']) == 2
+    assert c['shadow_merged'] == 0
+    assert c['existing_kept_shadow_merges'] == 0
+    assert c['possible_matches_without_task_id'] == 1
+
+
+def test_same_thread_pair_without_task_ids_is_kept_by_the_shadow():
+    a = act('a', UPLOAD, thread='t-1', source='em-1')
+    b = act('b', SUBMIT, thread='t-1', source='em-2')
+    assert len(live([a, b])) == 1
+    res = run([a, b])
+    c = res['counts']
+    assert len(res['items']) == 2
+    assert c['existing_dropped_shadow_keeps'] == 1
+    assert c['shadow_keeps_because_task_id_unverified'] == 1
+    assert c['possible_matches_without_task_id'] == 1
+    assert c['existing_dropped_shadow_agrees'] == 0
+
+
+def test_a_task_id_on_one_side_only_is_unverified():
+    a, b = shared_pair(UPLOAD, SUBMIT)
+    b.pop('task_id')
+    assert pair_blockers(a, b) == ['task_id_unverified']
+    res = run([a, b])
+    assert len(res['items']) == 2
+    assert res['counts']['possible_matches_without_task_id'] == 1
+
+
+def test_different_task_ids_stay_apart():
+    a, b = shared_pair(UPLOAD, SUBMIT, task_id='task-other')
+    assert pair_blockers(a, b) == ['task_id_different']
+    res = run([a, b])
+    assert len(res['items']) == 2
+    assert res['counts']['shadow_merged'] == 0
+    assert res['counts']['possible_matches_without_task_id'] == 0
+    assert res['counts']['shadow_keeps_because_task_id_different'] == 1
+
+
+def test_a_common_task_id_does_not_rescue_another_blocker():
+    bring = "Bring in Mia's immunization records to the school nurse"
+    a, b = shared_pair(UPLOAD, bring)
+    assert pair_blockers(a, b) == ['delivery_different']
+    assert_kept_both(run([a, b]), 'delivery_different')
+
+
+def test_a_blank_task_id_is_no_task_id():
+    a, b = shared_pair(UPLOAD, SUBMIT, task_id='  ')
+    assert pair_blockers(a, b) == ['task_id_unverified']
+
+
+def test_possible_matches_are_counted_once_per_candidate():
+    rows = [act('a', UPLOAD, thread='t-1', source='em-1'),
+            act('b', SUBMIT, thread='t-2', source='em-2'),
+            act('c', "Submit Mia's vaccine records online to the school nurse",
+                thread='t-3', source='em-3')]
+    res = run(rows)
+    assert len(res['items']) == 3
+    assert res['counts']['possible_matches_without_task_id'] == 2
+
+
+def test_possible_matches_count_is_always_present():
+    assert 'possible_matches_without_task_id' in shadow.REASON_CODES
+    for rows in ([], [act('a', UPLOAD)], [act('a', MED_AUTH),
+                                         act('b', MED_ADMIN)]):
+        res = run(rows)
+        assert res['stood_down'] is False
+        assert res['counts']['possible_matches_without_task_id'] in (0, 1)
+    assert run([])['counts']['possible_matches_without_task_id'] == 0
+
+
+def test_document_values_never_enter_counts():
+    a, b = shared_pair(MED_AUTH, MED_ADMIN)
+    for code in run([a, b])['counts']:
+        assert code in shadow.REASON_CODES
+        assert 'medication' not in code
+
+
 def test_two_accounts_never_see_each_others_rows():
     rows_a = [act('a1', UPLOAD, thread='t-1', source='em-1',
-                  user_id='acct-a'),
+                  user_id='acct-a', task_id='task-a'),
               act('a2', SUBMIT, thread='t-2', source='em-2',
-                  user_id='acct-a')]
+                  user_id='acct-a', task_id='task-a')]
     rows_b = [act('b1', UPLOAD, thread='t-1', source='em-1',
-                  user_id='acct-b'),
+                  user_id='acct-b', task_id='task-b'),
               act('b2', SUBMIT, thread='t-2', source='em-2',
-                  user_id='acct-b')]
+                  user_id='acct-b', task_id='task-b')]
     first = run(rows_a, acct='acct-a')
     other = run(rows_b, acct='acct-b')
     again = run(rows_a, acct='acct-a')
@@ -357,47 +545,146 @@ def test_two_accounts_never_see_each_others_rows():
     assert mutable == []
 
 
-def test_one_list_mixing_two_accounts_stands_down():
-    rows = [act('a1', UPLOAD, thread='t-1', source='em-1', user_id='acct-a'),
-            act('b1', SUBMIT, thread='t-2', source='em-2', user_id='acct-b')]
-    res = run(rows, acct='acct-a')
+def _spy_qualify(monkeypatch):
+    calls = []
+    real = shadow._live_qualify
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shadow, '_live_qualify', spy)
+    return calls
+
+
+def _mia_rows():
+    return [act('a1', UPLOAD, thread='t-1', source='em-1', user_id='acct-a',
+                task_id='task-a'),
+            act('a2', SUBMIT, thread='t-2', source='em-2', user_id='acct-a',
+                task_id='task-a')]
+
+
+def _theo_rows():
+    text = "Upload Theo's immunization records to the school nurse"
+    return [act('b1', text, kid='Theo', thread='t-3', source='em-3',
+                user_id='acct-b', task_id='task-b')]
+
+
+def _assert_nothing_handed_back(res, code, existing=None):
     assert res['stood_down'] is True
-    assert res['counts'] == {'stood_down_mixed_accounts': 1}
-    assert res['items'] == live(rows)
+    assert res['counts'] == {code: 1}
+    assert res['items'] == []
+    if existing is not None:
+        assert res['items'] is not existing
 
 
-def test_mixed_accounts_hand_back_the_callers_own_items():
-    rows = [act('a1', UPLOAD, thread='t-1', source='em-1', user_id='acct-a'),
-            act('b1', SUBMIT, thread='t-2', source='em-2', user_id='acct-b')]
+def test_one_list_mixing_two_accounts_hands_back_nothing():
+    rows = _mia_rows() + _theo_rows()
+    res = run(rows, acct='acct-a')
+    _assert_nothing_handed_back(res, 'stood_down_mixed_accounts')
     existing = live(rows)
+    assert existing
     res = run(rows, acct='acct-a', existing=existing)
-    assert res['items'] is existing
+    _assert_nothing_handed_back(res, 'stood_down_mixed_accounts', existing)
 
 
-def test_rows_without_an_account_stamp_are_unverified():
+def test_a_foreign_event_row_stands_down():
+    events = [evt('e1', 'Pajama Day', kid='Theo', user_id='acct-b')]
+    res = run(_mia_rows(), events=events, acct='acct-a')
+    _assert_nothing_handed_back(res, 'stood_down_mixed_accounts')
+
+
+@pytest.mark.parametrize('stamp', ['absent', 'blank'])
+def test_unstamped_action_rows_hand_back_nothing(stamp):
     a, b = shared_pair(UPLOAD, SUBMIT)
-    a.pop('user_id')
+    for row in (a, b):
+        if stamp == 'absent':
+            row.pop('user_id')
+        else:
+            row['user_id'] = '  '
+    res = run([a, b])
+    _assert_nothing_handed_back(res, 'stood_down_missing_account')
+    existing = live([a, b])
+    res = run([a, b], existing=existing)
+    _assert_nothing_handed_back(res, 'stood_down_missing_account', existing)
+
+
+def test_one_unstamped_row_among_stamped_rows_stands_down():
+    a, b = shared_pair(UPLOAD, SUBMIT)
     b.pop('user_id')
-    assert_kept_both(run([a, b]), 'account_unverified')
+    res = run([a, b])
+    _assert_nothing_handed_back(res, 'stood_down_missing_account')
 
 
-def test_blank_user_id_is_unverified():
-    a, b = shared_pair(UPLOAD, SUBMIT, user_id='  ')
-    assert_kept_both(run([a, b]), 'account_unverified')
+@pytest.mark.parametrize('stamp', ['absent', 'blank'])
+def test_an_unstamped_event_row_stands_down(stamp):
+    event = evt('e1', 'Pajama Day', kid='Theo', thread='t-4', source='em-4',
+                user_id=None if stamp == 'absent' else '')
+    rows = _mia_rows()
+    res = run(rows, events=[event], acct='acct-a')
+    _assert_nothing_handed_back(res, 'stood_down_missing_account')
+    existing = live(rows, [event])
+    res = run(rows, events=[event], acct='acct-a', existing=existing)
+    _assert_nothing_handed_back(res, 'stood_down_missing_account', existing)
+
+
+def test_a_foreign_row_beats_an_unstamped_row():
+    rows = _mia_rows() + _theo_rows()
+    rows.append(act('c1', SUBMIT, thread='t-9', source='em-9', user_id=None))
+    res = run(rows, acct='acct-a')
+    _assert_nothing_handed_back(res, 'stood_down_mixed_accounts')
+
+
+def test_a_child_row_stamped_for_another_account_stands_down():
+    kids = copy.deepcopy(CHILDREN)
+    kids[1]['user_id'] = 'acct-b'
+    res = run(_mia_rows(), children=kids, acct='acct-a')
+    _assert_nothing_handed_back(res, 'stood_down_mixed_accounts')
+
+
+def test_child_rows_without_a_stamp_or_with_ours_are_fine():
+    kids = copy.deepcopy(CHILDREN)
+    kids[0]['user_id'] = 'acct-a'
+    res = run(_mia_rows(), children=kids, acct='acct-a')
+    assert res['stood_down'] is False
+    assert res['counts']['shadow_merged'] == 1
 
 
 @pytest.mark.parametrize('account_id', ['', '   ', None])
-def test_blank_account_id_stands_down(account_id):
+def test_blank_account_id_hands_back_nothing(account_id):
     a, b = shared_pair(UPLOAD, SUBMIT)
     res = shadow.shadow_compare(account_id, [], [a, b], LAST, CHILDREN)
-    assert res['stood_down'] is True
-    assert res['counts'] == {'stood_down_no_account': 1}
-    assert res['items'] == live([a, b])
+    _assert_nothing_handed_back(res, 'stood_down_no_account')
     existing = live([a, b])
     res = shadow.shadow_compare(account_id, [], [a, b], LAST, CHILDREN,
                                 existing)
-    assert res['counts'] == {'stood_down_no_account': 1}
-    assert res['items'] is existing
+    _assert_nothing_handed_back(res, 'stood_down_no_account', existing)
+
+
+def test_the_live_qualifier_is_never_asked_before_ownership_is_proven(
+        monkeypatch):
+    calls = _spy_qualify(monkeypatch)
+    mixed = _mia_rows() + _theo_rows()
+    unstamped = [act('a', UPLOAD, user_id=None)]
+    shadow.shadow_compare('acct-a', [], mixed, LAST, CHILDREN, live(mixed))
+    shadow.shadow_compare('acct-a', [], unstamped, LAST, CHILDREN)
+    shadow.shadow_compare('', [], _mia_rows(), LAST, CHILDREN)
+    shadow.shadow_compare(None, [], _mia_rows(), LAST, CHILDREN)
+    kids = copy.deepcopy(CHILDREN)
+    kids[0]['user_id'] = 'acct-b'
+    shadow.shadow_compare('acct-a', [], _mia_rows(), LAST, kids)
+    assert calls == []
+    shadow.shadow_compare('acct-a', [], _mia_rows(), LAST, CHILDREN)
+    assert calls
+
+
+def test_pair_level_account_check_still_blocks_an_unstamped_row():
+    a, b = shared_pair(UPLOAD, SUBMIT)
+    a.pop('user_id')
+    assert 'account_unverified' in pair_blockers(a, b)
+    b2 = act('b2', SUBMIT, task_id=SHARED_TASK, user_id='acct-other')
+    assert 'account_unverified' in pair_blockers(
+        act('a2', UPLOAD, task_id=SHARED_TASK), b2)
 
 
 def test_an_action_and_an_event_about_one_thing_both_stay():
@@ -536,7 +823,7 @@ def test_empty_input_is_a_clean_success():
     assert res['counts']['candidates_before_existing_rules'] == 0
 
 
-def test_baseline_mismatch_stands_down_with_the_callers_object():
+def test_baseline_mismatch_hands_back_the_existing_rules_own_answer():
     rows = [act('a', UPLOAD, thread='t-1', source='em-1')]
     wrong = [{'kind': 'form_due', 'priority': 0, 'text': 'Something else',
               'kid': 'Mia', 'key': 'a', 'source': 'em-1', 'thread': 't-1',
@@ -544,7 +831,8 @@ def test_baseline_mismatch_stands_down_with_the_callers_object():
     res = run(rows, existing=wrong)
     assert res['stood_down'] is True
     assert res['counts'] == {'stood_down_baseline_mismatch': 1}
-    assert res['items'] is wrong
+    assert res['items'] == live(rows)
+    assert res['items'] is not wrong
 
 
 def test_matching_existing_items_may_carry_a_program_key():
@@ -565,6 +853,8 @@ def _scenarios():
           act('b', SUBMIT, thread='t-2', source='em-2')]
     mixed = [act('a', UPLOAD, thread='t-1', source='em-1', user_id='acct-a'),
              act('b', SUBMIT, thread='t-2', source='em-2', user_id='acct-b')]
+    unstamped = [act('a', UPLOAD, thread='t-1', source='em-1',
+                     user_id=None)]
     events = [evt('e1', 'Pajama Day', kid='Theo', thread='t-3',
                   source='em-3')]
     wrong = [{'kind': 'form_due', 'priority': 0, 'text': 'Other',
@@ -579,6 +869,8 @@ def _scenarios():
                             existing=live(ok, events))),
         ('mixed', dict(acct='acct-a', actions=mixed, events=[],
                        existing=live(mixed))),
+        ('unstamped', dict(acct=ACCT, actions=unstamped, events=[],
+                           existing=live(unstamped))),
         ('mismatch', dict(acct=ACCT, actions=ok, events=events,
                           existing=wrong)),
     ]
@@ -752,8 +1044,12 @@ def test_forced_error_in_any_stage_stands_down(stage, monkeypatch):
     res = shadow.shadow_compare(ACCT, [], rows, LAST, CHILDREN, existing)
     assert res['stood_down'] is True
     assert res['counts'] == {'stood_down_error': 1}
-    assert res['items'] is existing
-    assert res['items'] == live(rows)
+    if stage == '_live_qualify':
+        # The baseline is not proven yet, so nothing is handed back.
+        assert res['items'] == []
+    else:
+        assert res['items'] is existing
+        assert res['items'] == live(rows)
 
 
 @pytest.mark.parametrize('stage', [
@@ -805,7 +1101,8 @@ def test_garbage_existing_items_never_raise():
     res = shadow.shadow_compare(ACCT, [], [act('a', UPLOAD)], LAST,
                                 CHILDREN, 'not a list')
     assert res['stood_down'] is True
-    assert res['items'] == 'not a list'
+    assert res['counts'] == {'stood_down_error': 1}
+    assert res['items'] == []
 
 
 # ---------------------------------------------------------------------------
@@ -881,13 +1178,16 @@ def test_long_item_is_truncated_before_the_signature():
 
 
 @pytest.mark.parametrize('name', ['first_ever', 'long', 'multi'])
-def test_text_built_from_stand_down_items_equals_the_live_text(name):
+def test_text_built_from_stand_down_items_equals_the_live_text(
+        name, monkeypatch):
     events, actions, first_ever = _scenario_rows(name)
     existing = sms_moments.qualify_items(copy.deepcopy(events),
                                          copy.deepcopy(actions), LAST)
-    res = shadow.shadow_compare('', events, actions, LAST, CHILDREN,
+    _boom(monkeypatch, '_facets')
+    res = shadow.shadow_compare(ACCT, events, actions, LAST, CHILDREN,
                                 existing)
     assert res['stood_down'] is True
+    assert res['counts'] == {'stood_down_error': 1}
     assert res['items'] is existing
     items = copy.deepcopy(res['items'])
     sms_moments.attach_programs(items, CHILDREN)
