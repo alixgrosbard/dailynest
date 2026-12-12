@@ -11,6 +11,7 @@ founder outbox with only the email provider replaced, because the job reads
 the stored row to learn what became of an email.
 """
 
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -60,6 +61,11 @@ class FakeClient:
         if page_id in self.save_fail:
             raise RuntimeError('Notion said no')
         self.updates.append((page_id, updates))
+        for board in self.boards.values():
+            for stored in board:
+                if stored['id'] == page_id:
+                    for name, (_type, value) in updates.items():
+                        stored['properties'][name] = value
 
     def update_page_content(self, page_id, text):
         pass
@@ -358,21 +364,6 @@ def test_an_email_the_outbox_gave_up_on_is_held_and_not_resent(
     assert second['held'] and second['emailed'] is False
 
 
-def test_a_card_whose_tool_changed_is_news(client, outbox, github):
-    def stale(who):
-        return row('c1', {'Column': 'Test', 'Where it is': 'Live',
-                          "Who's on it": who}, 'Tool card', days=25)
-
-    client.boards[bt.CURSOR_TASKS_DB] = [stale('Codex')]
-    run(0)
-    run(1)
-    assert len(outbox.sent) == 1
-    client.boards[bt.CURSOR_TASKS_DB] = [stale('Cursor')]
-    run(2)
-    assert len(outbox.sent) == 2
-    assert 'says Cursor is on it' in outbox.sent[1][1]
-
-
 def test_a_waiting_card_whose_closed_pr_changed_is_news(
         client, outbox, github):
     def waiting(pr_number):
@@ -600,21 +591,47 @@ def test_a_changed_open_pr_is_news_and_so_is_a_closed_one(
     assert 'PR 493 was closed' in provider.calls[2]['text_body']
 
 
-def test_a_stale_tool_cards_changed_pr_is_news(client, provider, github):
-    def stale(number):
-        return row('c1', {'Column': 'Test', 'Where it is': 'Live',
-                          "Who's on it": 'Codex', 'Link': LINK(number)},
-                   'Tool card', days=25)
+def stale_tool(who, number=None, title='Tool card'):
+    props = {'Column': 'Test', 'Where it is': 'Live', "Who's on it": who}
+    if number:
+        props['Link'] = LINK(number)
+    return row('c2', props, title, days=25)
 
-    client.boards[bt.CURSOR_TASKS_DB] = [stale(495)]
+
+def test_a_stale_tool_card_is_owner_work_and_never_an_email(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [stale_tool('Codex', 495)]
     run(0)
+    client.boards[bt.CURSOR_TASKS_DB] = [stale_tool('Cursor', 495)]
     run(1)
+    client.boards[bt.CURSOR_TASKS_DB] = [stale_tool('Cursor', 496)]
+    last = run(2)
+    assert provider.calls == []
+    assert last['emailed'] is False and last['outbox']['status'] is None
+    assert last['cards']['flags'] == [] and last['pending'] == []
+    assert saved('cards')['decisions'] == {}
+    assert 'c2' not in json.dumps(bt.read_state())
+
+    view = bt.inventory_view(client, now=night(2))
+    [item] = view['inventory']['owner_work']['items']
+    assert item == ('Tool card: says Cursor is on it, but nothing has '
+                    'changed in 27 days (PR 496 is open)')
+    assert [w['id'] for w in view['cards']['owner_work']] == ['c2']
+    assert view['inventory']['subject'] is None
+
+
+def test_a_stale_tool_card_beside_a_waiting_card_sends_only_the_waiting_one(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [
+        stale_tool('Codex'), waiting_card('c1', 'Waiting card')]
+    result = run(0)
     assert len(provider.calls) == 1
-    assert reported('cards') == ['c1|tool_stale|Codex|495']
-    client.boards[bt.CURSOR_TASKS_DB] = [stale(496)]
-    run(2)
-    assert len(provider.calls) == 2
-    assert reported('cards') == ['c1|tool_stale|Codex|496']
+    assert provider.calls[0]['subject'] == (
+        '[DailyNest] Board tidy: fixed 0, 1 for you')
+    body = provider.calls[0]['text_body']
+    assert 'Waiting card' in body and 'Tool card' not in body
+    assert result['emailed'] is True
+    assert list(saved('cards')['decisions']) == ['c1|waiting_long']
 
 
 def test_a_queued_email_is_pending_and_the_retry_job_delivers_it(
@@ -667,39 +684,6 @@ def test_an_email_the_outbox_stopped_retrying_is_held_not_resent(
     assert len({c['idempotency_key'] for c in provider.calls}) == 1
 
 
-def test_a_person_can_say_resend_for_a_held_item(client, provider, github):
-    key, _ = held_by_expiry(client, provider)
-    provider.mode = 'ok'
-    out = bt.reconcile_held('resend')
-    assert out['ok'] and out['how'] == 'resend' and len(out['settled']) == 1
-    run(2)
-    assert len(provider.calls) == 3
-    new_key = saved('cards')['decisions']['c1|waiting_long']['via']
-    assert new_key != key
-    assert status_of('cards', 'c1|waiting_long') == 'reported'
-    assert stored_row(new_key)['send_status'] == 'sent'
-
-
-def test_a_person_can_say_delivered_for_a_held_item(client, provider, github):
-    key, _ = held_by_expiry(client, provider)
-    provider.mode = 'ok'
-    assert bt.reconcile_held('delivered', via='someone-elses')['settled'] == []
-    assert status_of('cards', 'c1|waiting_long') == 'held'
-    assert bt.reconcile_held('delivered', via=key)['settled']
-    assert status_of('cards', 'c1|waiting_long') == 'reported'
-    run(2)
-    assert len(provider.calls) == 2
-
-
-def test_an_unknown_answer_about_held_items_changes_nothing(
-        client, provider, github):
-    held_by_expiry(client, provider)
-    before = bt.read_state()
-    out = bt.reconcile_held('maybe')
-    assert out['ok'] is False
-    assert bt.read_state() == before
-
-
 def test_an_email_the_outbox_stored_before_the_call_raised_is_not_resent(
         client, provider, github, monkeypatch):
     real = notifications.send_alert_email
@@ -730,12 +714,25 @@ def old_body(*lines):
               'card.\n')
 
 
+def partial_old_body(*lines, unread='Cursor Tasks: Could not find database'):
+    """An old-format email that said it could not read a board."""
+    return (f"Couldn't check everything: could not read {unread}\n"
+            'Fix: open it in Notion, the ... menu, Connections, and add the '
+            'DailyNest integration.\n\n' + old_body(*lines))
+
+
+def seed_old_email(day, body):
+    """One old-format email the provider took, on the given day."""
+    stamp = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+    out = notifications.send_alert_email(
+        OLD_SUBJECT, body, kind='report', incident_key=f'board-tidy:{day}',
+        now=stamp + timedelta(hours=8))
+    assert out['status'] == 'submitted'
+
+
 def seed_old_report(*lines):
     """An old-format email the provider took, and the old-format state."""
-    out = notifications.send_alert_email(
-        OLD_SUBJECT, old_body(*lines), kind='report',
-        incident_key='board-tidy:2026-09-25', now=night(-1))
-    assert out['status'] == 'submitted'
+    seed_old_email('2026-09-25', old_body(*lines))
     bt.write_state({'last_run_day': '2026-09-25', 'last_flags': 'abc'})
 
 
@@ -758,6 +755,9 @@ def test_decisions_in_the_last_old_email_stay_quiet(client, provider, github):
     assert reported('cards') == ['c1|waiting_long']
     assert reported('roadmap') == ['r1|done_not_shipped|In progress']
     assert len(result['migration']['matched']) == 2
+    assert result['migration']['last_complete_read'] == {
+        part: {'incident_key': 'board-tidy:2026-09-25', 'day': '2026-09-25'}
+        for part in ('cards', 'roadmap')}
     assert 'last_flags' not in bt.read_state()
     run(1)
     assert len(provider.calls) == 1
@@ -809,7 +809,7 @@ def test_no_old_email_to_match_holds_everything_open(
     result = run(0)
     assert provider.calls == []
     assert result['emailed'] is False
-    assert {h['reason'] for h in result['held']} == {'no_last_report'}
+    assert {h['reason'] for h in result['held']} == {'no_complete_read'}
     assert len(result['held']) == 2
 
 
@@ -858,3 +858,185 @@ def test_the_inventory_shows_the_migration_plan_and_writes_nothing(
         'Twin: waiting on you for 40 days'] * 2
     assert bt.read_state() == before
     assert len(provider.calls) == 1
+
+
+def test_a_complete_email_then_a_partial_one_then_recovery_sends_only_what_is_new(
+        client, provider, github):
+    seed_old_email('2026-09-24', old_body(STALE))
+    seed_old_email('2026-09-25', partial_old_body(OLD_ROADMAP))
+    bt.write_state({'last_run_day': '2026-09-25', 'last_flags': 'abc'})
+    open_both(client)
+    client.boards[bt.CURSOR_TASKS_DB].append(
+        waiting_card('c3', title='Brand new card'))
+    result = run(0)
+    assert len(provider.calls) == 3                 # two seeded + one new
+    body = provider.calls[2]['text_body']
+    assert 'Brand new card' in body
+    assert 'Stale waiting card' not in body and 'Old roadmap' not in body
+    assert result['migration']['last_complete_read'] == {
+        'cards': {'incident_key': 'board-tidy:2026-09-24',
+                  'day': '2026-09-24'},
+        'roadmap': {'incident_key': 'board-tidy:2026-09-25',
+                    'day': '2026-09-25'}}
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    run(1)
+    assert len(provider.calls) == 3
+
+
+def test_recovery_that_comes_later_tells_only_what_is_new(
+        client, provider, github):
+    seed_old_email('2026-09-24', old_body(STALE))
+    seed_old_email('2026-09-25', partial_old_body(OLD_ROADMAP))
+    bt.write_state({'last_run_day': '2026-09-25', 'last_flags': 'abc'})
+    open_both(client)
+    client.fail[bt.CURSOR_TASKS_DB] = not_shared('Could not find, id 999')
+    first = run(0)
+    assert len(provider.calls) == 2                 # the old email told it
+    assert first['emailed'] is False
+    assert saved('cards')['failure']['status'] == 'reported'
+
+    del client.fail[bt.CURSOR_TASKS_DB]
+    client.boards[bt.CURSOR_TASKS_DB].append(
+        waiting_card('c3', title='Brand new card'))
+    run(1)
+    assert len(provider.calls) == 3
+    body = provider.calls[2]['text_body']
+    assert 'Brand new card' in body and 'Stale waiting card' not in body
+    assert 'last_flags' not in bt.read_state()
+
+
+def test_when_no_old_email_ever_read_the_board_everything_open_is_held(
+        client, provider, github):
+    seed_old_email('2026-09-25', partial_old_body(OLD_ROADMAP))
+    bt.write_state({'last_run_day': '2026-09-25', 'last_flags': 'abc'})
+    open_both(client)
+    client.fail[bt.CURSOR_TASKS_DB] = not_shared()
+    run(0)
+    assert len(provider.calls) == 1
+
+    del client.fail[bt.CURSOR_TASKS_DB]
+    back = run(1)
+    assert len(provider.calls) == 1
+    assert back['emailed'] is False
+    assert [(h['key'], h['reason']) for h in back['held']] == [
+        ('c1|waiting_long', 'no_complete_read')]
+    assert reported('roadmap') == ['r1|done_not_shipped|In progress']
+    run(2)
+    assert len(provider.calls) == 1
+
+
+# ------------------------------------------ a fix is told until confirmed ---
+# A confirmed fix is an event. Once made, nothing on the board says it still
+# has to be told, so the report of it is kept as a receipt until the outbox
+# confirms the email, and the Notion edit is never made twice.
+
+def fixable(client):
+    client.boards[bt.CURSOR_TASKS_DB] = [row(
+        'c7', {'Column': 'Merge', 'Where it is': 'Not merged — tested',
+               "Who's on it": 'Cursor', 'Link': LINK(495)},
+        'Merged but stuck', days=1)]
+
+
+def edits_to(client, page_id):
+    return [u for u in client.updates if u[0] == page_id]
+
+
+def receipts():
+    return bt.read_state().get('receipts') or []
+
+
+def test_a_fix_report_the_outbox_rejected_goes_out_with_the_next_email(
+        client, provider, github, monkeypatch):
+    from database import Database
+
+    def broken(self, *args, **kwargs):
+        raise RuntimeError('db unavailable')
+
+    fixable(client)
+    with monkeypatch.context() as patch:
+        patch.setattr(Database, 'insert_lifecycle_send_if_absent', broken)
+        first = run(0)
+    assert first['emailed'] is False and provider.calls == []
+    [receipt] = receipts()
+    assert receipt['status'] == 'new'
+    assert [f['id'] for f in receipt['fixes']] == ['c7']
+    assert len(edits_to(client, 'c7')) == 1
+
+    second = run(1)
+    assert second['emailed'] is True and len(provider.calls) == 1
+    body = provider.calls[0]['text_body']
+    assert 'Merged but stuck' in body and '(fixed Sep 26)' in body
+    assert provider.calls[0]['subject'] == (
+        '[DailyNest] Board tidy: fixed 1, 0 for you')
+    assert receipts() == []
+    assert len(edits_to(client, 'c7')) == 1
+
+    run(2)
+    assert len(provider.calls) == 1 and len(edits_to(client, 'c7')) == 1
+
+
+def test_a_fix_report_the_outbox_queued_is_pending_until_it_is_sent(
+        client, provider, github):
+    fixable(client)
+    provider.mode = 'down'
+    first = run(0)
+    assert first['outbox']['status'] == 'queued'
+    [receipt] = receipts()
+    assert receipt['status'] == 'pending'
+    assert receipt['via'] == first['outbox']['incident_key']
+    [item] = [p for p in first['pending'] if p['key'] == 'fixed']
+    assert item['id'] == 'c7' and item['via'] == receipt['via']
+    assert item['since'] == '2026-09-26'
+
+    provider.mode = 'ok'
+    assert retry(hours_after_night_zero=1)['submitted'] == 1
+    assert len(provider.calls) == 2
+    second = run(1)
+    assert len(provider.calls) == 2
+    assert receipts() == [] and second['pending'] == []
+    assert len(edits_to(client, 'c7')) == 1
+
+
+def held_receipt(client, provider):
+    """Night 0's fix report is queued, never delivered, and past the point
+    the outbox will still send it by night 1."""
+    fixable(client)
+    provider.mode = 'down'
+    key = run(0)['outbox']['incident_key']
+    retry(hours_after_night_zero=12)
+    return key, run(1)
+
+
+def test_a_fix_report_the_outbox_gave_up_on_is_held_and_never_resent(
+        client, provider, github):
+    key, held = held_receipt(client, provider)
+    assert len(provider.calls) == 2                 # night 0 + the 12h retry
+    [receipt] = receipts()
+    assert receipt['status'] == 'held'
+    assert receipt['reason'] == 'outbox_needs_attention'
+    [item] = [h for h in held['held'] if h['key'] == 'fixed']
+    assert item['id'] == 'c7' and item['via'] == key
+    assert item['reason'] == 'outbox_needs_attention'
+    assert held['emailed'] is False
+
+    provider.mode = 'ok'
+    run(2)
+    retry(days=2)
+    run(3)
+    assert len(provider.calls) == 2
+    assert len({c['idempotency_key'] for c in provider.calls}) == 1
+    assert len(edits_to(client, 'c7')) == 1
+    assert receipts()[0]['status'] == 'held'
+
+
+def test_a_held_fix_report_is_forgotten_after_thirty_days_without_a_resend(
+        client, provider, github):
+    held_receipt(client, provider)
+    provider.mode = 'ok'
+    run(30)
+    assert [r['status'] for r in receipts()] == ['held']
+    last = run(31)
+    assert receipts() == [] and last['held'] == []
+    assert last['emailed'] is False
+    assert len(provider.calls) == 2
+    assert len(edits_to(client, 'c7')) == 1

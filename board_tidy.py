@@ -45,11 +45,14 @@ Every changed card gets one appended line saying what changed and why.
 WHAT IT ONLY REPORTS
 
 Anything that is a judgement a person should make: a card waiting on the
-founder for a month, a tool that says it is on a card nobody has touched
-in three weeks, a card waiting on the founder whose PR already merged, a
-Roadmap row ticked Done that is not Shipped or Killed. Those go in the
-email, not on the board. (Since 2026-10-12 the Roadmap is only the list of
-projects for later, so a quiet Roadmap row is normal and is not reported.)
+founder for a month, a card waiting on the founder whose PR already merged
+or closed, a Roadmap row ticked Done that is not Shipped or Killed. Those
+go in the email, not on the board. (Since 2026-10-12 the Roadmap is only
+the list of projects for later, so a quiet Roadmap row is normal and is not
+reported.) A tool that says it is on a card nobody has touched in three
+weeks is work for whoever holds the card, not a decision for the founder:
+it is listed in the `/admin/board-tidy` inventory only and is never
+emailed, counted or remembered.
 
 It never writes a Production Log row (production_log_audit.py already
 names live days with no row, and only a person can write the row's
@@ -64,22 +67,31 @@ Once a night at 08:10 UTC (4:10am ET), inside the quiet window and clear
 of the 07:15-07:50 backup. It is Notion and GitHub HTTP only -- no model
 call, no Gmail -- so it costs seconds. It emails the founder only when it
 fixed a card, when a decision or a failed save is new or has really changed
-(a different linked PR, tool or status; never just one day older or a
-renamed card), or when a board is newly unreadable. Each decision is told
-once. An email the outbox only queued stays "pending" and the outbox retry
-job owns it; the next night asks the outbox what became of it. An email the
-outbox gave up on is held for a person and is never resent by itself
-(`/admin/board-tidy?key=...&reconcile=delivered` or `&reconcile=resend`
-is that person's answer). The first
-nights after the format change match what is open against the last
-old-format email instead of sending it all again, and hold look-alikes for
+(a different linked PR or status; never just one day older or a renamed
+card), or when a board is newly unreadable. Each decision is told once.
+A fix is an event, not a state: once made, nothing on the board says it
+still has to be told. So a fix is kept as a receipt until an email that
+reports it is confirmed. A fix report the outbox did not take goes out with
+the next email (the Notion edit is never made twice; the receipt is only a
+record); one the outbox queued stays pending; one it gave up on is held,
+and a held receipt is dropped after 30 days so the list cannot grow.
+An email the outbox only queued stays "pending" and the outbox retry job
+owns it; the next night asks the outbox what became of it. An email the
+outbox gave up on is held for a person and is never resent by the job;
+there is no in-app action that resends or clears a held item. The first
+nights after the format change match what is open against the old-format
+emails instead of sending it all again: each board is matched against the
+newest old email that actually read that board (an email that said it could
+not read a board proves nothing about it), and look-alikes are held for
 review. Each board's decisions and read failure are remembered separately,
 a board that could not be read keeps its remembered list, and resolved
 decisions are forgotten after a successful read even with no email.
 
 Kill switch `BOARD_TIDY_ENABLED` (unset = ON). `/admin/board-tidy` is a
-read-only inventory of everything open (not the next email); `&execute=1`
-runs the job now.
+read-only inventory of everything open (not the next email), including the
+stale tool assignments. It writes nothing: it does not even carry the old
+on-disk state file into the database (the nightly run does that).
+`&execute=1` runs the job now.
 
 SUNSET: permanent kill switch. Keep it so a bad tidy can be stopped from
 the Render dashboard without a deploy.
@@ -111,6 +123,9 @@ STALE_DAYS = 14
 TOOL_STALE_DAYS = 21
 WAITING_DAYS = 30
 
+# A flag of one of these kinds is for whoever holds the card, not a decision
+# for the founder: it is listed in the inventory and never emailed.
+OWNER_KINDS = frozenset({'tool_stale'})
 
 DEFAULT_MAX_WRITES = 40
 STATE_FILENAME = 'board_tidy_state.json'
@@ -492,6 +507,12 @@ def _flag_entry(row, name, flag):
                                 flag)}
 
 
+def _file_flag(board, entry):
+    """A decision for the founder, or work for whoever holds the card."""
+    key = 'owner_work' if entry['kind'] in OWNER_KINDS else 'flags'
+    board[key].append(entry)
+
+
 def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
          max_writes=DEFAULT_MAX_WRITES):
     """Read both boards, fix what the rules prove, report the rest.
@@ -505,8 +526,9 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
     deployed = (bs.deployed_commit() if deployed is None else deployed) or ''
 
     def _board():
-        return {'checked': 0, 'changed': [], 'flags': [], 'read': True,
-                'error': None, 'error_kind': None, 'unsure': []}
+        return {'checked': 0, 'changed': [], 'flags': [], 'owner_work': [],
+                'read': True, 'error': None, 'error_kind': None,
+                'unsure': []}
 
     result = {
         'ok': True, 'reason': None, 'write': bool(write), 'capped': False,
@@ -540,7 +562,7 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
             result['cards']['unsure'].append(
                 card.get('id') or card.get('url') or name)
         if flag:
-            result['cards']['flags'].append(_flag_entry(card, name, flag))
+            _file_flag(result['cards'], _flag_entry(card, name, flag))
         if change:
             writes, capped = _apply(client, card, change, today, write,
                                     writes, max_writes,
@@ -558,7 +580,7 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
         result['roadmap']['checked'] += 1
         change, flag = decide_roadmap(props, row.get('last_edited_time'), now)
         if flag:
-            result['roadmap']['flags'].append(_flag_entry(row, name, flag))
+            _file_flag(result['roadmap'], _flag_entry(row, name, flag))
         if change:
             writes, capped = _apply(client, row, change, today, write,
                                     writes, max_writes,
@@ -644,6 +666,71 @@ def _first_occurrence(state):
     return n if _is_int(n) and n >= 1 else 1
 
 
+RECEIPT_KEEP_DAYS = 30
+RECEIPT_STATUSES = (NEW, PENDING, HELD)
+_BOARD_LABELS = dict(BOARDS)
+
+
+def _saved_fix(value):
+    """One remembered fix, or None when it is too damaged to tell anyone."""
+    if not isinstance(value, dict):
+        return None
+    board = value.get('board')
+    page = str(value.get('id') or '')
+    name = str(value.get('name') or '')
+    if board not in _BOARD_LABELS or not page or not name:
+        return None
+    noted = value.get('noted')
+    return {'board': board, 'id': page, 'name': name,
+            'why': str(value.get('why') or ''),
+            'set': copy.deepcopy(_as_dict(value.get('set'))),
+            'occ': value['occ'] if _is_int(value.get('occ')) else 0,
+            'noted': noted if isinstance(noted, bool) else None,
+            'day': str(value.get('day') or '')}
+
+
+def _saved_receipts(state):
+    """The remembered reports of completed edits, tolerant of anything
+    malformed: a bad item is dropped, never raised."""
+    raw = _as_dict(state).get('receipts')
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get('status') not in (
+                RECEIPT_STATUSES):
+            continue
+        listed = item.get('fixes')
+        fixes = [f for f in map(_saved_fix, listed if isinstance(
+            listed, list) else []) if f]
+        if not fixes:
+            continue
+        receipt = {'via': str(item.get('via') or ''),
+                   'day': str(item.get('day') or ''),
+                   'status': item['status'], 'fixes': fixes}
+        if item['status'] == HELD and item.get('reason'):
+            receipt['reason'] = str(item['reason'])
+        out.append(receipt)
+    return out
+
+
+def _too_old(day, today):
+    """True when `day` is more than RECEIPT_KEEP_DAYS before `today`. A date
+    that cannot be read is never too old: it is kept, not guessed at."""
+    try:
+        then = datetime.strptime(str(day)[:10], '%Y-%m-%d')
+        now = datetime.strptime(str(today)[:10], '%Y-%m-%d')
+    except ValueError:
+        return False
+    return (now - then).days > RECEIPT_KEEP_DAYS
+
+
+def _fix_record(c):
+    return {'board': c['board'], 'id': _page_id(c), 'name': c.get('name'),
+            'why': c.get('why'), 'set': copy.deepcopy(c.get('set') or {}),
+            'occ': c['occ'],
+            'noted': c['noted'] if isinstance(c.get('noted'), bool) else None,
+            'day': c['day']}
+
+
 def plan_report(result, state=None, today=''):
     """What tonight's email should say and what to remember. Pure, no I/O.
 
@@ -662,6 +749,22 @@ def plan_report(result, state=None, today=''):
 
     plan = {'fixed': [], 'unsaved': [], 'new_flags': [], 'new_failures': [],
             'old_failures': [], 'boards': {}, 'refs': [], 'identities': []}
+
+    # A fix whose report the outbox did not take comes first: it is old news
+    # to the board and still news to the founder. Its Notion edit is never
+    # made again; this is only the record of it.
+    receipts = _saved_receipts(state)
+    for receipt in receipts:
+        if receipt['status'] != NEW:
+            continue
+        for fix in receipt['fixes']:
+            plan['fixed'].append(dict(copy.deepcopy(fix), late=fix['day']))
+            plan['identities'].append(
+                f"{fix['board']}|fixed|{fix['id']}|{_sets_of(fix)}|{fix['occ']}")
+    plan['receipts'] = [copy.deepcopy(r) for r in receipts
+                        if r['status'] == PENDING or (
+                            r['status'] == HELD
+                            and not _too_old(r['day'], today))]
     for part, board in BOARDS:
         info = _as_dict(result.get(part))
         saved = _saved_board(state, part)
@@ -734,7 +837,7 @@ def plan_report(result, state=None, today=''):
 
         for c in fixes:
             occ = take()
-            plan['fixed'].append(dict(c, occ=occ))
+            plan['fixed'].append(dict(c, occ=occ, board=part, day=today))
             plan['identities'].append(
                 f'{part}|fixed|{_page_id(c)}|{_sets_of(c)}|{occ}')
 
@@ -744,9 +847,22 @@ def plan_report(result, state=None, today=''):
         remembered.update(fresh)
         plan['boards'][part] = {'decisions': remembered}
 
+    plan['fix_records'] = [_fix_record(c) for c in plan['fixed']]
     plan['identities'].sort()
     plan['next_occurrence'] = counter[0]
     return plan
+
+
+def remember_receipts(plan, status, via, today, reason=None):
+    """The receipts to save once tonight's email had this outcome."""
+    out = copy.deepcopy(plan['receipts'])
+    if status != REPORTED and plan['fix_records']:
+        receipt = {'via': via, 'day': today, 'status': status,
+                   'fixes': copy.deepcopy(plan['fix_records'])}
+        if status == HELD and reason:
+            receipt['reason'] = reason
+        out.append(receipt)
+    return out
 
 
 def remember(plan, status, via=None, reason=None):
@@ -808,7 +924,8 @@ def build_email(result, plan=None):
         for c in plan['fixed']:
             note = (' (the change saved, but I could not leave a note on '
                     'the card)' if c.get('noted') is False else '')
-            lines.append(f"- {c['name']}: {c['why']}{note}")
+            late = (f" (fixed {_day(c['late'])})" if c.get('late') else '')
+            lines.append(f"- {c['name']}: {c['why']}{late}{note}")
         lines.append('')
     if plan['unsaved']:
         lines.append('I tried to fix these, but the change did not save:')
@@ -854,6 +971,34 @@ def report_incident_key(today, email, identities=()):
 
 # ------------------------------------------------------------ delivery ----
 
+def _naive_utc(when):
+    """An aware time as naive UTC; a naive one stays as it is."""
+    if when.tzinfo is not None:
+        return when.astimezone(timezone.utc).replace(tzinfo=None)
+    return when
+
+
+def _outbox_payload(row):
+    """The envelope the outbox froze in a row, as a dict ({} when
+    unreadable)."""
+    try:
+        value = json.loads((row or {}).get('eligibility') or '{}')
+        return value if isinstance(value, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def retry_deadline(row):
+    """When the outbox stops retrying a stored email (naive UTC), or None
+    when the row does not say. Read-only, and the only place this module
+    works out an outbox retry window."""
+    try:
+        stamp = str(_outbox_payload(row)['retry_until'])
+        return _naive_utc(datetime.fromisoformat(stamp.replace('Z', '+00:00')))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def stored_outcome(incident_key, now, db=None):
     """What the founder outbox says became of one report: 'sent', 'pending',
     'needs_attention' or 'missing'. None when the outbox could not be
@@ -871,11 +1016,10 @@ def stored_outcome(incident_key, now, db=None):
             return 'sent'
         if status == 'needs_attention':
             return 'needs_attention'
-        retry_until = founder_ops._parse_stamp(
-            founder_ops._payload(row).get('retry_until'))
+        deadline = retry_deadline(row)
         # The outbox never sends past this point, so waiting longer is waiting
         # for something that cannot happen.
-        if retry_until and founder_ops._utc_naive(now) >= retry_until:
+        if deadline and _naive_utc(now) >= deadline:
             return 'needs_attention'
         return 'pending'
     except Exception:  # noqa: BLE001
@@ -900,19 +1044,23 @@ def _outbox_name(status):
 
 
 def settle_pending(state, lookup):
-    """Ask the outbox about every email still marked pending. Pure given
+    """Ask the outbox about every email still marked pending, whether it
+    carries decisions, a failure or a receipt for fixes. Pure given
     `lookup(incident_key) -> outcome`; the argument is never changed."""
     out = copy.deepcopy(state)
     boards = _as_dict(_as_dict(out).get('boards'))
     answers = {}
 
+    def answer(via):
+        if via not in answers:
+            answers[via] = lookup(via)
+        return answers[via]
+
     def settle(entry):
         via = entry.get('via')
         if entry['status'] != PENDING or not via:
             return
-        if via not in answers:
-            answers[via] = lookup(via)
-        outcome = answers[via]
+        outcome = answer(via)
         if outcome == 'sent':
             entry['status'] = REPORTED
         elif outcome in ('needs_attention', 'missing'):
@@ -930,12 +1078,17 @@ def settle_pending(state, lookup):
         if 'failure' in saved:
             settle(saved['failure'])
         boards[part] = saved
+    if 'receipts' in _as_dict(out):
+        receipts = _saved_receipts(out)
+        for receipt in receipts:
+            settle(receipt)
+        out['receipts'] = [r for r in receipts if r['status'] != REPORTED]
     return out
 
 
 def waiting_lists(state):
     """(pending, held): what is in an email the outbox still holds, and what
-    a person has to reconcile."""
+    a person has to look at. Held items are never resent by the job."""
     pending, held = [], []
     for part, board in BOARDS:
         saved = _saved_board(state, part)
@@ -953,51 +1106,19 @@ def waiting_lists(state):
                 held.append(row)
             else:
                 pending.append(row)
-    return pending, held
-
-
-def _via_matches(entry, via):
-    if via is None:
-        return True
-    own = entry.get('via')
-    return own == via if own else via == 'migration'
-
-
-def reconcile_held(how, via=None):
-    """A person's answer about held items. 'delivered': she has seen them,
-    remember them as reported. 'resend': forget them, so the next pass
-    reports them as new. `via` limits it to one email's items."""
-    if how not in ('delivered', 'resend'):
-        return {'ok': False,
-                'reason': "reconcile must be 'delivered' or 'resend'"}
-    state = read_state()
-    boards = _as_dict(state.get('boards'))
-    settled = []
-    for part, _board in BOARDS:
-        if part not in boards:
+    for receipt in _saved_receipts(state):
+        if receipt['status'] not in (PENDING, HELD):
             continue
-        saved = _saved_board(state, part)
-        for key, entry in list(saved['decisions'].items()):
-            if entry['status'] != HELD or not _via_matches(entry, via):
-                continue
-            settled.append(entry.get('label') or key)
-            if how == 'resend':
-                del saved['decisions'][key]
+        for fix in receipt['fixes']:
+            row = {'board': _BOARD_LABELS[fix['board']], 'key': 'fixed',
+                   'id': fix['id'], 'label': f"{fix['name']}: {fix['why']}",
+                   'since': fix['day'], 'via': receipt['via']}
+            if receipt['status'] == HELD:
+                row['reason'] = receipt.get('reason')
+                held.append(row)
             else:
-                entry.update(status=REPORTED)
-                entry.pop('reason', None)
-        failure = saved.get('failure')
-        if failure and failure['status'] == HELD and _via_matches(failure, via):
-            settled.append(failure.get('label') or 'could not read')
-            if how == 'resend':
-                del saved['failure']
-            else:
-                failure.update(status=REPORTED)
-                failure.pop('reason', None)
-        boards[part] = saved
-    state['boards'] = boards
-    write_state(state)
-    return {'ok': True, 'how': how, 'settled': settled}
+                pending.append(row)
+    return pending, held
 
 
 # ----------------------------------------------- the old-format emails ----
@@ -1012,8 +1133,6 @@ _OLD_LINES = (
         r'on .*$')),
     ('waiting_pr_merged', re.compile(
         r'^(.+): waiting on you, but PR (\d+) already merged on .*$')),
-    ('tool_stale', re.compile(
-        r'^(.+): says (.+) is on it, but nothing has changed in \d+ days$')),
     ('waiting_long', re.compile(r'^(.+): waiting on you for \d+ days$')),
     ('done_not_shipped', re.compile(
         r'^(.+): ticked Done but its status says (.+)$')),
@@ -1063,9 +1182,9 @@ def parse_old_report(body):
     return {'decisions': decisions, 'unread': unread}
 
 
-def last_old_report(db=None):
-    """The newest old-format board tidy email the provider took, parsed, or
-    None."""
+def old_reports(db=None):
+    """Every old-format board tidy email the provider took, parsed, newest
+    first. [] when there is none or the outbox could not be read."""
     try:
         import founder_ops
         if db is None:
@@ -1076,15 +1195,28 @@ def last_old_report(db=None):
         rows = [r for r in rows or []
                 if r.get('step') == 'report'
                 and OLD_KEY.match(str(r.get('episode_id') or ''))]
-        if not rows:
-            return None
-        newest = max(rows, key=lambda r: r['episode_id'])
-        body = json.loads(newest['eligibility'])['body']
-        parsed = parse_old_report(body)
-        key = newest['episode_id']
-        return dict(parsed, incident_key=key, day=key.split(':', 1)[1])
+        out = []
+        for r in sorted(rows, key=lambda r: r['episode_id'], reverse=True):
+            key = r['episode_id']
+            body = _outbox_payload(r).get('body')
+            if not isinstance(body, str) or not body.strip():
+                continue    # nothing to read is not "read the board"
+            parsed = parse_old_report(body)
+            out.append(dict(parsed, incident_key=key,
+                            day=key.split(':', 1)[1]))
+        return out
     except Exception:  # noqa: BLE001
-        return None
+        return []
+
+
+def last_complete_read(reports, part):
+    """The newest old-format email that actually read this board, or None.
+    An email that said it could not read the board listed none of its
+    decisions, so it proves nothing about them."""
+    for report in reports or []:
+        if part not in (report.get('unread') or {}):
+            return report
+    return None
 
 
 def _is_legacy(state):
@@ -1107,24 +1239,26 @@ def _sig_of(flag):
     return _sig(flag.get('name'), flag.get('kind'), flag.get('legacy') or ())
 
 
-def reconcile_legacy(result, state, today, report=LOOKUP):
-    """First nights on the new format: match what is open against the last
-    old-format email instead of sending it all again. Pure when `report` is
-    passed. Returns (state, summary); summary is None when nothing needed
-    it."""
+def reconcile_legacy(result, state, today, reports=LOOKUP):
+    """First nights on the new format: match what is open against the old
+    emails instead of sending it all again. Each board is matched against
+    the newest old email that actually read it. Pure when `reports` (a list,
+    newest first) is passed. Returns (state, summary); summary is None when
+    nothing needed it."""
     parts = [(p, b) for p, b in BOARDS if _needs_reconcile(state, p)]
     if not parts:
         return state, None
-    if report is LOOKUP:
-        report = last_old_report()
+    if reports is LOOKUP:
+        reports = old_reports()
+    reports = list(reports or [])
     state = copy.deepcopy(state)
     boards = state.setdefault('boards', {})
     if not isinstance(boards, dict):
         boards = state['boards'] = {}
     counter = _first_occurrence(state)
-    summary = {'last_report': ({'incident_key': report['incident_key'],
-                                'day': report['day']} if report else None),
-               'matched': [], 'new': [], 'ambiguous': []}
+    summary = {'last_complete_read': {}, 'matched': [], 'new': [],
+               'ambiguous': []}
+    newest = reports[0] if reports else None
 
     for part, board in parts:
         info = _as_dict(result.get(part))
@@ -1133,17 +1267,21 @@ def reconcile_legacy(result, state, today, report=LOOKUP):
             kept = {'decisions': saved['decisions'], 'legacy': True}
             if 'failure' in saved:
                 kept['failure'] = saved['failure']
-            elif report and report['unread'].get(part) == (
+            elif newest and (newest.get('unread') or {}).get(part) == (
                     info.get('error_kind') or 'other'):
                 kept['failure'] = {
-                    'category': report['unread'][part],
-                    'since': report['day'], 'status': REPORTED,
-                    'via': report['incident_key'], 'occ': counter,
+                    'category': newest['unread'][part],
+                    'since': newest['day'], 'status': REPORTED,
+                    'via': newest['incident_key'], 'occ': counter,
                     'label': f'could not read {board}'}
                 counter += 1
             boards[part] = kept
             continue
 
+        report = last_complete_read(reports, part)
+        summary['last_complete_read'][part] = (
+            {'incident_key': report['incident_key'], 'day': report['day']}
+            if report else None)
         flags = list(info.get('flags') or [])
         unsure = {str(p) for p in info.get('unsure') or []}
         old = [d for d in (report or {}).get('decisions', [])
@@ -1167,7 +1305,7 @@ def reconcile_legacy(result, state, today, report=LOOKUP):
             s = _sig_of(f)
             entry = {'since': today, 'occ': counter, 'label': label}
             if report is None:
-                entry.update(status=HELD, reason='no_last_report')
+                entry.update(status=HELD, reason='no_complete_read')
             elif n_old.get(s, 0):
                 if n_cur[s] <= n_old[s] or n_cur[s] == 1:
                     entry.update(status=REPORTED, since=report['day'],
@@ -1198,18 +1336,29 @@ INVENTORY_LABEL = ('Inventory: everything open on both boards right now, '
                    'next email.')
 
 
+OWNER_WORK_LABEL = ('Owner work: for whoever holds the card. Listed here '
+                    'only, never emailed.')
+
+
 def inventory_view(client, now=None):
     """The read-only view behind /admin/board-tidy: every change the job
-    would make and every decision that is open, labelled as an inventory.
-    Nothing is written, nothing is sent."""
+    would make and every decision that is open, labelled as an inventory,
+    plus the owner work that is never emailed. Nothing is written (not the
+    database, not the boards, not even the old state file carried across),
+    nothing is sent."""
     now = now or datetime.now(timezone.utc)
     result = tidy(client, write=False, now=now)
     email = build_email(result)
     result['view'] = 'inventory'
     result['inventory'] = {'label': INVENTORY_LABEL,
                            'subject': email[0] if email else None,
-                           'body': email[1] if email else None}
-    state = settle_pending(read_state(),
+                           'body': email[1] if email else None,
+                           'owner_work': {
+                               'label': OWNER_WORK_LABEL,
+                               'items': [f"{w['name']}: {w['why']}"
+                                         for part, _b in BOARDS
+                                         for w in result[part]['owner_work']]}}
+    state = settle_pending(peek_state(),
                            lambda key: stored_outcome(key, now))
     result['pending'], result['held'] = waiting_lists(state)
     if any(_needs_reconcile(state, p) for p, _b in BOARDS):
@@ -1237,6 +1386,23 @@ def read_state(path=None):
         import app_state
         app_state.migrate_legacy_json_file(STATE_KEY, path or state_path())
         got = app_state.get_json(STATE_KEY, {})
+        return got if isinstance(got, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def peek_state(path=None):
+    """The saved state for a read-only view: the database row when there is
+    one, else the old on-disk file exactly as it is. Unlike `read_state` it
+    never carries that file into the database; the nightly run does that."""
+    try:
+        import app_state
+        raw = app_state.get(STATE_KEY)
+        if raw is None:
+            with open(path or state_path(), encoding='utf-8') as f:
+                got = json.load(f)
+        else:
+            got = json.loads(raw)
         return got if isinstance(got, dict) else {}
     except Exception:  # noqa: BLE001
         return {}
@@ -1272,11 +1438,14 @@ def run_scheduled(force=False, now=None):
     n_changed = (len(result['cards']['changed'])
                  + len(result['roadmap']['changed']))
     n_flags = len(result['cards']['flags']) + len(result['roadmap']['flags'])
+    n_owner = (len(result['cards']['owner_work'])
+               + len(result['roadmap']['owner_work']))
     state = settle_pending(state, lambda key: stored_outcome(key, now))
     state, migration = reconcile_legacy(result, state, today)
     plan = plan_report(result, state, today)
     print(f"[board-tidy] {today}: changed {n_changed}, flagged {n_flags} "
-          f"({len(plan['new_flags'])} new), github={result['github']}"
+          f"({len(plan['new_flags'])} new), owner work {n_owner}, "
+          f"github={result['github']}"
           + ('' if result['ok'] else f", INCOMPLETE: {result['reason']}"))
 
     email = build_email(result, plan)
@@ -1299,6 +1468,13 @@ def run_scheduled(force=False, now=None):
                       else None)
     new_state = dict(state, last_run_day=today, last_changed=n_changed,
                      boards=boards, next_occurrence=plan['next_occurrence'])
+    receipts = remember_receipts(
+        plan, status, via, today,
+        reason='outbox_needs_attention' if status == HELD else None)
+    if receipts:
+        new_state['receipts'] = receipts
+    else:
+        new_state.pop('receipts', None)
     if not any(b.get('legacy') for b in boards.values()):
         new_state.pop('last_flags', None)
     write_state(new_state)
@@ -1311,6 +1487,6 @@ def run_scheduled(force=False, now=None):
     if migration is not None:
         result['migration'] = migration
     if held:
-        print(f'[board-tidy] {len(held)} item(s) held for a person to '
-              'reconcile, not resent; see /admin/board-tidy')
+        print(f'[board-tidy] {len(held)} item(s) held for a person to look '
+              'at, never resent; see /admin/board-tidy')
     return result

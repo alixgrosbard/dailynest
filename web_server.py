@@ -29981,14 +29981,13 @@ def admin_production_log_audit():
 def admin_board_tidy():
     """Do Cursor Tasks and the Roadmap tell the truth?
 
-    The default view is an inventory of everything open on both boards,
-    including what the job already reported: it is NOT the next email.
-    Nothing is written and nothing is sent. `&execute=1` runs the job now
-    (board_tidy.py), moves what the rules prove and emails only what is new.
-    `&reconcile=delivered` or `&reconcile=resend` (optionally
-    `&report=<incident key>`) answers items the job is holding for a person:
-    ones whose email the outbox gave up on, and look-alikes it could not
-    match against the last email of the old format.
+    The default view is a read-only inventory of everything open on both
+    boards, including what the job already reported and the stale tool
+    assignments it never emails: it is NOT the next email. Nothing is
+    written (the database, the boards, the old state file) and nothing is
+    sent. `&execute=1` runs the job now (board_tidy.py), moves what the
+    rules prove and emails only what is new. Items the job holds for a
+    person are listed, never resent, and have no action here.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -29996,10 +29995,6 @@ def admin_board_tidy():
         return {'error': 'not found'}, 404
 
     import board_tidy as _btd
-    if request.args.get('reconcile'):
-        result = _btd.reconcile_held(request.args.get('reconcile'),
-                                     via=request.args.get('report') or None)
-        return result, (200 if result.get('ok') else 400)
     if request.args.get('execute') in ('1', 'true', 'yes'):
         result = _btd.run_scheduled(force=True)
         return result, (200 if result.get('ok') or result.get('skipped')
