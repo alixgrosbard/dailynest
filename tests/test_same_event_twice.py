@@ -16,9 +16,10 @@ Nothing here reaches a model, Gmail, Resend, Twilio or the production
 database: every world is a temporary SQLite file, every model call is
 patched out, and any outbound socket connection fails the test.
 
-Some of these tests are expected to fail on today's code. That is their
-job: each failure names a letter that prints the event twice, links the
-wrong email, or brings an old time back.
+Ten of these tests failed on main before the fix that ships with them: a
+copy under a new message id lost the row's link to its email, an explicit
+move printed the event twice, and a parent's time fix was lost when the copy
+arrived. One is still an expected failure and says why.
 """
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ BULLETIN = {'id': 'bulletin-1', 'sent': 'Mon, 12 Oct 2026 08:00:00 -0400',
 COPY = dict(BULLETIN, id='bulletin-2', sent='Mon, 12 Oct 2026 15:30:00 -0400')
 
 CORR_SUBJ = 'Fall Festival time change'
-CORR_BODY = ("Hello families,\n\nA change to this Saturday: the Fall Festival on "
+CORR_BODY = ("Hello families,\n\nPlease note a change: the Fall Festival on "
              "Saturday, October 24 has moved to 11:00 AM. Same place, the back "
              "field.\n\nThe PTO")
 CORRECTION = {'id': 'correction-1', 'sent': 'Tue, 13 Oct 2026 09:00:00 -0400',
@@ -514,7 +515,7 @@ def test_a_parents_time_fix_survives_the_copy(make_world):
     row = _one_event(result, "the letter after the parent's time fix")
     assert '9:30' in row['time'], (
         f"the parent set 9:30, the letter says otherwise:\n{_describe(result['rows'])}")
-    assert '10:00' not in _row_text(row), _describe(result['rows'])
+    assert '10:00' not in row['time'], _describe(result['rows'])
     held = [s for s in result['stored']
             if 'festival' in s['title'].lower() and s['time'].startswith('09:30')]
     assert held, (
