@@ -3,9 +3,12 @@
 Before this, the founder got the same "decisions waiting on you" list every
 night: the sentence carried its age ("40 days", "41 days"), so the list
 looked new each morning, and a night with one unreadable board forgot the
-other board's list. Every test here drives only `run_scheduled` (plus
-`read_state`) through a fake Notion, a fake GitHub and a fake outbox, one
-call per simulated night, so ages really grow by a day each time.
+other board's list. Every test here drives `run_scheduled` (plus
+`read_state`) through a fake Notion and a fake GitHub, one call per
+simulated night, so ages really grow by a day each time. Tests about a
+queued email, a retry, an expiry or an old-format email use the real
+founder outbox with only the email provider replaced, because the job reads
+the stored row to learn what became of an email.
 """
 
 import os
@@ -96,7 +99,9 @@ def github(monkeypatch):
     import board_sweep_github as gh
     answers = {493: ('closed', '2026-09-24', None),
                494: ('closed', '2026-09-25', None),
-               495: ('merged', '2026-09-22', None)}
+               495: ('merged', '2026-09-22', None),
+               368: ('open', '', None), 369: ('open', '', None),
+               496: ('open', '', None)}
     monkeypatch.setattr(gh, 'pr_state',
                         lambda n: answers.get(int(n), (None, '', 'x')))
     monkeypatch.setattr(gh, 'pr_landed_sha', lambda n: 'a' * 40)
@@ -134,8 +139,18 @@ def saved(part):
     return (bt.read_state().get('boards') or {}).get(part) or {}
 
 
+def _status(entry):
+    # Before statuses existed an entry was a bare date, which meant reported.
+    return entry.get('status') if isinstance(entry, dict) else 'reported'
+
+
 def reported(part):
-    return sorted(saved(part).get('decisions') or {})
+    return sorted(k for k, e in (saved(part).get('decisions') or {}).items()
+                  if _status(e) == 'reported')
+
+
+def status_of(part, key):
+    return _status(saved(part)['decisions'][key])
 
 
 def not_shared(text='Could not find database'):
@@ -188,7 +203,7 @@ def test_partial_read_with_a_new_decision_reports_only_what_is_new(
     assert 'Brand new roadmap project' in body
     assert 'Old roadmap project' not in body
     assert 'Stale card' not in body
-    assert '1 older decision is still waiting on you' in body
+    assert 'older decision' not in body
     # The board that could not be read keeps what was already said about it.
     assert reported('cards') == ['c1|waiting_long']
     assert saved('cards')['failure']['category'] == 'not_shared'
@@ -312,13 +327,14 @@ def test_an_email_that_raises_marks_nothing_as_reported(
     assert len(outbox.sent) == 2
 
 
-@pytest.mark.parametrize('mode', ['needs_attention', 'failed', 'none'])
+@pytest.mark.parametrize('mode', ['failed', 'none'])
 def test_an_outbox_that_did_not_take_the_email_marks_nothing(
         client, outbox, github, mode):
     client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
     outbox.mode = mode
     assert run(0)['emailed'] is False
     assert reported('cards') == []
+    assert status_of('cards', 'c1|waiting_long') == 'new'
     outbox.mode = 'submitted'
     run(1)
     assert len(outbox.sent) == 2
@@ -327,12 +343,19 @@ def test_an_outbox_that_did_not_take_the_email_marks_nothing(
     assert len(outbox.sent) == 2
 
 
-def test_a_queued_email_counts_as_taken(client, outbox, github):
+def test_an_email_the_outbox_gave_up_on_is_held_and_not_resent(
+        client, outbox, github):
     client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
-    outbox.mode = 'queued'
-    assert run(0)['emailed'] is True
-    run(1)
+    outbox.mode = 'needs_attention'
+    first = run(0)
+    assert first['emailed'] is False
+    assert first['outbox']['status'] == 'needs_attention'
+    assert status_of('cards', 'c1|waiting_long') == 'held'
+    assert first['held'][0]['reason'] == 'outbox_needs_attention'
+    outbox.mode = 'submitted'
+    second = run(1)
     assert len(outbox.sent) == 1
+    assert second['held'] and second['emailed'] is False
 
 
 def test_a_card_whose_tool_changed_is_news(client, outbox, github):
@@ -398,7 +421,8 @@ def test_a_quiet_github_night_does_not_turn_it_into_a_new_long_wait(
 
     github[493] = (None, '', 'x')
     silent = run(1)
-    assert silent['cards']['flags'][0]['why'] == 'waiting on you for 41 days'
+    assert silent['cards']['flags'][0]['why'] == (
+        'waiting on you for 41 days (PR 493)')
     assert len(outbox.sent) == 1
 
     github[493] = ('closed', '2026-09-24', None)
@@ -414,7 +438,11 @@ def test_a_fix_that_cannot_be_saved_is_reported_once(client, outbox, github):
     client.save_fail = {'c7'}
     run(0)
     assert len(outbox.sent) == 1
-    assert "couldn't save" in outbox.sent[0][1]
+    subject, body = outbox.sent[0][0], outbox.sent[0][1]
+    assert 'did not save' in body
+    assert 'Notion said no' not in body
+    assert 'I fixed these cards:' not in body
+    assert '1 fix did not save' in subject
 
     run(1)
     assert len(outbox.sent) == 1
@@ -422,23 +450,9 @@ def test_a_fix_that_cannot_be_saved_is_reported_once(client, outbox, github):
     client.save_fail = set()
     run(2)
     assert len(outbox.sent) == 2
-    assert "couldn't save" not in outbox.sent[1][1]
-    assert 'Merged but stuck' in outbox.sent[1][1]
-
-
-def test_an_old_format_state_reports_once_then_goes_quiet(
-        client, outbox, github):
-    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
-    client.boards[bt.ROADMAP_DB] = [roadmap_flag()]
-    bt.write_state({'last_run_day': night(-1).date().isoformat(),
-                    'last_flags': 'abc'})
-    run(0)
-    assert len(outbox.sent) == 1
-    assert 'Stale waiting card' in outbox.sent[0][1]
-    assert 'Old roadmap project' in outbox.sent[0][1]
-    run(1)
-    assert len(outbox.sent) == 1
-    assert 'last_flags' not in bt.read_state()
+    body = outbox.sent[1][1]
+    assert 'did not save' not in body
+    assert 'I fixed these cards:' in body and 'Merged but stuck' in body
 
 
 def test_a_second_run_the_same_day_only_sends_what_is_new(
@@ -460,8 +474,8 @@ def test_a_second_run_the_same_day_only_sends_what_is_new(
 # ------------------------------------------------- with the real outbox ---
 # The tests above replace `send_alert_email`. These keep the real founder
 # outbox (its table, in this test's own database) and replace only the
-# call to the email provider, so the "did the outbox take it" answer the
-# job trusts is the outbox's own.
+# call to the email provider, so the "what became of it" answer the job
+# trusts is the outbox's own stored row.
 
 @pytest.fixture
 def provider(monkeypatch):
@@ -470,17 +484,31 @@ def provider(monkeypatch):
     class Provider:
         def __init__(self):
             self.calls = []
-            self.down = False
+            self.mode = 'ok'
 
         def __call__(self, **kwargs):
             self.calls.append(kwargs)
-            if self.down:
+            if self.mode == 'down':
                 raise RuntimeError('provider is down')
             return {'id': f'receipt-{len(self.calls)}'}
 
     fake = Provider()
     monkeypatch.setattr(founder_ops, '_default_sender', fake)
     return fake
+
+
+def retry(hours_after_night_zero=0, days=0):
+    import founder_ops
+    from database import Database
+    return founder_ops.process_founder_ops_retries(
+        Database(), now=night(days) + timedelta(hours=hours_after_night_zero))
+
+
+def stored_row(incident_key):
+    import founder_ops
+    from database import Database
+    return founder_ops.get_founder_alert(Database(), incident_key,
+                                         kind='report')
 
 
 def test_real_outbox_sends_once_then_stays_quiet(client, provider, github):
@@ -491,28 +519,6 @@ def test_real_outbox_sends_once_then_stays_quiet(client, provider, github):
     assert run(1)['emailed'] is False
     assert run(2)['emailed'] is False
     assert len(provider.calls) == 1
-
-
-def test_real_outbox_keeps_a_queued_email_for_the_retry_job(
-        client, provider, github):
-    """Provider down: the outbox holds the email, which counts as taken.
-    The existing retry job delivers that same email; the next night does
-    not write a second one."""
-    import founder_ops
-    from database import Database
-
-    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
-    provider.down = True
-    assert run(0)['emailed'] is True
-    assert reported('cards') == ['c1|waiting_long']
-    assert run(1)['emailed'] is False
-    assert len(provider.calls) == 1
-
-    provider.down = False
-    summary = founder_ops.process_founder_ops_retries(Database())
-    assert summary['submitted'] == 1
-    assert len(provider.calls) == 2
-    assert '40 days' in provider.calls[1]['text_body']
 
 
 def test_real_outbox_that_cannot_store_the_email_marks_nothing(
@@ -528,7 +534,327 @@ def test_real_outbox_that_cannot_store_the_email_marks_nothing(
         assert run(0)['emailed'] is False
     assert provider.calls == []
     assert reported('cards') == []
+    assert status_of('cards', 'c1|waiting_long') == 'new'
 
     assert run(1)['emailed'] is True
     assert len(provider.calls) == 1
     assert '41 days' in provider.calls[0]['text_body']
+
+
+def test_a_look_alike_that_replaces_a_reported_card_the_same_day_is_news(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card('c1', title='Twin')]
+    first = run(0)
+    assert len(provider.calls) == 1
+
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card('c2', title='Twin')]
+    second = run(0, force=True)
+    assert len(provider.calls) == 2
+    assert (first['outbox']['incident_key']
+            != second['outbox']['incident_key'])
+    assert provider.calls[0]['text_body'] == provider.calls[1]['text_body']
+    assert (provider.calls[0]['idempotency_key']
+            != provider.calls[1]['idempotency_key'])
+
+    run(0, force=True)
+    assert len(provider.calls) == 2
+    assert status_of('cards', 'c2|waiting_long') == 'reported'
+
+
+def test_a_decision_resolved_and_reopened_the_same_day_is_news_again(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    run(0)
+    first = saved('cards')['decisions']['c1|waiting_long']
+    assert len(provider.calls) == 1
+
+    client.boards[bt.CURSOR_TASKS_DB] = []
+    run(0, force=True)
+    assert len(provider.calls) == 1
+    assert saved('cards')['decisions'] == {}
+
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    run(0, force=True)
+    assert len(provider.calls) == 2
+    again = saved('cards')['decisions']['c1|waiting_long']
+    assert again['occ'] != first['occ']
+
+
+def test_a_changed_open_pr_is_news_and_so_is_a_closed_one(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card(Link=LINK(368))]
+    run(0)
+    assert len(provider.calls) == 1
+    assert 'PR 368 is open' in provider.calls[0]['text_body']
+    run(1)
+    assert len(provider.calls) == 1
+
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card(Link=LINK(369))]
+    run(2)
+    assert len(provider.calls) == 2
+    assert 'PR 369 is open' in provider.calls[1]['text_body']
+
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card(Link=LINK(493))]
+    run(3)
+    assert len(provider.calls) == 3
+    assert 'PR 493 was closed' in provider.calls[2]['text_body']
+
+
+def test_a_stale_tool_cards_changed_pr_is_news(client, provider, github):
+    def stale(number):
+        return row('c1', {'Column': 'Test', 'Where it is': 'Live',
+                          "Who's on it": 'Codex', 'Link': LINK(number)},
+                   'Tool card', days=25)
+
+    client.boards[bt.CURSOR_TASKS_DB] = [stale(495)]
+    run(0)
+    run(1)
+    assert len(provider.calls) == 1
+    assert reported('cards') == ['c1|tool_stale|Codex|495']
+    client.boards[bt.CURSOR_TASKS_DB] = [stale(496)]
+    run(2)
+    assert len(provider.calls) == 2
+    assert reported('cards') == ['c1|tool_stale|Codex|496']
+
+
+def test_a_queued_email_is_pending_and_the_retry_job_delivers_it(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    provider.mode = 'down'
+    first = run(0)
+    assert first['emailed'] is False
+    assert first['outbox']['status'] == 'queued'
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+    assert [p['key'] for p in first['pending']] == ['c1|waiting_long']
+
+    provider.mode = 'ok'
+    assert retry(hours_after_night_zero=1)['submitted'] == 1
+    second = run(1)
+    assert len(provider.calls) == 2
+    assert second['emailed'] is False and second['pending'] == []
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert '40 days' in provider.calls[1]['text_body']
+
+
+def held_by_expiry(client, provider):
+    """Night 0's email is queued, never delivered, and past the point the
+    outbox will still send it by night 1."""
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    provider.mode = 'down'
+    key = run(0)['outbox']['incident_key']
+    retry(hours_after_night_zero=12)
+    held = run(1)
+    return key, held
+
+
+def test_an_email_the_outbox_stopped_retrying_is_held_not_resent(
+        client, provider, github):
+    key, held = held_by_expiry(client, provider)
+    assert len(provider.calls) == 2           # night 0 + the 12h retry only
+    [item] = held['held']
+    assert item['reason'] == 'outbox_needs_attention' and item['via'] == key
+    assert status_of('cards', 'c1|waiting_long') == 'held'
+
+    provider.mode = 'ok'
+    run(2)
+    assert len(provider.calls) == 2
+    assert status_of('cards', 'c1|waiting_long') == 'held'
+
+    retry(days=2)
+    assert stored_row(key)['send_status'] == 'needs_attention'
+    run(3)
+    assert len(provider.calls) == 2
+    assert len({c['idempotency_key'] for c in provider.calls}) == 1
+
+
+def test_a_person_can_say_resend_for_a_held_item(client, provider, github):
+    key, _ = held_by_expiry(client, provider)
+    provider.mode = 'ok'
+    out = bt.reconcile_held('resend')
+    assert out['ok'] and out['how'] == 'resend' and len(out['settled']) == 1
+    run(2)
+    assert len(provider.calls) == 3
+    new_key = saved('cards')['decisions']['c1|waiting_long']['via']
+    assert new_key != key
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert stored_row(new_key)['send_status'] == 'sent'
+
+
+def test_a_person_can_say_delivered_for_a_held_item(client, provider, github):
+    key, _ = held_by_expiry(client, provider)
+    provider.mode = 'ok'
+    assert bt.reconcile_held('delivered', via='someone-elses')['settled'] == []
+    assert status_of('cards', 'c1|waiting_long') == 'held'
+    assert bt.reconcile_held('delivered', via=key)['settled']
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    run(2)
+    assert len(provider.calls) == 2
+
+
+def test_an_unknown_answer_about_held_items_changes_nothing(
+        client, provider, github):
+    held_by_expiry(client, provider)
+    before = bt.read_state()
+    out = bt.reconcile_held('maybe')
+    assert out['ok'] is False
+    assert bt.read_state() == before
+
+
+def test_an_email_the_outbox_stored_before_the_call_raised_is_not_resent(
+        client, provider, github, monkeypatch):
+    real = notifications.send_alert_email
+
+    def stored_then_raises(*args, **kwargs):
+        real(*args, **kwargs)
+        raise RuntimeError('lost the reply')
+
+    monkeypatch.setattr(notifications, 'send_alert_email', stored_then_raises)
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    first = run(0)
+    assert first['emailed'] is True
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    run(1)
+    assert len(provider.calls) == 1
+
+
+# ------------------------------------------- the first nights after the
+# format change: match against the last old-format email, never resend all
+
+OLD_SUBJECT = '[DailyNest] Board tidy: fixed 0, 2 for you'
+
+
+def old_body(*lines):
+    return ('These need you to decide, so I left them alone:\n'
+            + '\n'.join(f'- {line}' for line in lines)
+            + '\n\nNothing was deleted. Every change has a note on its '
+              'card.\n')
+
+
+def seed_old_report(*lines):
+    """An old-format email the provider took, and the old-format state."""
+    out = notifications.send_alert_email(
+        OLD_SUBJECT, old_body(*lines), kind='report',
+        incident_key='board-tidy:2026-09-25', now=night(-1))
+    assert out['status'] == 'submitted'
+    bt.write_state({'last_run_day': '2026-09-25', 'last_flags': 'abc'})
+
+
+STALE = 'Stale waiting card: waiting on you for 39 days'
+OLD_ROADMAP = ('Old roadmap project: ticked Done but its status says '
+               'In progress')
+
+
+def open_both(client):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    client.boards[bt.ROADMAP_DB] = [roadmap_flag()]
+
+
+def test_decisions_in_the_last_old_email_stay_quiet(client, provider, github):
+    seed_old_report(STALE, OLD_ROADMAP)
+    open_both(client)
+    result = run(0)
+    assert len(provider.calls) == 1                 # only the seeded one
+    assert result['emailed'] is False
+    assert reported('cards') == ['c1|waiting_long']
+    assert reported('roadmap') == ['r1|done_not_shipped|In progress']
+    assert len(result['migration']['matched']) == 2
+    assert 'last_flags' not in bt.read_state()
+    run(1)
+    assert len(provider.calls) == 1
+
+
+def test_only_a_decision_missing_from_the_old_email_is_sent(
+        client, provider, github):
+    seed_old_report(STALE, OLD_ROADMAP)
+    open_both(client)
+    client.boards[bt.CURSOR_TASKS_DB].append(
+        waiting_card('c3', title='Brand new card'))
+    result = run(0)
+    assert len(provider.calls) == 2
+    body = provider.calls[1]['text_body']
+    assert 'Brand new card' in body
+    assert 'Stale waiting card' not in body and 'Old roadmap' not in body
+    assert result['migration']['new'] == [
+        'Brand new card: waiting on you for 40 days']
+    assert status_of('cards', 'c3|waiting_long') == 'reported'
+    assert 'last_flags' not in bt.read_state()
+
+
+def twins(client):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card('c1', title='Twin'),
+                                         waiting_card('c2', title='Twin')]
+
+
+def test_look_alikes_against_one_old_line_are_held_for_review(
+        client, provider, github):
+    seed_old_report('Twin: waiting on you for 39 days')
+    twins(client)
+    result = run(0)
+    assert len(provider.calls) == 1
+    assert result['emailed'] is False
+    for key in ('c1|waiting_long', 'c2|waiting_long'):
+        entry = saved('cards')['decisions'][key]
+        assert entry['status'] == 'held'
+        assert entry['reason'] == 'ambiguous_match'
+    assert sorted(h['key'] for h in result['held']) == [
+        'c1|waiting_long', 'c2|waiting_long']
+    run(1)
+    assert len(provider.calls) == 1
+
+
+def test_no_old_email_to_match_holds_everything_open(
+        client, provider, github):
+    bt.write_state({'last_run_day': '2026-09-25', 'last_flags': 'abc'})
+    open_both(client)
+    result = run(0)
+    assert provider.calls == []
+    assert result['emailed'] is False
+    assert {h['reason'] for h in result['held']} == {'no_last_report'}
+    assert len(result['held']) == 2
+
+
+def test_a_board_unreadable_on_the_first_night_is_matched_when_it_returns(
+        client, provider, github):
+    seed_old_report(STALE)
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    client.fail[bt.CURSOR_TASKS_DB] = not_shared()
+    first = run(0)
+    assert len(provider.calls) == 2                 # seeded + the outage
+    body = provider.calls[1]['text_body']
+    assert 'could not read Cursor Tasks' in body
+    assert 'Stale waiting card' not in body
+    assert first['emailed'] is True
+    assert 'last_flags' in bt.read_state()
+
+    del client.fail[bt.CURSOR_TASKS_DB]
+    second = run(1)
+    assert len(provider.calls) == 2
+    assert second['emailed'] is False
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert 'last_flags' not in bt.read_state()
+    assert 'failure' not in saved('cards')
+
+
+def test_a_state_that_never_emailed_is_not_legacy(client, provider, github):
+    bt.write_state({'last_run_day': '2026-09-25'})
+    open_both(client)
+    result = run(0)
+    assert len(provider.calls) == 1
+    body = provider.calls[0]['text_body']
+    assert 'Stale waiting card' in body and 'Old roadmap project' in body
+    assert 'migration' not in result
+
+
+def test_the_inventory_shows_the_migration_plan_and_writes_nothing(
+        client, provider, github):
+    seed_old_report('Twin: waiting on you for 39 days')
+    twins(client)
+    before = bt.read_state()
+    result = bt.inventory_view(client, now=night(0))
+    assert result['view'] == 'inventory'
+    assert result['inventory']['body'].count('Twin: waiting on you') == 2
+    assert result['inventory']['label'].startswith('Inventory')
+    assert result['migration']['ambiguous'] == [
+        'Twin: waiting on you for 40 days'] * 2
+    assert bt.read_state() == before
+    assert len(provider.calls) == 1

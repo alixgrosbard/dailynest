@@ -57,7 +57,7 @@
       "callee": "send_alert_email",
       "count": 1,
       "classification": "founder",
-      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails what it moved and each judgement call once (again only if it really changes), and a newly unreadable board once per outage. Silent on a quiet night. Deduped by incident key (the UTC day plus the exact report text)."
+      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails each judgement call once (again only when it really changes), a newly unreadable board once per outage, and a fix that did not save once. Silent on a quiet night. The incident key is the UTC day plus a hash of what the report is about and its exact text. A queued email is left to the outbox retry job and never rebuilt; one the outbox gave up on is held for a person, not resent."
     },
     {
       "module": "business_report.py",

@@ -63,23 +63,33 @@ WHEN
 Once a night at 08:10 UTC (4:10am ET), inside the quiet window and clear
 of the 07:15-07:50 backup. It is Notion and GitHub HTTP only -- no model
 call, no Gmail -- so it costs seconds. It emails the founder only when it
-fixed a card, when a decision is new or has really changed (a different
-PR, tool or status; never just one day older or a renamed card), or when
-a board is newly unreadable. Each board's reported decisions and read
-failure are remembered separately, and a board that could not be read
-keeps its remembered list. Resolved decisions and recovered boards are
-forgotten after a successful read even with no email, and nothing is
-marked reported until the outbox takes the email.
+fixed a card, when a decision or a failed save is new or has really changed
+(a different linked PR, tool or status; never just one day older or a
+renamed card), or when a board is newly unreadable. Each decision is told
+once. An email the outbox only queued stays "pending" and the outbox retry
+job owns it; the next night asks the outbox what became of it. An email the
+outbox gave up on is held for a person and is never resent by itself
+(`/admin/board-tidy?key=...&reconcile=delivered` or `&reconcile=resend`
+is that person's answer). The first
+nights after the format change match what is open against the last
+old-format email instead of sending it all again, and hold look-alikes for
+review. Each board's decisions and read failure are remembered separately,
+a board that could not be read keeps its remembered list, and resolved
+decisions are forgotten after a successful read even with no email.
 
-Kill switch `BOARD_TIDY_ENABLED` (unset = ON). `/admin/board-tidy` reads
-dry by default; `&execute=1` writes.
+Kill switch `BOARD_TIDY_ENABLED` (unset = ON). `/admin/board-tidy` is a
+read-only inventory of everything open (not the next email); `&execute=1`
+runs the job now.
 
 SUNSET: permanent kill switch. Keep it so a bad tidy can be stopped from
 the Render dashboard without a deploy.
 """
 
+import copy
 import hashlib
+import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 import board_sweep as bs
@@ -162,13 +172,17 @@ class Flag(str):
     `kind` is the reason category and `facts` are the details that would
     make it a different decision tomorrow (a different PR, a different tool,
     a different status). The age in days is in the sentence and never in
-    `facts`, so the same card one day older is the same decision.
+    `facts`, so the same card one day older is the same decision. `legacy`
+    is the part of `facts` an old-format email could also say, used only to
+    match today's decisions against that email; `pr` is the linked pull
+    request, which an old email did not name.
     """
 
-    def __new__(cls, text, kind, *facts):
+    def __new__(cls, text, kind, *facts, pr=None):
         self = super().__new__(cls, text)
         self.kind = kind
-        self.facts = tuple(str(f) for f in facts)
+        self.legacy = tuple(str(f) for f in facts)
+        self.facts = self.legacy + ((str(pr),) if pr is not None else ())
         return self
 
 
@@ -207,6 +221,9 @@ def error_category(error):
     if code in ('internal_server_error', 'service_unavailable',
                 'notionhq_client_request_timeout'):
         return 'unreachable'
+    if code in ('validation_error', 'invalid_request', 'invalid_json',
+                'invalid_request_url', 'conflict_error'):
+        return 'rejected'
 
     if status == 404:
         return 'not_shared'
@@ -218,6 +235,8 @@ def error_category(error):
         return 'rate_limited'
     if status is not None and status >= 500:
         return 'unreachable'
+    if status in (400, 409, 422):
+        return 'rejected'
 
     if any(s in text for s in ('could not find', 'not found',
                                'shared with your integration')):
@@ -234,7 +253,27 @@ def error_category(error):
                                'bad gateway', 'name resolution', 'network',
                                'ssl')):
         return 'unreachable'
+    if any(s in text for s in ('validation', 'invalid', 'conflict')):
+        return 'rejected'
     return 'other'
+
+
+REASONS = {
+    'not_shared': 'Notion could not find it, which usually means it is not '
+                  'shared with the DailyNest integration',
+    'unauthorized': 'Notion did not accept the DailyNest key',
+    'forbidden': 'Notion says the DailyNest integration is not allowed to '
+                 'do that',
+    'rate_limited': 'Notion said there were too many requests',
+    'unreachable': 'Notion did not answer',
+    'rejected': 'Notion rejected the request',
+    'other': 'an unexpected error',
+}
+
+
+def plain_reason(category):
+    """Words for a founder email. The raw error text never goes in one."""
+    return REASONS.get(category) or REASONS['other']
 
 
 def _read_board(client, db_id):
@@ -252,6 +291,19 @@ def _read_board(client, db_id):
 def is_project_card(props):
     """A card for a whole project lists its PRs in the `PRs` field."""
     return bool(str(props.get('PRs') or '').strip())
+
+
+def _pr_suffix(pr):
+    """Which PR a long-wait sentence is about, so a different linked PR
+    reads as a different decision."""
+    if not pr:
+        return ''
+    number = pr.get('number')
+    if pr.get('state') == 'open':
+        return f' (PR {number} is open)'
+    if pr.get('state') == 'merged':
+        return f' (PR {number} has merged)'
+    return f' (PR {number})'
 
 
 def decide_card(props, last_edited, pr, now):
@@ -337,10 +389,12 @@ def decide_card(props, last_edited, pr, now):
                     'why': f'nobody is on it and nothing changed since {since}'}, None
         if who not in NOBODY and age >= TOOL_STALE_DAYS:
             return None, Flag(f'says {who} is on it, but nothing has '
-                              f'changed in {age} days', 'tool_stale', who)
+                              f'changed in {age} days{_pr_suffix(pr)}',
+                              'tool_stale', who, pr=number)
 
     if column == WAITING_COLUMN and age is not None and age >= WAITING_DAYS:
-        return None, Flag(f'waiting on you for {age} days', 'waiting_long')
+        return None, Flag(f'waiting on you for {age} days{_pr_suffix(pr)}',
+                          'waiting_long', pr=number)
 
     return None, None
 
@@ -415,6 +469,7 @@ def _apply(client, row, change, today, write, writes, max_writes, bucket,
         client.set_db_properties(row['id'], change['set'])
     except Exception as e:  # noqa: BLE001
         entry['error'] = str(e)
+        entry['error_kind'] = error_category(e)
         bucket.append(entry)
         return writes, False
     bucket.append(entry)
@@ -423,14 +478,16 @@ def _apply(client, row, change, today, write, writes, max_writes, bucket,
         client.update_page_content(
             row['id'], f'**Board tidy, {today}:** {moved}, because '
                        f'{change["why"]}.')
+        entry['noted'] = True
     except Exception:  # noqa: BLE001 - the move stands without its note
-        pass
+        entry['noted'] = False
     return writes + 1, False
 
 
 def _flag_entry(row, name, flag):
     return {'name': name, 'url': row.get('url'), 'why': str(flag),
-            'id': row.get('id'),
+            'id': row.get('id'), 'kind': flag.kind,
+            'legacy': list(flag.legacy),
             'key': decision_key(row.get('id') or row.get('url') or name,
                                 flag)}
 
@@ -515,25 +572,50 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
     return result
 
 
-# ------------------------------------------------------------- the email ----
+# ------------------------------------------------- what is remembered ----
 
 BOARDS = (('cards', 'Cursor Tasks'), ('roadmap', 'the Roadmap'))
+
+NEW, PENDING, REPORTED, HELD = 'new', 'pending', 'reported', 'held'
+STATUSES = (NEW, PENDING, REPORTED, HELD)
+TOLD = (PENDING, REPORTED, HELD)
 
 
 def _as_dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _saved_entry(value):
+    """One remembered item, whatever shape an earlier version saved it in:
+    a bare date string (the shape before statuses) counts as reported."""
+    if not isinstance(value, dict):
+        return {'since': str(value), 'status': REPORTED}
+    out = {'since': str(value.get('since') or ''),
+           'status': (value.get('status') if value.get('status') in STATUSES
+                      else REPORTED)}
+    if _is_int(value.get('occ')):
+        out['occ'] = value['occ']
+    for field in ('via', 'reason', 'label'):
+        if value.get(field):
+            out[field] = str(value[field])
+    return out
+
+
 def _saved_board(state, part):
     """One board's remembered state, tolerant of anything malformed."""
     saved = _as_dict(_as_dict(_as_dict(state).get('boards')).get(part))
-    decisions = {str(k): str(v)
-                 for k, v in _as_dict(saved.get('decisions')).items()}
+    out = {'decisions': {str(k): _saved_entry(v) for k, v in
+                         _as_dict(saved.get('decisions')).items()}}
     failure = _as_dict(saved.get('failure'))
-    out = {'decisions': decisions}
     if failure.get('category'):
-        out['failure'] = {'category': str(failure['category']),
-                          'since': str(failure.get('since') or '')}
+        out['failure'] = dict(_saved_entry(failure),
+                              category=str(failure['category']))
+    if saved.get('legacy') is True:
+        out['legacy'] = True
     return out
 
 
@@ -542,155 +624,598 @@ def _page_of(key):
     return str(key).split('|', 1)[0]
 
 
+def _sets_of(c):
+    return ','.join(f'{k}={v}' for k, v in sorted((c.get('set') or {}).items()))
+
+
+def _page_id(c):
+    return str(c.get('id') or c.get('url') or c.get('name'))
+
+
 def _save_failed_key(c):
     """A fix that could not be saved is retried every night, so it is
     remembered like a decision: told once, forgotten when it saves."""
-    sets = ','.join(f'{k}={v}' for k, v in sorted(c['set'].items()))
-    return '|'.join([str(c.get('id') or c.get('url') or c.get('name')),
-                     'save_failed', sets, error_category(c['error'])])
+    return '|'.join([_page_id(c), 'save_failed', _sets_of(c),
+                     c.get('error_kind') or error_category(c.get('error'))])
+
+
+def _first_occurrence(state):
+    n = _as_dict(state).get('next_occurrence')
+    return n if _is_int(n) and n >= 1 else 1
 
 
 def plan_report(result, state=None, today=''):
     """What tonight's email should say and what to remember. Pure, no I/O.
 
-    A decision is reported once; it is reported again only when its key
-    changes (a different PR, tool or status), never because it is a day
-    older. Each board is remembered on its own so an unreadable board
-    keeps its list and coming back is not new work.
+    An item is told once. It is told again only when its key changes (a
+    different PR, tool or status), never because it is a day older, and a
+    resolved item that comes back is a new sighting with a new `occ`. Each
+    board is remembered on its own so an unreadable board keeps its list.
+    Nothing here is marked reported: `remember` does that once the outbox
+    has answered.
     """
-    plan = {'changed': [], 'new_flags': [], 'still_waiting': 0,
-            'still_unsaved': 0, 'new_failures': [], 'old_failures': [],
-            'kept': {}, 'reported': {}}
+    counter = [_first_occurrence(state)]
+
+    def take():
+        counter[0] += 1
+        return counter[0] - 1
+
+    plan = {'fixed': [], 'unsaved': [], 'new_flags': [], 'new_failures': [],
+            'old_failures': [], 'boards': {}, 'refs': [], 'identities': []}
     for part, board in BOARDS:
         info = _as_dict(result.get(part))
         saved = _saved_board(state, part)
 
         if info.get('read') is False:
             category = info.get('error_kind') or 'other'
+            old = saved.get('failure')
+            kept = {'decisions': copy.deepcopy(saved['decisions'])}
+            if saved.get('legacy'):
+                kept['legacy'] = True
             failure = {'part': part, 'board': board, 'category': category,
-                       'why': info.get('error')}
-            same = saved.get('failure', {}).get('category') == category
-            plan['old_failures' if same else 'new_failures'].append(failure)
-            plan['kept'][part] = saved
-            plan['reported'][part] = {
-                'decisions': dict(saved['decisions']),
-                'failure': (saved['failure'] if same
-                            else {'category': category, 'since': today})}
+                       'why': plain_reason(category)}
+            same = bool(old) and old['category'] == category
+            if same and old['status'] in TOLD:
+                plan['old_failures'].append(
+                    dict(failure, told=old['status'] == REPORTED))
+                kept['failure'] = copy.deepcopy(old)
+            else:
+                reuse = same and _is_int(old.get('occ'))
+                occ = old['occ'] if reuse else take()
+                kept['failure'] = {
+                    'category': category,
+                    'since': (old.get('since') or today) if same else today,
+                    'occ': occ, 'status': NEW,
+                    'label': f'could not read {board}'}
+                plan['new_failures'].append(dict(failure, occ=occ))
+                plan['refs'].append((part, None))
+                plan['identities'].append(f'{part}|unread|{category}|{occ}')
+            plan['boards'][part] = kept
             continue
 
         # A card GitHub did not answer about is only half seen tonight: its
         # "PR closed" decision can vanish or read as a plain long wait. What
         # was already said about it stands until GitHub answers again.
         unsure = {str(page) for page in info.get('unsure') or []}
-        saved_pages = {_page_of(k) for k in saved['decisions']}
+        told_pages = {_page_of(k) for k, e in saved['decisions'].items()
+                      if e['status'] in TOLD}
         items = []   # (key, entry, is_flag)
+        fixes = []
         for f in info.get('flags') or []:
-            key = f.get('key') or decision_key(
-                f.get('id') or f.get('url') or f.get('name'), f.get('why'))
+            key = f.get('key') or decision_key(_page_id(f), f.get('why'))
             items.append((key, f, True))
         for c in info.get('changed') or []:
             if c.get('error'):
                 items.append((_save_failed_key(c), c, False))
             else:
-                plan['changed'].append(c)
+                fixes.append(c)
 
         tonight = set()
         fresh = {}
         for key, entry, is_flag in items:
-            tonight.add(key)
-            page = _page_of(key)
-            reported = key in saved['decisions'] or (
-                page in unsure and page in saved_pages)
-            if reported:
-                if is_flag:
-                    plan['still_waiting'] += 1
-                else:
-                    plan['still_unsaved'] += 1
+            if key in tonight:
                 continue
-            fresh[key] = today
-            plan['new_flags' if is_flag else 'changed'].append(entry)
+            tonight.add(key)
+            prior = saved['decisions'].get(key)
+            page = _page_of(key)
+            if (prior and prior['status'] in TOLD) or (
+                    page in unsure and page in told_pages):
+                continue
+            reuse = bool(prior) and prior['status'] == NEW and 'occ' in prior
+            occ = prior['occ'] if reuse else take()
+            fresh[key] = {'since': (prior or {}).get('since') or today,
+                          'occ': occ, 'status': NEW,
+                          'label': f"{entry.get('name')}: {entry.get('why')}"}
+            plan['new_flags' if is_flag else 'unsaved'].append(
+                dict(entry, occ=occ))
+            plan['refs'].append((part, key))
+            plan['identities'].append(
+                f"{part}|{'decision' if is_flag else 'unsaved'}|{key}|{occ}")
 
-        kept = {k: v for k, v in saved['decisions'].items()
-                if k in tonight or _page_of(k) in unsure}
-        plan['kept'][part] = {'decisions': kept}
-        plan['reported'][part] = {'decisions': {**kept, **fresh}}
+        for c in fixes:
+            occ = take()
+            plan['fixed'].append(dict(c, occ=occ))
+            plan['identities'].append(
+                f'{part}|fixed|{_page_id(c)}|{_sets_of(c)}|{occ}')
+
+        remembered = {k: copy.deepcopy(e)
+                      for k, e in saved['decisions'].items()
+                      if k in tonight or _page_of(k) in unsure}
+        remembered.update(fresh)
+        plan['boards'][part] = {'decisions': remembered}
+
+    plan['identities'].sort()
+    plan['next_occurrence'] = counter[0]
     return plan
 
+
+def remember(plan, status, via=None, reason=None):
+    """The boards to save once tonight's email had this outcome. `status`
+    'new' = nobody took it: nothing changes."""
+    boards = copy.deepcopy(plan['boards'])
+    if status == NEW:
+        return boards
+    for part, key in plan['refs']:
+        board = boards.get(part) or {}
+        target = (board.get('failure') if key is None
+                  else board.get('decisions', {}).get(key))
+        if target is None:
+            continue
+        target['status'] = status
+        if via:
+            target['via'] = via
+        if reason:
+            target['reason'] = reason
+    return boards
+
+
+# --------------------------------------------------------- the email ----
 
 def build_email(result, plan=None):
     """(subject, body) for the founder, or None on a quiet night.
 
-    Sends when a card was fixed, when a decision is new or really changed,
-    or when a board is newly unreadable. With no `plan` (the dry preview,
-    which has no saved state) everything open is listed.
+    Sends when a card was fixed, when a decision or a failed save is new or
+    really changed, or when a board is newly unreadable. With no `plan` (the
+    dry inventory, which has no saved state) everything open is listed. The
+    text never carries a raw error message.
     """
     plan = plan_report(result) if plan is None else plan
-    if not (plan['changed'] or plan['new_flags'] or plan['new_failures']):
+    if not (plan['fixed'] or plan['unsaved'] or plan['new_flags']
+            or plan['new_failures']):
         return None
 
     lines = []
     for f in plan['new_failures']:
         lines.append(f"Couldn't check everything: could not read "
-                     f"{f['board']}: {f['why']}")
+                     f"{f['board']} ({plain_reason(f['category'])}).")
         if f['category'] == 'not_shared':
             lines.append(f"Fix: open {f['board']} in Notion, the ... menu, "
                          'Connections, and add the DailyNest integration.')
     for f in plan['old_failures']:
-        lines.append(f"Still couldn't read {f['board']}. It is the same "
-                     'problem I already told you about, so I kept its list '
-                     'as it was.')
+        if f.get('told'):
+            lines.append(f"Still couldn't read {f['board']}. It is the same "
+                         'problem I already told you about, so I kept its '
+                         'list as it was.')
+        else:
+            lines.append(f"Still couldn't read {f['board']}, so I kept its "
+                         'list as it was.')
     if plan['new_failures'] or plan['old_failures']:
         lines.append('')
-    if plan['changed']:
-        lines.append('I fixed these cards:')
-        for c in plan['changed']:
-            err = f" (couldn't save: {c['error']})" if c.get('error') else ''
-            lines.append(f"- {c['name']}: {c['why']}{err}")
+    dry = result.get('write') is False
+    if plan['fixed']:
+        lines.append('I would fix these cards:' if dry
+                     else 'I fixed these cards:')
+        for c in plan['fixed']:
+            note = (' (the change saved, but I could not leave a note on '
+                    'the card)' if c.get('noted') is False else '')
+            lines.append(f"- {c['name']}: {c['why']}{note}")
+        lines.append('')
+    if plan['unsaved']:
+        lines.append('I tried to fix these, but the change did not save:')
+        for c in plan['unsaved']:
+            reason = plain_reason(c.get('error_kind')
+                                  or error_category(c.get('error')))
+            lines.append(f"- {c['name']}: {c['why']}. Not saved: {reason}.")
         lines.append('')
     if plan['new_flags']:
         lines.append('These need you to decide, so I left them alone:')
         for f in plan['new_flags']:
             lines.append(f"- {f['name']}: {f['why']}")
         lines.append('')
-    n = plan['still_waiting']
-    if n == 1:
-        lines.append('1 older decision is still waiting on you. Nothing '
-                     'about it changed, so it is not listed again.')
-    elif n:
-        lines.append(f'{n} older decisions are still waiting on you. Nothing '
-                     'about them changed, so they are not listed again.')
-    n = plan['still_unsaved']
-    if n == 1:
-        lines.append("1 card I already told you about still couldn't be "
-                     'saved.')
-    elif n:
-        lines.append(f"{n} cards I already told you about still couldn't be "
-                     'saved.')
     if result.get('github') not in ('ok',):
         lines.append("I couldn't ask GitHub about pull requests tonight, so "
                      "no card was moved for a merge or a close.")
-    lines.append('Nothing was deleted. Every change has a note on its card.')
+    closing = 'Nothing was deleted.'
+    if plan['fixed'] and all(c.get('noted') is True for c in plan['fixed']):
+        closing += ' Each card I fixed has a note saying what changed.'
+    lines.append(closing)
 
-    n_fix = len([c for c in plan['changed'] if not c.get('error')])
-    subject = (f'[DailyNest] Board tidy: fixed {n_fix}, '
+    subject = (f"[DailyNest] Board tidy: fixed {len(plan['fixed'])}, "
                f"{len(plan['new_flags'])} for you")
+    k = len(plan['unsaved'])
+    if k:
+        subject += f", {k} {'fix' if k == 1 else 'fixes'} did not save"
+    if plan['new_failures']:
+        subject += ', could not read ' + ' and '.join(
+            f['board'] for f in plan['new_failures'])
     return subject, '\n'.join(lines).strip() + '\n'
 
 
-def outbox_accepted(outcome):
-    """True only when the outbox durably took the email: `submitted` (sent)
-    or `queued` (a stored row the retry job delivers)."""
-    return (isinstance(outcome, dict) and bool(outcome.get('durable'))
-            and outcome.get('status') in ('submitted', 'queued'))
+def report_incident_key(today, email, identities=()):
+    """One outbox row per report. The outbox re-sends the STORED text of an
+    existing key and never reads the new text, so the key must differ
+    whenever the report is about different things, even when it reads the
+    same: two cards with the same title and reason, or one decision that was
+    resolved and came back."""
+    material = '\n'.join(sorted(identities)) + '\n\n' + email[0] + '\n' + email[1]
+    return (f'board-tidy:{today}:'
+            + hashlib.sha256(material.encode('utf-8')).hexdigest()[:16])
 
 
-def report_incident_key(today, email):
-    """One outbox row per exact report. The outbox re-sends the STORED text
-    of an existing key and never reads the new text, so a day-only key would
-    tell a forced second run with different news that the old email went."""
-    digest = hashlib.sha256(
-        (email[0] + '\n' + email[1]).encode('utf-8')).hexdigest()[:16]
-    return f'board-tidy:{today}:{digest}'
+# ------------------------------------------------------------ delivery ----
+
+def stored_outcome(incident_key, now, db=None):
+    """What the founder outbox says became of one report: 'sent', 'pending',
+    'needs_attention' or 'missing'. None when the outbox could not be
+    asked."""
+    try:
+        import founder_ops
+        if db is None:
+            from database import Database
+            db = Database()
+        row = founder_ops.get_founder_alert(db, incident_key, kind='report')
+        if not row:
+            return 'missing'
+        status = row.get('send_status') or ''
+        if status == 'sent':
+            return 'sent'
+        if status == 'needs_attention':
+            return 'needs_attention'
+        retry_until = founder_ops._parse_stamp(
+            founder_ops._payload(row).get('retry_until'))
+        # The outbox never sends past this point, so waiting longer is waiting
+        # for something that cannot happen.
+        if retry_until and founder_ops._utc_naive(now) >= retry_until:
+            return 'needs_attention'
+        return 'pending'
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def delivery_status(outcome, via, now):
+    """The status to remember for an email, from what the outbox said or,
+    when it said nothing usable, from the row it may still have stored."""
+    if isinstance(outcome, dict) and outcome.get('durable'):
+        said = {'submitted': REPORTED, 'queued': PENDING,
+                'needs_attention': HELD}.get(outcome.get('status'))
+        if said:
+            return said
+    return {'sent': REPORTED, 'pending': PENDING,
+            'needs_attention': HELD}.get(stored_outcome(via, now), NEW)
+
+
+def _outbox_name(status):
+    return {REPORTED: 'submitted', PENDING: 'queued',
+            HELD: 'needs_attention'}.get(status, 'not_taken')
+
+
+def settle_pending(state, lookup):
+    """Ask the outbox about every email still marked pending. Pure given
+    `lookup(incident_key) -> outcome`; the argument is never changed."""
+    out = copy.deepcopy(state)
+    boards = _as_dict(_as_dict(out).get('boards'))
+    answers = {}
+
+    def settle(entry):
+        via = entry.get('via')
+        if entry['status'] != PENDING or not via:
+            return
+        if via not in answers:
+            answers[via] = lookup(via)
+        outcome = answers[via]
+        if outcome == 'sent':
+            entry['status'] = REPORTED
+        elif outcome in ('needs_attention', 'missing'):
+            entry['status'] = HELD
+            entry['reason'] = ('outbox_needs_attention'
+                               if outcome == 'needs_attention'
+                               else 'outbox_row_missing')
+
+    for part, _board in BOARDS:
+        if part not in boards:
+            continue
+        saved = _saved_board(out, part)
+        for entry in saved['decisions'].values():
+            settle(entry)
+        if 'failure' in saved:
+            settle(saved['failure'])
+        boards[part] = saved
+    return out
+
+
+def waiting_lists(state):
+    """(pending, held): what is in an email the outbox still holds, and what
+    a person has to reconcile."""
+    pending, held = [], []
+    for part, board in BOARDS:
+        saved = _saved_board(state, part)
+        items = [(k, e) for k, e in sorted(saved['decisions'].items())]
+        if 'failure' in saved:
+            items.append(('could not read', saved['failure']))
+        for key, entry in items:
+            if entry['status'] not in (PENDING, HELD):
+                continue
+            row = {'board': board, 'key': key,
+                   'label': entry.get('label') or key,
+                   'since': entry.get('since'), 'via': entry.get('via')}
+            if entry['status'] == HELD:
+                row['reason'] = entry.get('reason')
+                held.append(row)
+            else:
+                pending.append(row)
+    return pending, held
+
+
+def _via_matches(entry, via):
+    if via is None:
+        return True
+    own = entry.get('via')
+    return own == via if own else via == 'migration'
+
+
+def reconcile_held(how, via=None):
+    """A person's answer about held items. 'delivered': she has seen them,
+    remember them as reported. 'resend': forget them, so the next pass
+    reports them as new. `via` limits it to one email's items."""
+    if how not in ('delivered', 'resend'):
+        return {'ok': False,
+                'reason': "reconcile must be 'delivered' or 'resend'"}
+    state = read_state()
+    boards = _as_dict(state.get('boards'))
+    settled = []
+    for part, _board in BOARDS:
+        if part not in boards:
+            continue
+        saved = _saved_board(state, part)
+        for key, entry in list(saved['decisions'].items()):
+            if entry['status'] != HELD or not _via_matches(entry, via):
+                continue
+            settled.append(entry.get('label') or key)
+            if how == 'resend':
+                del saved['decisions'][key]
+            else:
+                entry.update(status=REPORTED)
+                entry.pop('reason', None)
+        failure = saved.get('failure')
+        if failure and failure['status'] == HELD and _via_matches(failure, via):
+            settled.append(failure.get('label') or 'could not read')
+            if how == 'resend':
+                del saved['failure']
+            else:
+                failure.update(status=REPORTED)
+                failure.pop('reason', None)
+        boards[part] = saved
+    state['boards'] = boards
+    write_state(state)
+    return {'ok': True, 'how': how, 'settled': settled}
+
+
+# ----------------------------------------------- the old-format emails ----
+
+OLD_KEY = re.compile(r'^board-tidy:\d{4}-\d{2}-\d{2}$')
+LOOKUP = object()
+
+_OLD_HEADER = 'These need you to decide, so I left them alone:'
+_OLD_LINES = (
+    ('waiting_pr_closed', re.compile(
+        r'^(.+): waiting on you, but PR (\d+) was closed without merging '
+        r'on .*$')),
+    ('waiting_pr_merged', re.compile(
+        r'^(.+): waiting on you, but PR (\d+) already merged on .*$')),
+    ('tool_stale', re.compile(
+        r'^(.+): says (.+) is on it, but nothing has changed in \d+ days$')),
+    ('waiting_long', re.compile(r'^(.+): waiting on you for \d+ days$')),
+    ('done_not_shipped', re.compile(
+        r'^(.+): ticked Done but its status says (.+)$')),
+)
+_OLD_UNREAD = (('Cursor Tasks', 'cards'), ('the Roadmap', 'roadmap'))
+
+
+def _old_decision(line):
+    for kind, pattern in _OLD_LINES:
+        m = pattern.match(line)
+        if not m:
+            continue
+        name, *facts = m.groups()
+        if kind == 'done_not_shipped' and facts == ['nothing']:
+            facts = ['']
+        if kind == 'waiting_long':
+            facts = []
+        return name, kind, tuple(facts)
+    return None
+
+
+def parse_old_report(body):
+    """What an old-format board tidy email said: its decisions as
+    (name, kind, legacy facts) and which boards it could not read, each with
+    the safe category of the reason. Pure."""
+    decisions, unread = [], {}
+    lines = str(body or '').splitlines()
+    in_list = False
+    for line in lines:
+        if line.strip() == _OLD_HEADER:
+            in_list = True
+            continue
+        if in_list:
+            if not line.strip():
+                in_list = False
+            elif line.startswith('- '):
+                found = _old_decision(line[2:])
+                if found:
+                    decisions.append(found)
+        if line.startswith("Couldn't check everything:"):
+            for label, part in _OLD_UNREAD:
+                m = re.search(
+                    r'could not read ' + re.escape(label) + r': (.*?)'
+                    r'(?:; could not read |$)', line)
+                if m:
+                    unread[part] = error_category(m.group(1))
+    return {'decisions': decisions, 'unread': unread}
+
+
+def last_old_report(db=None):
+    """The newest old-format board tidy email the provider took, parsed, or
+    None."""
+    try:
+        import founder_ops
+        if db is None:
+            from database import Database
+            db = Database()
+        rows = db.list_lifecycle_sends_for_campaign(
+            founder_ops.CAMPAIGN, statuses=('sent',))
+        rows = [r for r in rows or []
+                if r.get('step') == 'report'
+                and OLD_KEY.match(str(r.get('episode_id') or ''))]
+        if not rows:
+            return None
+        newest = max(rows, key=lambda r: r['episode_id'])
+        body = json.loads(newest['eligibility'])['body']
+        parsed = parse_old_report(body)
+        key = newest['episode_id']
+        return dict(parsed, incident_key=key, day=key.split(':', 1)[1])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_legacy(state):
+    return 'last_flags' in _as_dict(state)
+
+
+def _needs_reconcile(state, part):
+    if not _is_legacy(state):
+        return False
+    board = _as_dict(_as_dict(state.get('boards')).get(part))
+    return not board or board.get('legacy') is True
+
+
+def _sig(name, kind, facts):
+    return (name, kind, tuple(facts))
+
+
+def _sig_of(flag):
+    """What an old-format line could say about a current decision."""
+    return _sig(flag.get('name'), flag.get('kind'), flag.get('legacy') or ())
+
+
+def reconcile_legacy(result, state, today, report=LOOKUP):
+    """First nights on the new format: match what is open against the last
+    old-format email instead of sending it all again. Pure when `report` is
+    passed. Returns (state, summary); summary is None when nothing needed
+    it."""
+    parts = [(p, b) for p, b in BOARDS if _needs_reconcile(state, p)]
+    if not parts:
+        return state, None
+    if report is LOOKUP:
+        report = last_old_report()
+    state = copy.deepcopy(state)
+    boards = state.setdefault('boards', {})
+    if not isinstance(boards, dict):
+        boards = state['boards'] = {}
+    counter = _first_occurrence(state)
+    summary = {'last_report': ({'incident_key': report['incident_key'],
+                                'day': report['day']} if report else None),
+               'matched': [], 'new': [], 'ambiguous': []}
+
+    for part, board in parts:
+        info = _as_dict(result.get(part))
+        saved = _saved_board(state, part)
+        if info.get('read') is False:
+            kept = {'decisions': saved['decisions'], 'legacy': True}
+            if 'failure' in saved:
+                kept['failure'] = saved['failure']
+            elif report and report['unread'].get(part) == (
+                    info.get('error_kind') or 'other'):
+                kept['failure'] = {
+                    'category': report['unread'][part],
+                    'since': report['day'], 'status': REPORTED,
+                    'via': report['incident_key'], 'occ': counter,
+                    'label': f'could not read {board}'}
+                counter += 1
+            boards[part] = kept
+            continue
+
+        flags = list(info.get('flags') or [])
+        unsure = {str(p) for p in info.get('unsure') or []}
+        old = [d for d in (report or {}).get('decisions', [])
+               if (part == 'roadmap') == (d[1] == 'done_not_shipped')]
+
+        n_old = {}
+        for d in old:
+            n_old[_sig(*d)] = n_old.get(_sig(*d), 0) + 1
+        n_cur = {}
+        for f in flags:
+            n_cur[_sig_of(f)] = n_cur.get(_sig_of(f), 0) + 1
+        old_names = {d[0] for d in old}
+        names = {}
+        for f in flags:
+            names[f.get('name')] = names.get(f.get('name'), 0) + 1
+
+        decisions = {}
+        for f in flags:
+            key = f.get('key') or decision_key(_page_id(f), f.get('why'))
+            label = f"{f.get('name')}: {f.get('why')}"
+            s = _sig_of(f)
+            entry = {'since': today, 'occ': counter, 'label': label}
+            if report is None:
+                entry.update(status=HELD, reason='no_last_report')
+            elif n_old.get(s, 0):
+                if n_cur[s] <= n_old[s] or n_cur[s] == 1:
+                    entry.update(status=REPORTED, since=report['day'],
+                                 via=report['incident_key'])
+                else:
+                    entry.update(status=HELD, reason='ambiguous_match')
+            elif (_page_of(key) in unsure and names[f.get('name')] == 1
+                  and f.get('name') in old_names):
+                entry.update(status=REPORTED, since=report['day'],
+                             via=report['incident_key'])
+            else:
+                summary['new'].append(label)
+                continue
+            counter += 1
+            decisions[key] = entry
+            summary['matched' if entry['status'] == REPORTED
+                    else 'ambiguous'].append(label)
+        boards[part] = {'decisions': decisions}
+
+    state['next_occurrence'] = counter
+    return state, summary
+
+
+# ----------------------------------------------------------- inventory ----
+
+INVENTORY_LABEL = ('Inventory: everything open on both boards right now, '
+                   'including what was already reported. This is not the '
+                   'next email.')
+
+
+def inventory_view(client, now=None):
+    """The read-only view behind /admin/board-tidy: every change the job
+    would make and every decision that is open, labelled as an inventory.
+    Nothing is written, nothing is sent."""
+    now = now or datetime.now(timezone.utc)
+    result = tidy(client, write=False, now=now)
+    email = build_email(result)
+    result['view'] = 'inventory'
+    result['inventory'] = {'label': INVENTORY_LABEL,
+                           'subject': email[0] if email else None,
+                           'body': email[1] if email else None}
+    state = settle_pending(read_state(),
+                           lambda key: stored_outcome(key, now))
+    result['pending'], result['held'] = waiting_lists(state)
+    if any(_needs_reconcile(state, p) for p, _b in BOARDS):
+        result['migration'] = reconcile_legacy(
+            result, state, now.date().isoformat())[1]
+    return result
 
 
 # ---------------------------------------------------------- scheduling ----
@@ -747,29 +1272,45 @@ def run_scheduled(force=False, now=None):
     n_changed = (len(result['cards']['changed'])
                  + len(result['roadmap']['changed']))
     n_flags = len(result['cards']['flags']) + len(result['roadmap']['flags'])
+    state = settle_pending(state, lambda key: stored_outcome(key, now))
+    state, migration = reconcile_legacy(result, state, today)
     plan = plan_report(result, state, today)
     print(f"[board-tidy] {today}: changed {n_changed}, flagged {n_flags} "
           f"({len(plan['new_flags'])} new), github={result['github']}"
           + ('' if result['ok'] else f", INCOMPLETE: {result['reason']}"))
 
     email = build_email(result, plan)
-    accepted = False
+    status, via = NEW, None
     if email:
+        via = report_incident_key(today, email, plan['identities'])
+        outcome = None
         try:
             from notifications import send_alert_email
-            outcome = send_alert_email(
-                email[0], email[1], kind='report',
-                incident_key=report_incident_key(today, email))
-            accepted = outbox_accepted(outcome)
-            if not accepted:
-                print('[board-tidy] the outbox did not take the email; '
-                      'nothing is marked as reported')
+            outcome = send_alert_email(email[0], email[1], kind='report',
+                                       incident_key=via, now=now)
         except Exception as e:  # noqa: BLE001
             print(f'[board-tidy] email failed (non-fatal): {e}')
-
+        status = delivery_status(outcome, via, now)
+        if status == NEW:
+            print('[board-tidy] the outbox did not take the email; it goes '
+                  'out with the next one')
+    boards = remember(plan, status, via,
+                      reason='outbox_needs_attention' if status == HELD
+                      else None)
     new_state = dict(state, last_run_day=today, last_changed=n_changed,
-                     boards=plan['reported'] if accepted else plan['kept'])
-    new_state.pop('last_flags', None)
+                     boards=boards, next_occurrence=plan['next_occurrence'])
+    if not any(b.get('legacy') for b in boards.values()):
+        new_state.pop('last_flags', None)
     write_state(new_state)
-    result['emailed'] = accepted
+
+    pending, held = waiting_lists(new_state)
+    result.update(emailed=(status == REPORTED),
+                  outbox={'status': _outbox_name(status) if email else None,
+                          'incident_key': via},
+                  pending=pending, held=held)
+    if migration is not None:
+        result['migration'] = migration
+    if held:
+        print(f'[board-tidy] {len(held)} item(s) held for a person to '
+              'reconcile, not resent; see /admin/board-tidy')
     return result

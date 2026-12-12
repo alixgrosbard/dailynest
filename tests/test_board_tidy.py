@@ -357,6 +357,8 @@ def test_an_unreadable_board_is_reported_never_clean(github):
     assert result['roadmap']['changed']
     subject, body = bt.build_email(result)
     assert 'DailyNest integration' in body
+    assert 'Could not find database' not in body
+    assert subject.endswith('could not read Cursor Tasks')
 
 
 # ------------------------------------------------------------------ email ---
@@ -374,12 +376,12 @@ def test_quiet_night_sends_nothing():
 def test_same_flags_two_nights_running_stay_quiet():
     r = _result(flags=[{'name': 'x', 'why': 'waiting on you for 40 days',
                         'id': 'p1', 'key': 'p1|waiting_long'}])
-    first = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
-    assert first is not None
-    saved = bt.plan_report(r, {}, '2026-09-26')['reported']
-    tomorrow = bt.plan_report(r, {'boards': saved}, '2026-09-27')
+    plan = bt.plan_report(r, {}, '2026-09-26')
+    assert bt.build_email(r, plan) is not None
+    boards = bt.remember(plan, bt.REPORTED, via='board-tidy:x')
+    tomorrow = bt.plan_report(r, {'boards': boards}, '2026-09-27')
     assert bt.build_email(r, tomorrow) is None
-    assert tomorrow['still_waiting'] == 1
+    assert tomorrow['new_flags'] == []
 
 
 def test_a_change_always_emails_in_plain_words():
@@ -504,22 +506,541 @@ def test_state_pieces_that_are_malformed_read_as_empty():
         assert [f['name'] for f in plan['new_flags']] == ['x']
 
 
+def _told(since='2026-09-20', occ=1, status='reported', **extra):
+    return dict({'since': since, 'occ': occ, 'status': status}, **extra)
+
+
 def test_an_unread_board_keeps_its_saved_decisions_and_failure():
-    state = {'boards': {'cards': {
-        'decisions': {'p|k': '2026-09-20'},
-        'failure': {'category': 'not_shared', 'since': '2026-09-21'}}}}
+    state = {'next_occurrence': 3, 'boards': {'cards': {
+        'decisions': {'p|k': _told()},
+        'failure': dict(_told('2026-09-21', 2), category='not_shared')}}}
     r = _result()
     r['cards'].update(read=False, error='nope', error_kind='not_shared')
     plan = bt.plan_report(r, state, '2026-09-26')
     assert plan['old_failures'] and not plan['new_failures']
-    assert plan['kept']['cards'] == state['boards']['cards']
-    assert plan['reported']['cards'] == state['boards']['cards']
+    assert plan['boards']['cards'] == state['boards']['cards']
+    assert plan['refs'] == []
     r['cards']['error_kind'] = 'unauthorized'
     plan = bt.plan_report(r, state, '2026-09-26')
     assert plan['new_failures'][0]['category'] == 'unauthorized'
-    assert plan['reported']['cards']['failure'] == {
-        'category': 'unauthorized', 'since': '2026-09-26'}
-    assert plan['reported']['cards']['decisions'] == {'p|k': '2026-09-20'}
+    assert plan['boards']['cards']['failure'] == {
+        'category': 'unauthorized', 'since': '2026-09-26', 'occ': 3,
+        'status': 'new', 'label': 'could not read Cursor Tasks'}
+    assert plan['boards']['cards']['decisions'] == {'p|k': _told()}
+    assert plan['refs'] == [('cards', None)]
+
+
+# ------------------------------------------------- PR in the decision ---
+
+def _decide(column, who, days, pr_facts, where='On hold'):
+    return bt.decide_card(card(column, where, who), ago(days), pr_facts,
+                          NOW)[1]
+
+
+def test_a_long_wait_names_the_linked_pr_and_it_is_part_of_the_key():
+    none = _decide('Waiting on you', 'Alix herself', 40, None)
+    opened = _decide('Waiting on you', 'Alix herself', 40,
+                     pr('open', number=368))
+    merged = _decide('Waiting on you', 'Alix herself', 40,
+                     pr('merged', number=368), where='Live')
+    silent = _decide('Waiting on you', 'Alix herself', 40,
+                     pr(None, number=368))
+    assert none == 'waiting on you for 40 days'
+    assert opened == 'waiting on you for 40 days (PR 368 is open)'
+    assert merged == 'waiting on you for 40 days (PR 368 has merged)'
+    assert silent == 'waiting on you for 40 days (PR 368)'
+    assert bt.decision_key('c1', none) == 'c1|waiting_long'
+    assert bt.decision_key('c1', opened) == 'c1|waiting_long|368'
+    assert bt.decision_key('c1', opened) == bt.decision_key(
+        'c1', _decide('Waiting on you', 'Alix herself', 41,
+                      pr('open', number=368)))
+    assert bt.decision_key('c1', opened) != bt.decision_key(
+        'c1', _decide('Waiting on you', 'Alix herself', 40,
+                      pr('open', number=369)))
+    assert opened.legacy == () and opened.facts == ('368',)
+
+
+def test_a_project_card_names_no_pr_in_its_long_wait():
+    flag = bt.decide_card(project('Waiting on you', 'Codex', 'On hold'),
+                          ago(31), pr('open', number=631), NOW)[1]
+    assert flag == 'waiting on you for 31 days'
+    assert bt.decision_key('p', flag) == 'p|waiting_long'
+
+
+def test_a_stale_tool_names_the_linked_pr():
+    flag = _decide('Test', 'Codex', 25, pr('open', number=495), where='Live')
+    assert flag == ('says Codex is on it, but nothing has changed in 25 days'
+                    ' (PR 495 is open)')
+    assert bt.decision_key('c1', flag) == 'c1|tool_stale|Codex|495'
+    assert flag.legacy == ('Codex',)
+
+
+def test_closed_merged_and_done_not_shipped_keys_are_unchanged():
+    closed = bt.decide_card(
+        card('Waiting on you', 'Not merged — tested', 'Alix herself'), ago(3),
+        pr('closed', number=493), NOW)[1]
+    assert bt.decision_key('c1', closed) == 'c1|waiting_pr_closed|493'
+    assert closed.legacy == ('493',)
+    _, roadmap = bt.decide_roadmap({'Status': 'In progress', 'Done': True},
+                                   ago(1), NOW)
+    assert bt.decision_key('r1', roadmap) == 'r1|done_not_shipped|In progress'
+
+
+def test_flag_entries_carry_kind_and_legacy_facts(github):
+    client = FakeClient({bt.CURSOR_TASKS_DB: [_row(
+        1, card('Waiting on you', 'Not merged — tested', 'Alix herself',
+                Link='https://github.com/alixgrosbard/dailynest/pull/493'))]})
+    result = bt.tidy(client, write=False, now=NOW, deployed='b' * 40)
+    [flag] = result['cards']['flags']
+    assert flag['kind'] == 'waiting_pr_closed' and flag['legacy'] == ['493']
+
+
+# ----------------------------------------------------- safe error words ---
+
+def test_a_rejected_request_is_its_own_category():
+    for code in ('validation_error', 'invalid_request', 'invalid_json',
+                 'invalid_request_url', 'conflict_error'):
+        assert bt.error_category(_CodeError('x', code=code)) == 'rejected'
+    for status in (400, 409, 422):
+        assert bt.error_category(_CodeError('x', status=status)) == 'rejected'
+    assert bt.error_category('body failed validation') == 'rejected'
+    assert bt.error_category('API token is invalid.') == 'unauthorized'
+    assert bt.error_category(_CodeError(
+        'x', code='object_not_found', status=400)) == 'not_shared'
+
+
+def test_every_category_has_plain_words():
+    for category in ('not_shared', 'unauthorized', 'forbidden',
+                     'rate_limited', 'unreachable', 'rejected', 'other'):
+        assert bt.plain_reason(category)
+    assert bt.plain_reason('nonsense') == bt.REASONS['other']
+    assert bt.plain_reason(None) == bt.REASONS['other']
+
+
+# ------------------------------------------------- the incident key ---
+
+def test_the_key_differs_when_the_report_is_about_other_things():
+    email = ('[DailyNest] Board tidy: fixed 0, 1 for you', 'same text\n')
+    a = bt.report_incident_key('2026-09-26', email, ['cards|decision|c1|1'])
+    b = bt.report_incident_key('2026-09-26', email, ['cards|decision|c2|2'])
+    again = bt.report_incident_key('2026-09-26', email,
+                                   ['cards|decision|c1|1'])
+    assert a != b and a == again
+    assert a.startswith('board-tidy:2026-09-26:')
+    assert bt.report_incident_key('2026-09-26', email, ['x', 'y']) == \
+        bt.report_incident_key('2026-09-26', email, ['y', 'x'])
+    assert a != bt.report_incident_key(
+        '2026-09-26', (email[0], 'other text\n'), ['cards|decision|c1|1'])
+
+
+# -------------------------------------------------------- plan and remember ---
+
+def _flag(page='p1', why='waiting on you for 40 days', kind='waiting_long',
+          name='x', legacy=()):
+    return {'name': name, 'why': why, 'id': page, 'kind': kind,
+            'legacy': list(legacy), 'key': f'{page}|{kind}'}
+
+
+def test_a_plan_hands_out_occurrence_numbers_in_order_and_is_pure():
+    r = _result(flags=[_flag('p1'), _flag('p2')],
+                changed=[{'name': 'Fix', 'why': 'w', 'id': 'f1',
+                          'set': {'Column': 'Done'}}])
+    r['roadmap']['flags'] = [_flag('r1', kind='done_not_shipped')]
+    state = {'next_occurrence': 7}
+    before = json.dumps([r, state], sort_keys=True)
+    plan = bt.plan_report(r, state, '2026-09-26')
+    assert json.dumps([r, state], sort_keys=True) == before
+    assert [f['occ'] for f in plan['new_flags']] == [7, 8, 10]
+    assert [c['occ'] for c in plan['fixed']] == [9]
+    assert plan['next_occurrence'] == 11
+    assert plan['identities'] == sorted(plan['identities'])
+    assert 'cards|fixed|f1|Column=Done|9' in plan['identities']
+    assert 'cards|decision|p1|waiting_long|7' in plan['identities']
+    assert plan['refs'] == [('cards', 'p1|waiting_long'),
+                            ('cards', 'p2|waiting_long'),
+                            ('roadmap', 'r1|done_not_shipped')]
+    json.dumps(plan['boards'])
+
+
+def test_a_remembered_new_item_reuses_its_number_and_a_told_one_is_quiet():
+    r = _result(flags=[_flag('p1')])
+    state = {'next_occurrence': 5, 'boards': {'cards': {'decisions': {
+        'p1|waiting_long': _told(status='new', occ=3)}}}}
+    plan = bt.plan_report(r, state, '2026-09-26')
+    assert plan['new_flags'][0]['occ'] == 3
+    assert plan['next_occurrence'] == 5
+    for status in ('pending', 'reported', 'held'):
+        state['boards']['cards']['decisions']['p1|waiting_long'] = _told(
+            status=status)
+        assert bt.plan_report(r, state, '2026-09-26')['new_flags'] == []
+
+
+def test_a_resolved_item_is_dropped_whatever_its_status():
+    state = {'boards': {'cards': {'decisions': {
+        'gone|waiting_long': _told(status='held', reason='x')}}}}
+    plan = bt.plan_report(_result(), state, '2026-09-26')
+    assert plan['boards']['cards'] == {'decisions': {}}
+    assert bt.build_email(_result(), plan) is None
+
+
+def test_an_unanswered_pr_keeps_what_was_said_about_the_page():
+    r = _result(flags=[_flag('p1', kind='waiting_long')])
+    r['cards']['unsure'] = ['p1']
+    state = {'boards': {'cards': {'decisions': {
+        'p1|waiting_pr_closed|493': _told()}}}}
+    plan = bt.plan_report(r, state, '2026-09-26')
+    assert plan['new_flags'] == []
+    assert 'p1|waiting_pr_closed|493' in plan['boards']['cards']['decisions']
+
+
+def test_remember_marks_only_the_items_in_tonights_email():
+    r = _result(flags=[_flag('p1')])
+    r['cards'].update(read=True)
+    r['roadmap'].update(read=False, error='x', error_kind='not_shared')
+    plan = bt.plan_report(r, {}, '2026-09-26')
+    before = json.dumps(plan, sort_keys=True, default=list)
+    boards = bt.remember(plan, bt.PENDING, via='board-tidy:k')
+    assert json.dumps(plan, sort_keys=True, default=list) == before
+    assert boards['cards']['decisions']['p1|waiting_long']['status'] == 'pending'
+    assert boards['cards']['decisions']['p1|waiting_long']['via'] == 'board-tidy:k'
+    assert boards['roadmap']['failure']['status'] == 'pending'
+    held = bt.remember(plan, bt.HELD, via='k', reason='outbox_needs_attention')
+    assert held['cards']['decisions']['p1|waiting_long']['reason'] == \
+        'outbox_needs_attention'
+    assert bt.remember(plan, bt.NEW)['cards']['decisions'][
+        'p1|waiting_long']['status'] == 'new'
+
+
+# --------------------------------------------------------- settle_pending ---
+
+def test_settling_asks_once_per_email_and_never_changes_its_argument():
+    def pending(via, **extra):
+        return _told(status='pending', via=via, **extra)
+
+    state = {'next_occurrence': 4, 'boards': {
+        'cards': {'decisions': {
+            'a|k': pending('sent-one'), 'b|k': pending('sent-one'),
+            'c|k': pending('gave-up'), 'd|k': pending('gone'),
+            'e|k': pending('waiting'), 'f|k': pending('unknown'),
+            'g|k': _told(status='reported', via='sent-one')},
+            'failure': dict(pending('sent-one'), category='not_shared')},
+        'roadmap': {'decisions': {'h|k': pending('gave-up')}}}}
+    snapshot = json.dumps(state, sort_keys=True)
+    asked = []
+    answers = {'sent-one': 'sent', 'gave-up': 'needs_attention',
+               'gone': 'missing', 'waiting': 'pending', 'unknown': None}
+
+    def lookup(key):
+        asked.append(key)
+        return answers[key]
+
+    out = bt.settle_pending(state, lookup)
+    assert json.dumps(state, sort_keys=True) == snapshot
+    assert sorted(asked) == sorted(set(asked)) == sorted(answers)
+    cards = out['boards']['cards']['decisions']
+    assert cards['a|k']['status'] == cards['b|k']['status'] == 'reported'
+    assert out['boards']['cards']['failure']['status'] == 'reported'
+    assert cards['c|k']['status'] == 'held'
+    assert cards['c|k']['reason'] == 'outbox_needs_attention'
+    assert cards['d|k']['reason'] == 'outbox_row_missing'
+    assert cards['e|k']['status'] == cards['f|k']['status'] == 'pending'
+    assert out['boards']['roadmap']['decisions']['h|k']['status'] == 'held'
+    json.dumps(out)
+
+
+def test_waiting_lists_split_pending_from_held():
+    state = {'boards': {
+        'cards': {'decisions': {
+            'b|k': _told(status='held', reason='ambiguous_match',
+                         label='B: w'),
+            'a|k': _told(status='pending', via='v', label='A: w'),
+            'z|k': _told()},
+            'failure': dict(_told(status='held', reason='no_last_report'),
+                            category='not_shared')},
+        'roadmap': {'decisions': {'r|k': _told(status='pending', via='v')}}}}
+    pending, held = bt.waiting_lists(state)
+    assert [p['key'] for p in pending] == ['a|k', 'r|k']
+    assert pending[0] == {'board': 'Cursor Tasks', 'key': 'a|k',
+                          'label': 'A: w', 'since': '2026-09-20', 'via': 'v'}
+    assert [h['key'] for h in held] == ['b|k', 'could not read']
+    assert held[0]['reason'] == 'ambiguous_match'
+    assert pending[1]['board'] == 'the Roadmap'
+
+
+# ----------------------------------------------------- the old-format email ---
+
+OLD_BODY = """Couldn't check everything: could not read Cursor Tasks: Could not find database abc; could not read the Roadmap: API token is invalid.
+Fix: open Cursor Tasks in Notion, the ... menu, Connections, and add the DailyNest integration.
+
+I fixed these cards:
+- Fixed one: PR 5 merged on Sep 9
+
+These need you to decide, so I left them alone:
+- Stale waiting card: waiting on you for 39 days
+- Closed one: waiting on you, but PR 493 was closed without merging on Sep 24
+- Merged one: waiting on you, but PR 248 already merged on Sep 22. Is anything still yours to do?
+- Tool card: says Codex is on it, but nothing has changed in 25 days
+- Plan: phase 2: waiting on you for 31 days
+- Old roadmap project: ticked Done but its status says In progress
+- Blank roadmap project: ticked Done but its status says nothing
+- Something else entirely
+
+Nothing was deleted. Every change has a note on its card.
+"""
+
+
+def test_an_old_format_email_is_read_back_into_decisions_and_outages():
+    parsed = bt.parse_old_report(OLD_BODY)
+    assert parsed['decisions'] == [
+        ('Stale waiting card', 'waiting_long', ()),
+        ('Closed one', 'waiting_pr_closed', ('493',)),
+        ('Merged one', 'waiting_pr_merged', ('248',)),
+        ('Tool card', 'tool_stale', ('Codex',)),
+        ('Plan: phase 2', 'waiting_long', ()),
+        ('Old roadmap project', 'done_not_shipped', ('In progress',)),
+        ('Blank roadmap project', 'done_not_shipped', ('',)),
+    ]
+    assert parsed['unread'] == {'cards': 'not_shared',
+                                'roadmap': 'unauthorized'}
+    assert bt.parse_old_report('') == {'decisions': [], 'unread': {}}
+    assert bt.parse_old_report(None) == {'decisions': [], 'unread': {}}
+
+
+# --------------------------------------------------------- reconcile_legacy ---
+
+def _old(*decisions, unread=None, day='2026-09-25'):
+    return {'incident_key': f'board-tidy:{day}', 'day': day,
+            'decisions': list(decisions), 'unread': unread or {}}
+
+
+def _cur(name, kind='waiting_long', legacy=(), page=None):
+    page = page or name.lower().replace(' ', '-')
+    f = _flag(page, why=f'{name} sentence', kind=kind, name=name,
+              legacy=legacy)
+    return f
+
+
+def _legacy_state(**extra):
+    return dict({'last_run_day': '2026-09-25', 'last_flags': 'abc'}, **extra)
+
+
+def test_a_state_without_old_emails_or_with_a_board_done_is_left_alone():
+    r = _result(flags=[_cur('A')])
+    for state in ({}, {'last_run_day': '2026-09-25'},
+                  _legacy_state(boards={'cards': {'decisions': {}},
+                                        'roadmap': {'decisions': {}}})):
+        assert bt.reconcile_legacy(r, state, '2026-09-26', report=None) == (
+            state, None)
+
+
+def test_matching_decisions_are_kept_quiet_and_new_ones_are_left_to_report():
+    r = _result(flags=[_cur('A'), _cur('B', kind='tool_stale',
+                                       legacy=('Codex',)),
+                       _cur('Fresh')])
+    r['roadmap']['flags'] = [_cur('R', kind='done_not_shipped',
+                                  legacy=('In progress',), page='r1')]
+    state = _legacy_state()
+    snapshot = json.dumps([state, r], sort_keys=True)
+    report = _old(('A', 'waiting_long', ()), ('B', 'tool_stale', ('Codex',)),
+                  ('R', 'done_not_shipped', ('In progress',)))
+    out, summary = bt.reconcile_legacy(r, state, '2026-09-26', report=report)
+    assert json.dumps([state, r], sort_keys=True) == snapshot
+    cards = out['boards']['cards']
+    assert 'legacy' not in cards
+    assert sorted(cards['decisions']) == ['a|waiting_long',
+                                          'b|tool_stale']
+    entry = cards['decisions']['a|waiting_long']
+    assert entry['status'] == 'reported' and entry['since'] == '2026-09-25'
+    assert entry['via'] == 'board-tidy:2026-09-25'
+    assert entry['label'] == 'A: A sentence'
+    assert out['boards']['roadmap']['decisions']['r1|done_not_shipped']
+    assert summary['new'] == ['Fresh: Fresh sentence']
+    assert len(summary['matched']) == 3 and summary['ambiguous'] == []
+    assert summary['last_report'] == {'incident_key': 'board-tidy:2026-09-25',
+                                      'day': '2026-09-25'}
+    # What was left out is new to the planner, so it gets reported.
+    plan = bt.plan_report(r, out, '2026-09-26')
+    assert [f['name'] for f in plan['new_flags']] == ['Fresh']
+    json.dumps(out)
+
+
+def test_look_alikes_with_fewer_old_lines_are_held_for_review():
+    r = _result(flags=[_cur('Twin', page='t1'), _cur('Twin', page='t2'),
+                       _cur('Solo', page='s1')])
+    report = _old(('Twin', 'waiting_long', ()), ('Solo', 'waiting_long', ()))
+    out, summary = bt.reconcile_legacy(r, _legacy_state(), '2026-09-26',
+                                       report=report)
+    entries = out['boards']['cards']['decisions']
+    assert entries['t1|waiting_long']['reason'] == 'ambiguous_match'
+    assert entries['t2|waiting_long']['status'] == 'held'
+    assert entries['s1|waiting_long']['status'] == 'reported'
+    assert summary['ambiguous'] == ['Twin: Twin sentence'] * 2
+
+
+def test_as_many_old_lines_as_look_alikes_matches_them_all():
+    r = _result(flags=[_cur('Twin', page='t1'), _cur('Twin', page='t2')])
+    report = _old(('Twin', 'waiting_long', ()), ('Twin', 'waiting_long', ()))
+    out, summary = bt.reconcile_legacy(r, _legacy_state(), '2026-09-26',
+                                       report=report)
+    assert {e['status'] for e in
+            out['boards']['cards']['decisions'].values()} == {'reported'}
+    assert summary['ambiguous'] == []
+
+
+def test_no_old_email_holds_everything_open():
+    r = _result(flags=[_cur('A'), _cur('B')])
+    out, summary = bt.reconcile_legacy(r, _legacy_state(), '2026-09-26',
+                                       report=None)
+    entries = out['boards']['cards']['decisions']
+    assert {e['reason'] for e in entries.values()} == {'no_last_report'}
+    assert summary['last_report'] is None
+    assert len(summary['ambiguous']) == 2
+
+
+def test_a_card_seen_only_in_part_still_matches_by_its_name():
+    r = _result(flags=[_cur('Closed one', page='c1')])
+    r['cards']['unsure'] = ['c1']
+    report = _old(('Closed one', 'waiting_pr_closed', ('493',)))
+    out, summary = bt.reconcile_legacy(r, _legacy_state(), '2026-09-26',
+                                       report=report)
+    assert out['boards']['cards']['decisions'][
+        'c1|waiting_long']['status'] == 'reported'
+    assert summary['new'] == []
+
+
+def test_an_unread_board_stays_legacy_and_seeds_a_matching_outage():
+    r = _result(flags=[_cur('A')])
+    r['cards'].update(read=False, error='x', error_kind='not_shared')
+    r['cards']['flags'] = []
+    report = _old(unread={'cards': 'not_shared'})
+    out, summary = bt.reconcile_legacy(r, _legacy_state(), '2026-09-26',
+                                       report=report)
+    cards = out['boards']['cards']
+    assert cards['legacy'] is True
+    assert cards['failure']['status'] == 'reported'
+    assert cards['failure']['since'] == '2026-09-25'
+    assert summary == {'last_report': {'incident_key': 'board-tidy:2026-09-25',
+                                       'day': '2026-09-25'},
+                       'matched': [], 'new': [], 'ambiguous': []}
+    plan = bt.plan_report(r, out, '2026-09-26')
+    assert plan['old_failures'] and not plan['new_failures']
+    assert plan['boards']['cards']['legacy'] is True
+
+    differs = _old(unread={'cards': 'unauthorized'})
+    out, _ = bt.reconcile_legacy(r, _legacy_state(), '2026-09-26',
+                                 report=differs)
+    assert 'failure' not in out['boards']['cards']
+
+
+# ----------------------------------------------------------- the email text ---
+
+def test_the_email_separates_fixed_from_did_not_save_and_never_quotes_errors():
+    r = _result(changed=[
+        {'name': 'Moved', 'why': 'PR 5 merged on Sep 9', 'id': 'p1',
+         'noted': True},
+        {'name': 'Stuck', 'why': 'PR 6 merged on Sep 9', 'id': 'p2',
+         'set': {'Column': 'Done'}, 'error': 'secret raw text 123',
+         'error_kind': 'rejected'}])
+    subject, body = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
+    assert subject == ('[DailyNest] Board tidy: fixed 1, 0 for you, '
+                       '1 fix did not save')
+    assert body.index('I fixed these cards:') < body.index('did not save')
+    fixed, unsaved = body.split('I tried to fix these')
+    assert 'Moved' in fixed and 'Stuck' not in fixed
+    assert 'Stuck: PR 6 merged on Sep 9. Not saved: Notion rejected the ' \
+        'request.' in unsaved
+    assert 'secret raw text' not in body
+    assert body.rstrip().endswith('Each card I fixed has a note saying what '
+                                  'changed.')
+
+
+def test_the_subject_counts_several_failed_saves_and_unread_boards():
+    r = _result(changed=[
+        {'name': n, 'why': 'w', 'id': n, 'set': {}, 'error': 'x'}
+        for n in ('a', 'b')])
+    r['cards'].update(read=False, error='x', error_kind='not_shared')
+    r['roadmap'].update(read=False, error='y', error_kind='other')
+    r['cards']['changed'] = []
+    r['roadmap']['changed'] = [
+        {'name': n, 'why': 'w', 'id': n, 'set': {}, 'error': 'x'}
+        for n in ('a', 'b')]
+    subject, body = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
+    assert subject.endswith('fixed 0, 0 for you, could not read Cursor Tasks '
+                            'and the Roadmap')
+    r['roadmap'].update(read=True)
+    subject, _ = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
+    assert '2 fixes did not save' in subject
+
+
+def test_the_closing_line_drops_the_note_claim_when_a_note_failed():
+    r = _result(changed=[{'name': 'Moved', 'why': 'w', 'id': 'p1',
+                          'noted': False}])
+    _, body = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
+    assert 'but I could not leave a note on the card' in body
+    assert 'Each card I fixed has a note' not in body
+    assert body.rstrip().endswith('Nothing was deleted.')
+    r = _result(flags=[_flag()])
+    _, body = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
+    assert 'Each card I fixed' not in body
+
+
+def test_a_dry_read_never_says_it_fixed_or_noted_anything(github):
+    result = bt.tidy(FakeClient(_boards()), write=False, now=NOW,
+                     deployed='b' * 40)
+    _, body = bt.build_email(result)
+    assert 'I would fix these cards:' in body
+    assert 'I fixed these cards' not in body
+    assert 'has a note' not in body
+
+
+def test_an_outage_whose_email_never_arrived_is_not_called_already_told():
+    r = _result()
+    r['cards'].update(read=False, error='x', error_kind='not_shared')
+    r['roadmap']['changed'] = [{'name': 'Moved', 'why': 'w', 'id': 'p1',
+                                'noted': True}]
+
+    def body_when(status):
+        state = {'boards': {'cards': {'decisions': {}, 'failure': {
+            'category': 'not_shared', 'since': '2026-09-25', 'occ': 1,
+            'status': status, 'via': 'k'}}}}
+        plan = bt.plan_report(r, state, '2026-09-26')
+        assert plan['old_failures'] and not plan['new_failures']
+        return bt.build_email(r, plan)[1]
+
+    assert 'I already told you about' in body_when('reported')
+    for status in ('pending', 'held'):
+        body = body_when(status)
+        assert "Still couldn't read Cursor Tasks, so I kept" in body
+        assert 'already told you' not in body
+
+
+def test_a_failed_move_is_recorded_with_a_safe_category(github):
+    class Rejecting(FakeClient):
+        def set_db_properties(self, page_id, updates):
+            raise _CodeError('raw detail', code='validation_error')
+
+        def update_page_content(self, page_id, text):
+            raise RuntimeError('no note')
+
+    result = bt.tidy(Rejecting({bt.ROADMAP_DB: [_row(
+        9, {'Status': 'Shipped', 'Done': False})]}), write=True, now=NOW,
+        deployed='b' * 40)
+    [c] = result['roadmap']['changed']
+    assert c['error'] == 'raw detail' and c['error_kind'] == 'rejected'
+    assert 'noted' not in c
+    client = FakeClient({bt.ROADMAP_DB: [_row(
+        9, {'Status': 'Shipped', 'Done': False})]})
+    ok = bt.tidy(client, write=True, now=NOW, deployed='b' * 40)
+    assert ok['roadmap']['changed'][0]['noted'] is True
+
+    class NoNote(FakeClient):
+        def update_page_content(self, page_id, text):
+            raise RuntimeError('no note')
+
+    noted = bt.tidy(NoNote({bt.ROADMAP_DB: [_row(
+        9, {'Status': 'Shipped', 'Done': False})]}), write=True, now=NOW,
+        deployed='b' * 40)
+    assert noted['roadmap']['changed'][0]['noted'] is False
 
 
 # ------------------------------------------------------------ scheduling ---
@@ -606,8 +1127,28 @@ def test_admin_route_is_keyed_and_dry_by_default(monkeypatch, github):
     assert resp.status_code == 200
     body = resp.get_json()
     assert body['write'] is False
-    assert body['email_preview']['subject'].startswith('[DailyNest] Board tidy')
+    assert body['view'] == 'inventory'
+    assert body['inventory']['label'].startswith('Inventory')
+    assert body['inventory']['subject'].startswith('[DailyNest] Board tidy')
+    assert 'email_preview' not in body
     assert client.updates == []
+
+
+def test_admin_route_reconciles_held_items(monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'k' * 20)
+    import web_server
+    app = web_server.app.test_client()
+    url = '/admin/board-tidy?key=' + 'k' * 20
+    assert app.get(url + '&reconcile=sometimes').status_code == 400
+    bt.write_state({'last_run_day': '2026-09-25', 'boards': {'cards': {
+        'decisions': {'p|k': _told(status='held', reason='no_last_report',
+                                   label='A: w')}}}})
+    resp = app.get(url + '&reconcile=delivered')
+    assert resp.status_code == 200
+    assert resp.get_json() == {'ok': True, 'how': 'delivered',
+                               'settled': ['A: w']}
+    assert bt.read_state()['boards']['cards']['decisions']['p|k'][
+        'status'] == 'reported'
 
 
 def test_stale_card_with_an_unanswered_pr_is_not_parked():
