@@ -759,8 +759,12 @@ def annotate_sms_candidates(conn, user_id, events, actions):
     return out_events, out_actions
 
 
-def build_remember_state(conn, user_id):
-    """Structured accepted state for the writer's Remember context."""
+def build_remember_state(conn, user_id, keep_event=None):
+    """Structured accepted state for the writer's Remember context.
+
+    keep_event, when given, receives the stored event row and returns False
+    to leave that event out.
+    """
     states = conn.execute(
         'SELECT * FROM briefing_item_state WHERE user_id=? '
         'ORDER BY item_kind,item_id', (user_id,)).fetchall()
@@ -773,6 +777,8 @@ def build_remember_state(conn, user_id):
                 'WHERE user_id=? AND event_id=?',
                 (user_id, state['item_id'])).fetchone()
             if item is None:
+                continue
+            if keep_event is not None and not keep_event(dict(item)):
                 continue
             title = item['title']; child = item['child_name']; date = item['start_time']
             end_time = item['end_time'] if 'end_time' in item.keys() else None

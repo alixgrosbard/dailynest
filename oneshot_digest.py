@@ -6084,7 +6084,13 @@ def build_remember_block(db, user_id, user_email, today_iso,
 
     try:
         from briefing_upgrades import enabled_for_email, changes_enabled_for_email
-        shared = (db.get_briefing_remember_state(user_id) or []
+        shared = (db.get_briefing_remember_state(
+                      user_id,
+                      # A saved event from a sender its mailbox owner blocked
+                      # stays out of the writer's shared state too.
+                      keep_event=lambda event: not sender_blocks.is_blocked(
+                          event.get('source_mailbox_user_id') or user_id,
+                          event.get('source_sender'))) or []
                   if (enabled_for_email(user_email) or
                       changes_enabled_for_email(user_email)) else [])
         if shared:

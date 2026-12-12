@@ -11537,11 +11537,13 @@ class Database:
             return register_item_source(
                 conn, user_id, item_kind, item_id, source)
 
-    def get_briefing_remember_state(self, user_id: str) -> list:
+    def get_briefing_remember_state(self, user_id: str,
+                                    keep_event=None) -> list:
         from briefing_state import build_remember_state
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
-            return build_remember_state(conn, user_id)
+            return build_remember_state(
+                conn, user_id, keep_event=keep_event)
 
     def annotate_sms_candidates(self, user_id: str, events: list,
                                 actions: list):

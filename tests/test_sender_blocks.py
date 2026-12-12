@@ -358,6 +358,49 @@ def test_remember_block_keeps_rows_after_unblock():
     assert 'Blocked sender event' in text
 
 
+def test_shared_state_leaves_out_saved_events_from_blocked_senders(
+        db, uid, monkeypatch):
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
+    today = '2026-09-16'
+    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
+    rows = [
+        ('blocked', 'Blocked school assembly',
+         'Teacher <teacher@greekschool.example>', None),
+        ('pool', 'Unrelated pool party', 'office@elsewhere.example', None),
+        ('partner', 'Partner copy assembly', BLOCKED, partner),
+    ]
+    for event_id, title, sender, mailbox in rows:
+        db.add_pending_event(
+            event_id=event_id, title=title, start_time='2026-09-20',
+            user_id=uid, source_email_id='mail-' + event_id,
+            source_sender=sender, source_mailbox_user_id=mailbox)
+        db.register_briefing_item_source(
+            uid, 'event', event_id,
+            {'gmail_id': 'mail-' + event_id, 'date': '2026-09-15 12:00:00',
+             'sender': sender, 'subject': title, 'body': title})
+    titles = {r[1] for r in rows}
+    assert {e['title'] for e in db.get_briefing_remember_state(uid)} == titles
+    assert titles <= {e['title'] for e in
+                      db.get_week_ahead_events(uid, as_of=today)}
+
+    block_id = db.block_sender(uid, BLOCKED)
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', today)
+    assert 'SHARED STATE' in text
+    assert 'Blocked school assembly' not in text
+    assert 'Unrelated pool party' in text
+    assert 'Partner copy assembly' in text
+    assert 'greekschool.example' not in text
+    assert 'elsewhere.example' not in text
+
+    db.unblock_sender(uid, block_id)
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', today)
+    assert 'Blocked school assembly' in text
+    assert {e['title'] for e in db.get_briefing_remember_state(uid)} == titles
+
+
 # 9. today safety net
 
 class SafetyDb(FakeBlockDb):
