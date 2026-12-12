@@ -883,8 +883,9 @@ Review card nobody is on and nobody has touched for 14 days is parked. On
 the Roadmap it ticks `Done` on any row marked Shipped. Every move leaves a
 one-line note on the card. Judgement calls (a card waiting on the founder a
 month, a tool named on a card untouched for three weeks, a Roadmap project
-untouched for a month) are emailed, never moved, and the same list two
-nights running stays quiet. An unreadable PR is left exactly as it is.
+untouched for a month) are emailed once, never moved, and emailed again only
+when one really changes (a card that is just one day older stays quiet). An
+unreadable PR is left exactly as it is.
 Read it at `/admin/board-tidy?key=$ADMIN_KEY` (dry, with an email
 preview); `&execute=1` runs it now. Kill switch `BOARD_TIDY_ENABLED`
 (unset = ON). Tests `tests/test_board_tidy.py`. **This is a safety net, not

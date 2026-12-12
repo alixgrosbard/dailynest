@@ -29983,8 +29983,8 @@ def admin_board_tidy():
 
     The same pass the nightly job runs (board_tidy.py). Read-only by
     default: names every card it would move and every judgement call it
-    would email. `&execute=1` writes the moves and sends the email, even
-    if tonight's run already happened.
+    would email. `&execute=1` writes the moves and emails anything new,
+    even if tonight's run already happened.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
