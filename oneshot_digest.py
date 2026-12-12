@@ -11772,7 +11772,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         return _unique_substring(subj)
 
     def _proven(item):
-        """A verbatim QUOTE found in exactly one email, else index HINT
+        """A verbatim QUOTE found in exactly one email (or in one email and
+        later copies of that same email), else index HINT
         plus subject PROOF, else a UNIQUE exact subject, else a UNIQUE
         long-substring subject. Never an index alone, and never a
         subject two emails share.
@@ -11786,12 +11787,17 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         num = _email_num(item)
         quote_match_count = None
         try:
-            from source_link_repair import find_by_quote
+            from source_link_repair import find_by_quote, original_among_copies
             hits = find_by_quote(quote, source_emails)
             quote_match_count = len(hits)
             if len(hits) == 1:
                 quote_hits[0] += 1
                 return hits[0]
+            if len(hits) > 1:
+                original = original_among_copies(hits)
+                if original is not None:
+                    quote_hits[0] += 1
+                    return original
         except Exception as e:                            # noqa: BLE001
             print(f'[source-link] quote arm skipped: {e}')
         # A supplied quote is the row's strongest claim about its source.

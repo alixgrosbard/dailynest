@@ -565,6 +565,46 @@ def find_by_quote(quote, emails):
     return hits
 
 
+_MIN_COPY_ORIGINAL_CHARS = 40
+
+
+def original_among_copies(hits):
+    """The first email, when every later hit is that same email again.
+
+    A quote found in two emails is ambiguous when they are different
+    emails that share a phrase. It is not ambiguous when the later ones
+    are the first one re-sent under a new message id, or forwarded whole:
+    the first email is the source. Returns None unless every hit comes
+    from one mailbox, every hit has a readable receipt time, and the
+    earliest body is long enough to mean something and sits whole inside
+    every later body. Two different newsletters that only share the
+    quoted phrase fail that last test.
+    """
+    if not isinstance(hits, (list, tuple)) or len(hits) < 2:
+        return None
+    if not all(isinstance(em, dict) for em in hits):
+        return None
+    if len({str(em.get('source_mailbox_user_id') or '').strip()
+            for em in hits}) != 1:
+        return None
+    from stated_time import _received
+    stamped = []
+    for em in hits:
+        when = _received(em)
+        if when is None:
+            return None
+        stamped.append((when, str(em.get('gmail_id') or em.get('id') or ''), em))
+    stamped.sort(key=lambda item: (item[0], item[1]))
+    candidate = stamped[0][2]
+    body = _normalize_text(candidate.get('body'))
+    if len(body) < _MIN_COPY_ORIGINAL_CHARS:
+        return None
+    for _when, _gid, em in stamped[1:]:
+        if body not in _normalize_text(em.get('body')):
+            return None
+    return candidate
+
+
 def enforce_link_support(parsed, emails=None, act=True):
     """The gate. Same walk as audit_link_support, and when `act` is
     true an unsupported row loses its link AND the subject + sender that

@@ -743,6 +743,69 @@ def test_a_two_word_quote_is_too_short_to_prove_anything():
     assert slr.find_by_quote('Junior Mystery', [ENRICHMENT]) == []
 
 
+# --------------------------------------------- the same email, more than once
+
+_NOTE_BODY = ('Hillcrest Weekly Bulletin. The Fall Festival is Saturday, '
+              'October 24 at 10:00 AM on the back field. The PTO.')
+
+
+def _note(gid, sent, body=_NOTE_BODY, mailbox='family-a'):
+    return {'gmail_id': gid, 'subject': 'Weekly Bulletin', 'body': body,
+            'received_at': sent, 'source_mailbox_user_id': mailbox}
+
+
+def test_the_first_of_an_identical_resend_is_the_original_in_either_order():
+    first = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    again = _note('m-2', 'Mon, 12 Oct 2026 15:30:00 -0400')
+    assert slr.original_among_copies([first, again]) is first
+    assert slr.original_among_copies([again, first]) is first
+
+
+def test_a_tie_on_the_receipt_instant_goes_to_the_smaller_id_in_either_order():
+    a = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    b = _note('m-2', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    assert slr.original_among_copies([a, b]) is a
+    assert slr.original_among_copies([b, a]) is a
+
+
+def test_the_original_wins_over_a_whole_forward_of_it():
+    original = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    forward = _note('m-2', 'Tue, 13 Oct 2026 18:00:00 -0400',
+                    body='FYI. Forwarded message. ' + _NOTE_BODY)
+    assert slr.original_among_copies([forward, original]) is original
+
+
+def test_two_different_emails_sharing_a_phrase_have_no_original():
+    one = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    other = _note('m-2', 'Tue, 13 Oct 2026 08:00:00 -0400',
+                  body='A different newsletter. The Fall Festival is Saturday, '
+                       'October 24 at 10:00 AM on the back field. Library news.')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_copies_from_two_mailboxes_have_no_original():
+    one = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    other = _note('m-2', 'Mon, 12 Oct 2026 15:30:00 -0400', mailbox='family-b')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_hit_with_no_readable_receipt_time_has_no_original():
+    one = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')
+    other = _note('m-2', '')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_tiny_body_is_not_enough_to_call_a_copy():
+    one = _note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400', body='See you Saturday.')
+    other = _note('m-2', 'Mon, 12 Oct 2026 15:30:00 -0400', body='See you Saturday.')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_fewer_than_two_hits_have_no_original():
+    assert slr.original_among_copies([]) is None
+    assert slr.original_among_copies([_note('m-1', 'Mon, 12 Oct 2026 08:00:00 -0400')]) is None
+
+
 def test_the_writer_is_asked_for_the_quote_in_both_prompts():
     import pathlib
     for path in ('oneshot_digest.py', 'oneshot_prompt_variants.py'):
