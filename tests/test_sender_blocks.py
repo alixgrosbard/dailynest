@@ -488,6 +488,194 @@ def test_prior_briefing_history_untouched_without_blocks(db, uid):
         html, db, uid, SenderBlocks(db), rows) is html
 
 
+def _pair_household(db, owner, member):
+    hh = db.insert_household(
+        primary_user_id=owner, billing_tier='individual',
+        stripe_subscription_id=None, timezone='America/New_York',
+        digest_time='07:00', digest_frequency='daily', digest_days='everyday')
+    db.update_user(owner, household_id=hh, role='primary')
+    db.update_user(member, household_id=hh, role='partner')
+    return hh
+
+
+def _paired_history(db, uid, monkeypatch, rows, extra_rows_html=''):
+    """Owner + partner in one household. `rows` are (event_id, title, sender,
+    mailbox, start) where mailbox is None (owner's inbox) or 'partner'.
+    Returns (partner id, yesterday's letter html)."""
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
+    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
+    hh = _pair_household(db, uid, partner)
+    assert {u['id'] for u in db.fetch_active_users_for_household(hh)} == {uid, partner}
+    for event_id, title, sender, mailbox, start in rows:
+        db.add_pending_event(
+            event_id=event_id, title=title, start_time=start,
+            user_id=uid, source_email_id='mail-' + event_id,
+            source_sender=sender,
+            source_mailbox_user_id=partner if mailbox == 'partner' else None)
+        db.register_briefing_item_source(
+            uid, 'event', event_id,
+            {'gmail_id': 'mail-' + event_id, 'date': '2026-09-15 12:00:00',
+             'sender': sender, 'subject': title, 'body': title})
+    html = ('<h2>Coming up</h2>' + extra_rows_html
+            + ''.join(_history_row(r[0], r[1], uid) for r in rows)
+            + '<p>See you tomorrow.</p>')
+    db.log_digest(3, 3, html, user_id=uid)
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET sent_at = '2026-09-15 11:00:00'"
+                     " WHERE user_id = ?", (uid,))
+    return partner, html
+
+
+PARTNER_ONLY_ROWS = [
+    ('partner-old', 'Partner inbox assembly', BLOCKED, 'partner', '2026-09-15'),
+    ('owner-old', 'Owner inbox assembly', BLOCKED, None, '2026-09-15'),
+    ('pool', 'Unrelated pool party', 'office@elsewhere.example', None,
+     '2026-09-20'),
+]
+
+
+def _open_event_ids(db, uid):
+    return {e['event_id'] for e in db.get_week_ahead_events(uid, as_of='2026-09-16')}
+
+
+def _history_part(db, uid):
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', '2026-09-16')
+    assert HISTORY_HEADER in text
+    return text, text.split(HISTORY_HEADER, 1)[1]
+
+
+@pytest.mark.parametrize('blocker', ['owner', 'partner'])
+def test_prior_briefing_history_drops_blocked_row_when_nothing_is_open(
+        db, uid, monkeypatch, blocker):
+    rows = [
+        ('blocked', 'Blocked school assembly',
+         'Teacher <teacher@greekschool.example>',
+         None if blocker == 'owner' else 'partner', '2026-09-15'),
+        ('pool', 'Old pool party', 'office@elsewhere.example', None,
+         '2026-09-15'),
+    ]
+    partner, html = _paired_history(db, uid, monkeypatch, rows)
+    db.block_sender(uid if blocker == 'owner' else partner, BLOCKED)
+    assert db.get_week_ahead_events(uid, as_of='2026-09-16') == []
+    assert db.get_open_action_items(uid, as_of='2026-09-16') == []
+    assert db.get_pending_event('blocked')
+
+    cut = oneshot_digest._history_without_blocked_rows(
+        html, db, uid, SenderBlocks(db), [])
+    assert 'Blocked school assembly' not in cut
+    assert 'Old pool party' in cut
+
+    text, history = _history_part(db, uid)
+    assert 'Old pool party' in history
+    assert 'Blocked school assembly' not in text
+    assert 'greekschool.example' not in text
+    assert 'elsewhere.example' not in text
+
+
+def test_prior_briefing_history_honors_a_partner_only_block_after_the_event_ages_out(
+        db, uid, monkeypatch):
+    partner, _html = _paired_history(db, uid, monkeypatch, PARTNER_ONLY_ROWS)
+    db.block_sender(partner, BLOCKED)
+    assert 'partner-old' not in _open_event_ids(db, uid)
+    assert db.get_pending_event('partner-old')
+
+    text, history = _history_part(db, uid)
+    assert 'Partner inbox assembly' not in history
+    assert 'Owner inbox assembly' in history
+    assert 'Unrelated pool party' in history
+    assert 'greekschool.example' not in text
+    assert 'elsewhere.example' not in text
+
+
+def test_prior_briefing_history_ignores_another_familys_saved_row(
+        db, uid, monkeypatch):
+    partner, _html = _paired_history(db, uid, monkeypatch, PARTNER_ONLY_ROWS[::2])
+    stranger = db.create_user('stranger@example.com', 'g-stranger', 'Stranger')
+    other = db.insert_household(
+        primary_user_id=stranger, billing_tier='individual',
+        stripe_subscription_id=None, timezone='America/New_York',
+        digest_time='07:00', digest_frequency='daily', digest_days='everyday')
+    db.update_user(stranger, household_id=other, role='primary')
+    db.block_sender(partner, BLOCKED)
+    db.block_sender(stranger, 'office@elsewhere.example')
+    db.add_pending_event(
+        event_id='stranger-ev', title='Other family recital',
+        start_time='2026-09-15', user_id=stranger,
+        source_email_id='mail-stranger-ev', source_sender=BLOCKED,
+        source_mailbox_user_id=partner)
+    html = ('<h2>Coming up</h2>'
+            + _history_row('partner-old', 'Partner inbox assembly', uid)
+            + _history_row('pool', 'Unrelated pool party', uid)
+            + _history_row('stranger-ev', 'Other family recital', uid))
+    before = db.get_pending_event('stranger-ev')
+
+    blocks = SenderBlocks(db)
+    cut = oneshot_digest._history_without_blocked_rows(
+        html, db, uid, blocks,
+        db.get_week_ahead_events(uid, as_of='2026-09-16'))
+    assert 'Partner inbox assembly' not in cut
+    assert 'Other family recital' in cut
+    assert 'Unrelated pool party' in cut
+    assert str(stranger) not in blocks._rules
+    assert db.get_pending_event('stranger-ev') == before
+
+
+def test_prior_briefing_history_does_not_use_a_saved_row_with_no_owner(
+        db, uid, monkeypatch):
+    rows = [
+        ('orphan', 'Ownerless assembly', BLOCKED, None, '2026-09-15'),
+        ('blocked', 'Blocked school assembly', BLOCKED, None, '2026-09-15'),
+        ('pool', 'Unrelated pool party', 'office@elsewhere.example', None,
+         '2026-09-20'),
+    ]
+    _partner, html = _paired_history(db, uid, monkeypatch, rows)
+    db.block_sender(uid, BLOCKED)
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET user_id = NULL"
+                     " WHERE event_id = 'orphan'")
+    assert db.get_pending_event('orphan')['user_id'] is None
+
+    cut = oneshot_digest._history_without_blocked_rows(
+        html, db, uid, SenderBlocks(db), [])
+    assert 'Blocked school assembly' not in cut
+    # A row is only used once it is shown to belong to this briefing owner.
+    assert 'Ownerless assembly' in cut
+    assert 'Unrelated pool party' in cut
+
+
+def test_prior_briefing_history_restores_the_row_when_the_partner_unblocks(
+        db, uid, monkeypatch):
+    partner, _html = _paired_history(db, uid, monkeypatch, PARTNER_ONLY_ROWS)
+    block_id = db.block_sender(partner, BLOCKED)
+    assert 'partner-old' not in _open_event_ids(db, uid)
+    _text, history = _history_part(db, uid)
+    assert 'Partner inbox assembly' not in history
+
+    db.unblock_sender(partner, block_id)
+    _text, history = _history_part(db, uid)
+    assert 'Partner inbox assembly' in history
+    assert 'Owner inbox assembly' in history
+    assert 'Unrelated pool party' in history
+
+
+def test_prior_briefing_history_checks_linked_rows_when_the_household_is_unreadable(
+        db, uid, monkeypatch):
+    partner, html = _paired_history(db, uid, monkeypatch, PARTNER_ONLY_ROWS)
+    db.block_sender(partner, BLOCKED)
+    assert 'partner-old' not in _open_event_ids(db, uid)
+
+    def down(_user_id):
+        raise RuntimeError('down')
+
+    monkeypatch.setattr(db, 'get_user', down)
+    cut = oneshot_digest._history_without_blocked_rows(
+        html, db, uid, SenderBlocks(db), [])
+    assert 'Partner inbox assembly' not in cut
+    assert 'Unrelated pool party' in cut
+
+
 # 9. today safety net
 
 class SafetyDb(FakeBlockDb):

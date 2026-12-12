@@ -6078,12 +6078,32 @@ _HISTORY_VERIFIABLE_ROW = re.compile(
     r'/(?:event|action)/[^/"?&\s]+/dismiss|/done/|data-dn-briefing-id=')
 
 
+def _history_mailbox_owners(db, user_id):
+    """The briefing owner plus the active members of their household: every
+    mailbox whose blocks can reach this briefing's saved rows. None when the
+    household cannot be read, so the caller checks each linked row instead of
+    trusting a partial list."""
+    owners = {str(user_id)}
+    try:
+        user = db.get_user(user_id)
+        household_id = user.get('household_id') if isinstance(user, dict) else None
+        if household_id:
+            for member in db.fetch_active_users_for_household(household_id) or []:
+                if isinstance(member, dict) and member.get('id'):
+                    owners.add(str(member['id']))
+    except Exception as e:
+        print(f'[sender-blocks] household unreadable: {type(e).__name__}')
+        return None
+    return owners
+
+
 def _history_without_blocked_rows(html, db, user_id, sender_blocks, saved_rows):
     """Yesterday's letter without the rows of saved items whose sender their
     mailbox owner has since blocked. A row is matched by its own saved item
-    id, never by wording. Returns '' (no history excerpt this build) when a
-    blocked item cannot be cut out cleanly. Untouched when nobody involved
-    blocks anyone."""
+    id, never by wording, and judged by its mailbox owner: the briefing owner
+    and active household partners count even when the item is no longer open.
+    Returns '' (no history excerpt this build) when a blocked item cannot be
+    cut out cleanly. Untouched when nobody involved blocks anyone."""
     try:
         if not html:
             return html
@@ -6093,11 +6113,12 @@ def _history_without_blocked_rows(html, db, user_id, sender_blocks, saved_rows):
                 key = str(row.get('event_id') or row.get('item_id') or '')
                 if key:
                     known[key] = row
-        owners = {str(user_id)}
-        owners.update(str(r['source_mailbox_user_id']) for r in known.values()
-                      if r.get('source_mailbox_user_id'))
-        if all(sender_blocks.exclude_for(o) is None for o in owners):
-            return html
+        owners = _history_mailbox_owners(db, user_id)
+        if owners is not None:
+            owners.update(str(r['source_mailbox_user_id']) for r in known.values()
+                          if r.get('source_mailbox_user_id'))
+            if all(sender_blocks.exclude_for(o) is None for o in owners):
+                return html
         candidates = dict(known)
         for kind, item_id in _HISTORY_ROW_ID.findall(html):
             if item_id in candidates:
@@ -6108,7 +6129,7 @@ def _history_without_blocked_rows(html, db, user_id, sender_blocks, saved_rows):
             row = fetch(item_id) if fetch else None
             if not isinstance(row, dict):
                 continue
-            if row.get('user_id') and str(row['user_id']) != str(user_id):
+            if str(row.get('user_id') or '') != str(user_id):
                 continue
             candidates[item_id] = row
         blocked = {
