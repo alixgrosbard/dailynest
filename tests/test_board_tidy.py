@@ -767,6 +767,216 @@ def test_waiting_lists_split_pending_from_held():
     assert pending[1]['board'] == 'the Roadmap'
 
 
+# ------------------------------------- unknown outcomes and the recheck ---
+
+def _broken_ledger(monkeypatch):
+    from database import Database
+
+    def unreadable(self, *args, **kwargs):
+        raise RuntimeError('ledger unreadable')
+
+    monkeypatch.setattr(Database, '_connection', unreadable)
+
+
+def test_stored_outcome_tells_no_such_row_from_an_unreadable_ledger(
+        monkeypatch):
+    from database import Database
+    db = Database()
+    assert bt.stored_outcome('board-tidy:nothing', NOW, db=db) == 'missing'
+    assert bt.stored_outcome('board-tidy:nothing', NOW) == 'missing'
+    _broken_ledger(monkeypatch)
+    assert bt.stored_outcome('board-tidy:nothing', NOW, db=db) is None
+    assert bt.stored_outcome('board-tidy:nothing', NOW) is None
+
+
+def test_stored_outcome_still_reads_a_stored_row(monkeypatch):
+    import founder_ops
+    from database import Database
+    db = Database()
+    founder_ops.send_founder_alert(
+        'S', 'b', db=db, kind='report', incident_key='board-tidy:sent',
+        sender=lambda **kw: {'id': 'x'}, now=NOW)
+    founder_ops.send_founder_alert(
+        'S', 'b', db=db, kind='report', incident_key='board-tidy:queued',
+        sender=lambda **kw: (_ for _ in ()).throw(RuntimeError('down')),
+        now=NOW)
+    assert bt.stored_outcome('board-tidy:sent', NOW, db=db) == 'sent'
+    assert bt.stored_outcome('board-tidy:queued', NOW, db=db) == 'pending'
+    assert bt.stored_outcome('board-tidy:queued', NOW + timedelta(hours=24),
+                             db=db) == 'needs_attention'
+
+
+def test_delivery_status_returns_a_status_and_a_reason(monkeypatch):
+    def says(value):
+        monkeypatch.setattr(bt, 'stored_outcome', lambda *a, **k: value)
+
+    says(None)
+    assert bt.delivery_status(None, 'k', NOW) == (bt.PENDING, bt.UNKNOWN)
+    assert bt.delivery_status({'durable': False}, 'k', NOW) == (
+        bt.PENDING, bt.UNKNOWN)
+    says('missing')
+    assert bt.delivery_status(None, 'k', NOW) == (bt.NEW, None)
+    says('sent')
+    assert bt.delivery_status(None, 'k', NOW) == (bt.REPORTED, None)
+    says('pending')
+    assert bt.delivery_status(None, 'k', NOW) == (bt.PENDING, None)
+    says('needs_attention')
+    assert bt.delivery_status(None, 'k', NOW) == (
+        bt.HELD, 'outbox_needs_attention')
+
+    def never(*a, **k):
+        raise AssertionError('a durable answer needs no lookup')
+
+    monkeypatch.setattr(bt, 'stored_outcome', never)
+    assert bt.delivery_status({'durable': True, 'status': 'submitted'},
+                              'k', NOW) == (bt.REPORTED, None)
+    assert bt.delivery_status({'durable': True, 'status': 'queued'},
+                              'k', NOW) == (bt.PENDING, None)
+    assert bt.delivery_status({'durable': True, 'status': 'needs_attention'},
+                              'k', NOW) == (bt.HELD, 'outbox_needs_attention')
+
+
+def test_the_outbox_name_says_unknown_only_for_an_unknown_outcome():
+    assert bt._outbox_name(bt.PENDING, bt.UNKNOWN) == 'unknown'
+    assert bt._outbox_name(bt.PENDING) == 'queued'
+    assert bt._outbox_name(bt.PENDING, None) == 'queued'
+    assert bt._outbox_name(bt.REPORTED) == 'submitted'
+    assert bt._outbox_name(bt.HELD, 'outbox_needs_attention') == (
+        'needs_attention')
+    assert bt._outbox_name(bt.NEW) == 'not_taken'
+
+
+def _state_with(kind, unknown):
+    extra = {'reason': bt.UNKNOWN} if unknown else {}
+    if kind == 'decision':
+        return {'boards': {'cards': {'decisions': {
+            'a|k': _told(status='pending', via='v', **extra)}}}}
+    if kind == 'failure':
+        return {'boards': {'cards': {'decisions': {}, 'failure': dict(
+            _told(status='pending', via='v', **extra),
+            category='not_shared')}}}
+    return {'receipts': [_receipt('pending', via='v', **extra)]}
+
+
+def _entry_of(kind, out):
+    if kind == 'decision':
+        return out['boards']['cards']['decisions']['a|k']
+    if kind == 'failure':
+        return out['boards']['cards']['failure']
+    got = out.get('receipts') or []
+    assert len(got) <= 1
+    return got[0] if got else None
+
+
+@pytest.mark.parametrize('kind', ['decision', 'failure', 'receipt'])
+@pytest.mark.parametrize('unknown', [False, True])
+@pytest.mark.parametrize('outcome, status, reason', [
+    ('sent', 'reported', None),
+    ('pending', 'pending', None),
+    ('needs_attention', 'held', 'outbox_needs_attention'),
+    ('missing', None, None),
+    (None, 'pending', None),
+])
+def test_settling_rechecks_what_was_unknown(kind, unknown, outcome, status,
+                                            reason):
+    state = _state_with(kind, unknown)
+    snapshot = json.dumps(state, sort_keys=True)
+    asked = []
+
+    def lookup(key):
+        asked.append(key)
+        return outcome
+
+    out = bt.settle_pending(state, lookup)
+    assert json.dumps(state, sort_keys=True) == snapshot
+    assert asked == ['v']
+    entry = _entry_of(kind, out)
+
+    if outcome == 'sent' and kind == 'receipt':
+        assert entry is None
+        return
+    assert entry is not None
+    if outcome == 'missing':
+        if unknown:
+            assert entry['status'] == 'new'
+            assert 'reason' not in entry and 'via' not in entry
+        else:
+            assert entry['status'] == 'held'
+            assert entry['reason'] == 'outbox_row_missing'
+        return
+    assert entry['status'] == status
+    if outcome is None:
+        assert entry.get('reason') == (bt.UNKNOWN if unknown else None)
+        assert entry['via'] == 'v'
+    else:
+        assert entry.get('reason') == reason
+
+
+def test_settling_asks_once_per_key_even_for_unknown_entries():
+    state = {'boards': {'cards': {'decisions': {
+        'a|k': _told(status='pending', via='v', reason=bt.UNKNOWN),
+        'b|k': _told(status='pending', via='v', reason=bt.UNKNOWN)}}},
+        'receipts': [_receipt('pending', via='v', reason=bt.UNKNOWN)]}
+    asked = []
+
+    def lookup(key):
+        asked.append(key)
+        return 'sent'
+
+    out = bt.settle_pending(state, lookup)
+    assert asked == ['v']
+    assert [e['status'] for e in out['boards']['cards']['decisions'].values()
+            ] == ['reported', 'reported']
+    assert 'reason' not in out['boards']['cards']['decisions']['a|k']
+    assert out['receipts'] == []
+
+
+def test_remember_drops_a_stale_reason_and_keeps_an_unknown_one():
+    r = _result(flags=[{'name': 'x', 'why': 'waiting on you for 40 days',
+                        'id': 'p1', 'key': 'p1|waiting_long'}])
+    plan = bt.plan_report(r, {}, '2026-09-26')
+    plan['boards']['cards']['decisions']['p1|waiting_long']['reason'] = 'old'
+    before = json.dumps(plan, sort_keys=True)
+    pending = bt.remember(plan, bt.PENDING, via='k')
+    assert 'reason' not in pending['cards']['decisions']['p1|waiting_long']
+    unknown = bt.remember(plan, bt.PENDING, via='k', reason=bt.UNKNOWN)
+    assert unknown['cards']['decisions']['p1|waiting_long']['reason'] == (
+        bt.UNKNOWN)
+    assert json.dumps(plan, sort_keys=True) == before
+
+
+def test_remember_receipts_and_saved_receipts_keep_an_unknown_reason():
+    r = _result(changed=[{'name': 'Fresh', 'why': 'w', 'id': 'f2',
+                          'set': {'Column': 'Done'}, 'noted': True}])
+    plan = bt.plan_report(r, {}, '2026-09-26')
+    before = json.dumps(plan, sort_keys=True)
+    [receipt] = bt.remember_receipts(plan, bt.PENDING, 'k', '2026-09-26',
+                                     reason=bt.UNKNOWN)
+    assert receipt['status'] == 'pending' and receipt['reason'] == bt.UNKNOWN
+    [plain] = bt.remember_receipts(plan, bt.PENDING, 'k', '2026-09-26')
+    assert 'reason' not in plain
+    assert json.dumps(plan, sort_keys=True) == before
+
+    [kept] = bt._saved_receipts({'receipts': [receipt]})
+    assert kept['reason'] == bt.UNKNOWN
+    [newer] = bt._saved_receipts({'receipts': [_receipt('new', reason='x')]})
+    assert 'reason' not in newer
+
+
+def test_waiting_lists_show_the_reason_on_an_unknown_pending_row():
+    state = {'boards': {'cards': {'decisions': {
+        'a|k': _told(status='pending', via='v', label='A: w',
+                     reason=bt.UNKNOWN),
+        'b|k': _told(status='pending', via='v', label='B: w')}}},
+        'receipts': [_receipt('pending', via='v', reason=bt.UNKNOWN)]}
+    pending, held = bt.waiting_lists(state)
+    assert held == []
+    by_key = {p['key']: p for p in pending}
+    assert by_key['a|k']['reason'] == bt.UNKNOWN
+    assert 'reason' not in by_key['b|k']
+    assert by_key['fixed']['reason'] == bt.UNKNOWN
+
+
 # ----------------------------------------------------- the old-format email ---
 
 OLD_BODY = """Couldn't check everything: could not read Cursor Tasks: Could not find database abc; could not read the Roadmap: API token is invalid.

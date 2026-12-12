@@ -1040,3 +1040,249 @@ def test_a_held_fix_report_is_forgotten_after_thirty_days_without_a_resend(
     assert last['emailed'] is False
     assert len(provider.calls) == 2
     assert len(edits_to(client, 'c7')) == 1
+
+
+# ----------------------- an email nobody can account for keeps its key ---
+# When the reply to the send is lost AND the outbox cannot be asked what it
+# stored, the job does not know whether the email went out. It keeps that
+# email's key as pending and asks again before it builds anything new.
+
+def both_waiting_and_fixable(client):
+    """A decision (c1) and a completed edit (c7) in the same night's email."""
+    fixable(client)
+    client.boards[bt.CURSOR_TASKS_DB].insert(0, waiting_card())
+
+
+def lose_the_reply(monkeypatch):
+    """The outbox stores and submits the email, then the call raises."""
+    real = notifications.send_alert_email
+
+    def stored_then_raises(*args, **kwargs):
+        real(*args, **kwargs)
+        raise RuntimeError('lost the reply')
+
+    monkeypatch.setattr(notifications, 'send_alert_email', stored_then_raises)
+
+
+def lookups(monkeypatch, *first):
+    """The first lookups of what became of an email answer as given (None =
+    the outbox could not be asked); every later one asks the real outbox."""
+    real = bt.stored_outcome
+    queued = list(first)
+
+    def answer(*args, **kwargs):
+        if queued:
+            return queued.pop(0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bt, 'stored_outcome', answer)
+
+
+def entry_of(key):
+    return saved('cards')['decisions'][key]
+
+
+def test_a_lost_reply_with_no_lookup_keeps_the_key_and_is_not_rebuilt(
+        client, provider, github, monkeypatch):
+    both_waiting_and_fixable(client)
+    lose_the_reply(monkeypatch)
+    lookups(monkeypatch, None)
+
+    first = run(0)
+    assert len(provider.calls) == 1
+    key = first['outbox']['incident_key']
+    assert first['outbox']['status'] == 'unknown'
+    assert first['emailed'] is False
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+    assert entry_of('c1|waiting_long')['via'] == key
+    assert entry_of('c1|waiting_long')['reason'] == bt.UNKNOWN
+    [receipt] = receipts()
+    assert receipt['status'] == 'pending' and receipt['via'] == key
+    assert receipt['reason'] == bt.UNKNOWN
+    assert [f['id'] for f in receipt['fixes']] == ['c7']
+    assert sorted(p['key'] for p in first['pending']) == [
+        'c1|waiting_long', 'fixed']
+    assert {p['reason'] for p in first['pending']} == {bt.UNKNOWN}
+    assert {p['via'] for p in first['pending']} == {key}
+    assert first['held'] == []
+
+    second = run(1)
+    assert len(provider.calls) == 1
+    assert second['emailed'] is False and second['pending'] == []
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert 'reason' not in entry_of('c1|waiting_long')
+    assert receipts() == []
+    assert len(edits_to(client, 'c7')) == 1
+
+    run(2)
+    assert len(provider.calls) == 1
+    assert len(edits_to(client, 'c7')) == 1
+
+
+def test_a_lost_reply_while_the_ledger_cannot_be_read_is_not_rebuilt(
+        client, provider, github, monkeypatch):
+    """The same, with the lookup left real and the outbox ledger itself
+    unreadable once: an unreadable ledger is not a missing row."""
+    import founder_ops
+    real = founder_ops.read_founder_alert
+    reads = []
+
+    def unreadable_once(*args, **kwargs):
+        reads.append(args[1])
+        if len(reads) == 1:
+            raise RuntimeError('database is locked')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(founder_ops, 'read_founder_alert', unreadable_once)
+    both_waiting_and_fixable(client)
+    lose_the_reply(monkeypatch)
+
+    first = run(0)
+    key = first['outbox']['incident_key']
+    assert first['outbox']['status'] == 'unknown'
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+    assert [r['status'] for r in receipts()] == ['pending']
+
+    run(1)
+    assert reads == [key, key]             # asked again, about the same key
+    assert len(provider.calls) == 1
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert receipts() == []
+    assert len(edits_to(client, 'c7')) == 1
+
+
+def test_an_unknown_email_the_outbox_never_stored_goes_out_once(
+        client, provider, github, monkeypatch):
+    from database import Database
+
+    def broken(self, *args, **kwargs):
+        raise RuntimeError('db unavailable')
+
+    both_waiting_and_fixable(client)
+    lookups(monkeypatch, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(Database, 'insert_lifecycle_send_if_absent', broken)
+        first = run(0)
+    assert provider.calls == []
+    assert first['emailed'] is False
+    assert first['outbox']['status'] == 'unknown'
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+    assert entry_of('c1|waiting_long')['reason'] == bt.UNKNOWN
+    [receipt] = receipts()
+    assert receipt['status'] == 'pending'
+
+    second = run(1)
+    assert second['emailed'] is True and len(provider.calls) == 1
+    body = provider.calls[0]['text_body']
+    assert 'Stale waiting card' in body and 'Merged but stuck' in body
+    assert '(fixed Sep 26)' in body
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert 'reason' not in entry_of('c1|waiting_long')
+    assert 'via' in entry_of('c1|waiting_long')
+    assert receipts() == []
+    assert len(edits_to(client, 'c7')) == 1
+
+    run(2)
+    assert len(provider.calls) == 1
+    assert len(edits_to(client, 'c7')) == 1
+
+
+def test_an_unknown_email_stays_unknown_while_the_lookup_stays_unavailable(
+        client, provider, github, monkeypatch):
+    both_waiting_and_fixable(client)
+    lose_the_reply(monkeypatch)
+    lookups(monkeypatch, None, None)
+
+    first = run(0)
+    key = first['outbox']['incident_key']
+    assert first['outbox']['status'] == 'unknown'
+
+    second = run(1)
+    assert len(provider.calls) == 1
+    assert second['emailed'] is False and second['outbox']['status'] is None
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+    assert entry_of('c1|waiting_long')['reason'] == bt.UNKNOWN
+    assert entry_of('c1|waiting_long')['via'] == key
+    [receipt] = receipts()
+    assert receipt['status'] == 'pending' and receipt['via'] == key
+    assert receipt['reason'] == bt.UNKNOWN
+    assert {p['reason'] for p in second['pending']} == {bt.UNKNOWN}
+
+    third = run(2)
+    assert len(provider.calls) == 1
+    assert third['pending'] == []
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert receipts() == []
+    assert len(edits_to(client, 'c7')) == 1
+
+
+def test_an_unknown_email_that_was_only_queued_is_left_to_the_retry_job(
+        client, provider, github, monkeypatch):
+    both_waiting_and_fixable(client)
+    provider.mode = 'down'
+    lose_the_reply(monkeypatch)
+    lookups(monkeypatch, None)
+
+    first = run(0)
+    key = first['outbox']['incident_key']
+    assert len(provider.calls) == 1
+    assert first['outbox']['status'] == 'unknown'
+    assert entry_of('c1|waiting_long')['reason'] == bt.UNKNOWN
+
+    again = run(0, force=True)                 # the same day: ask again
+    assert len(provider.calls) == 1
+    assert again['emailed'] is False
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+    assert 'reason' not in entry_of('c1|waiting_long')
+    assert entry_of('c1|waiting_long')['via'] == key
+    [receipt] = receipts()
+    assert receipt['status'] == 'pending' and 'reason' not in receipt
+    assert {p['via'] for p in again['pending']} == {key}
+    assert all('reason' not in p for p in again['pending'])
+
+    provider.mode = 'ok'
+    assert retry(hours_after_night_zero=1)['submitted'] == 1
+    assert len(provider.calls) == 2
+    second = run(1)
+    assert len(provider.calls) == 2
+    assert second['emailed'] is False and second['pending'] == []
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert receipts() == []
+    assert len({c['idempotency_key'] for c in provider.calls}) == 1
+    assert len(edits_to(client, 'c7')) == 1
+
+
+def test_an_unknown_email_the_outbox_gave_up_on_is_held_and_not_rebuilt(
+        client, provider, github, monkeypatch):
+    both_waiting_and_fixable(client)
+    provider.mode = 'down'
+    lose_the_reply(monkeypatch)
+    lookups(monkeypatch, None)
+
+    first = run(0)
+    key = first['outbox']['incident_key']
+    assert first['outbox']['status'] == 'unknown'
+    retry(hours_after_night_zero=12)
+    assert len(provider.calls) == 2
+
+    second = run(1)
+    assert second['emailed'] is False
+    assert status_of('cards', 'c1|waiting_long') == 'held'
+    assert entry_of('c1|waiting_long')['reason'] == 'outbox_needs_attention'
+    [receipt] = receipts()
+    assert receipt['status'] == 'held'
+    assert receipt['reason'] == 'outbox_needs_attention'
+    assert sorted(h['key'] for h in second['held']) == [
+        'c1|waiting_long', 'fixed']
+    assert {h['reason'] for h in second['held']} == {'outbox_needs_attention'}
+    assert {h['via'] for h in second['held']} == {key}
+    assert second['pending'] == []
+
+    provider.mode = 'ok'
+    run(2)
+    retry(days=2)
+    run(3)
+    assert len(provider.calls) == 2
+    assert len({c['idempotency_key'] for c in provider.calls}) == 1
+    assert status_of('cards', 'c1|waiting_long') == 'held'
+    assert len(edits_to(client, 'c7')) == 1
