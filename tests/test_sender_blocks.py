@@ -8,7 +8,7 @@ import pytest
 import main
 import oneshot_digest
 from database import Database
-from digest_sender import DigestSender
+from digest_sender import DigestSender, signed_dismiss_url
 from sender_blocks import SenderBlocks, sender_address
 
 BLOCKED = 'teacher@greekschool.example'
@@ -401,6 +401,91 @@ def test_shared_state_leaves_out_saved_events_from_blocked_senders(
         db, uid, 'owner@example.com', today)
     assert 'Blocked school assembly' in text
     assert {e['title'] for e in db.get_briefing_remember_state(uid)} == titles
+
+
+HISTORY_HEADER = "YESTERDAY'S SENT BRIEFING"
+
+
+def _history_row(event_id, title, user_id):
+    hide = signed_dismiss_url('https://dailynest.example', user_id, event_id)
+    return ('<table class="dn-row" data-dn-one-brain-row="1"><!--dn-row--><!--dn-acts:1-->'
+            '<tr><td class="dn-row-cell"><table class="dn-title-row"><tr><td class="dn-title-cell">'
+            f'<div class="dn-row-title">{title}</div></td></tr></table>'
+            f'<div class="dn-row-links"><a href="{hide}">Hide</a></div></td></tr></table>')
+
+
+def _history_setup(db, uid, monkeypatch, extra_html=''):
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
+    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
+    rows = [
+        ('blocked', 'Blocked school assembly',
+         'Teacher <teacher@greekschool.example>', None),
+        ('pool', 'Unrelated pool party', 'office@elsewhere.example', None),
+        ('partner', 'Partner copy assembly', BLOCKED, partner),
+    ]
+    for event_id, title, sender, mailbox in rows:
+        db.add_pending_event(
+            event_id=event_id, title=title, start_time='2026-09-20',
+            user_id=uid, source_email_id='mail-' + event_id,
+            source_sender=sender, source_mailbox_user_id=mailbox)
+        db.register_briefing_item_source(
+            uid, 'event', event_id,
+            {'gmail_id': 'mail-' + event_id, 'date': '2026-09-15 12:00:00',
+             'sender': sender, 'subject': title, 'body': title})
+    html = ('<h2>Coming up</h2>' + extra_html
+            + ''.join(_history_row(i, t, uid) for i, t, _s, _m in rows)
+            + '<p>See you tomorrow.</p>')
+    db.log_digest(3, 3, html, user_id=uid)
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET sent_at = '2026-09-15 11:00:00'"
+                     " WHERE user_id = ?", (uid,))
+    return db.block_sender(uid, BLOCKED)
+
+
+
+def test_prior_briefing_history_leaves_out_blocked_rows(db, uid, monkeypatch):
+    block_id = _history_setup(db, uid, monkeypatch)
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', '2026-09-16')
+    assert HISTORY_HEADER in text
+    assert 'Blocked school assembly' not in text
+    history = text.split(HISTORY_HEADER, 1)[1]
+    assert 'Unrelated pool party' in history
+    assert 'Partner copy assembly' in history
+    assert 'Blocked school assembly' not in history
+    assert 'greekschool.example' not in text
+    assert 'elsewhere.example' not in text
+
+    db.unblock_sender(uid, block_id)
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', '2026-09-16')
+    assert 'Blocked school assembly' in text.split(HISTORY_HEADER, 1)[1]
+
+
+def test_prior_briefing_history_dropped_when_block_cannot_be_separated(
+        db, uid, monkeypatch):
+    block_id = _history_setup(
+        db, uid, monkeypatch,
+        extra_html='<p>One thing today: Blocked school assembly</p>')
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', '2026-09-16')
+    assert HISTORY_HEADER not in text
+    assert 'Blocked school assembly' not in text
+    assert 'Unrelated pool party' in text
+    assert 'Partner copy assembly' in text
+
+    db.unblock_sender(uid, block_id)
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', '2026-09-16')
+    assert HISTORY_HEADER in text
+
+
+def test_prior_briefing_history_untouched_without_blocks(db, uid):
+    html = '<h2>Coming up</h2>' + _history_row('e1', 'Pool party', uid)
+    rows = [{'event_id': 'e1', 'title': 'Pool party'}]
+    assert oneshot_digest._history_without_blocked_rows(
+        html, db, uid, SenderBlocks(db), rows) is html
 
 
 # 9. today safety net

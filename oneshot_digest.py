@@ -6071,6 +6071,99 @@ def remember_fresh_actions(open_actions, as_of=None):
     return kept
 
 
+_HISTORY_ROW_OPEN = re.compile(r'<table\b[^>]*\bclass="dn-row"[^>]*>', re.I)
+_HISTORY_TABLE_TAG = re.compile(r'<(/?)table\b', re.I)
+_HISTORY_ROW_ID = re.compile(r'/(event|action)/([^/"?&\s]+)/dismiss')
+_HISTORY_VERIFIABLE_ROW = re.compile(
+    r'/(?:event|action)/[^/"?&\s]+/dismiss|/done/|data-dn-briefing-id=')
+
+
+def _history_without_blocked_rows(html, db, user_id, sender_blocks, saved_rows):
+    """Yesterday's letter without the rows of saved items whose sender their
+    mailbox owner has since blocked. A row is matched by its own saved item
+    id, never by wording. Returns '' (no history excerpt this build) when a
+    blocked item cannot be cut out cleanly. Untouched when nobody involved
+    blocks anyone."""
+    try:
+        if not html:
+            return html
+        known = {}
+        for row in saved_rows:
+            if isinstance(row, dict):
+                key = str(row.get('event_id') or row.get('item_id') or '')
+                if key:
+                    known[key] = row
+        owners = {str(user_id)}
+        owners.update(str(r['source_mailbox_user_id']) for r in known.values()
+                      if r.get('source_mailbox_user_id'))
+        if all(sender_blocks.exclude_for(o) is None for o in owners):
+            return html
+        candidates = dict(known)
+        for kind, item_id in _HISTORY_ROW_ID.findall(html):
+            if item_id in candidates:
+                continue
+            fetch = getattr(
+                db, 'get_pending_event' if kind == 'event' else 'get_action_item',
+                None)
+            row = fetch(item_id) if fetch else None
+            if not isinstance(row, dict):
+                continue
+            if row.get('user_id') and str(row['user_id']) != str(user_id):
+                continue
+            candidates[item_id] = row
+        blocked = {
+            item_id: row for item_id, row in candidates.items()
+            if sender_blocks.is_blocked(
+                row.get('source_mailbox_user_id') or user_id,
+                row.get('source_sender'))}
+        if not blocked:
+            return html
+        marks = []
+        for item_id in blocked:
+            marks += [f'/event/{item_id}/dismiss', f'/action/{item_id}/dismiss',
+                      f'/done/{item_id}"', f':{item_id}"']
+        kept, loose = [], []
+        pos = 0
+        while True:
+            opened = _HISTORY_ROW_OPEN.search(html, pos)
+            if not opened:
+                break
+            depth, end = 0, None
+            for tag in _HISTORY_TABLE_TAG.finditer(html, opened.start()):
+                depth += -1 if tag.group(1) else 1
+                if depth == 0:
+                    end = html.find('>', tag.end()) + 1
+                    break
+            if not end:
+                break
+            between = html[pos:opened.start()]
+            row_html = html[opened.start():end]
+            kept.append(between)
+            loose.append(between)
+            if not any(m in row_html for m in marks):
+                kept.append(row_html)
+                if not _HISTORY_VERIFIABLE_ROW.search(row_html):
+                    loose.append(row_html)
+            pos = end
+        tail = html[pos:]
+        kept.append(tail)
+        loose.append(tail)
+        out = ''.join(kept)
+        loose_text = ' '.join(_html_to_plain(
+            ''.join(loose), max_chars=10 ** 9).split()).casefold()
+        titles = [' '.join(str(r.get('title') or r.get('task') or '').split()
+                           ).casefold() for r in blocked.values()]
+        if any(m in out for m in marks) or any(
+                t and t in loose_text for t in titles):
+            print("[sender-blocks] yesterday's briefing left out: "
+                  'a blocked item could not be separated')
+            return ''
+        return out
+    except Exception as e:
+        print(f'[sender-blocks] history excerpt skipped: {type(e).__name__}')
+        return ''
+
+
 def build_remember_block(db, user_id, user_email, today_iso,
                          as_of=None, children=None, sender_blocks=None):
     """Compact Remember block. Candidate facts, not text the model must repeat."""
@@ -6127,6 +6220,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
         open_actions = list(db.get_open_action_items(user_id, as_of=as_of) or [])
     except Exception as e:
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
+    saved_rows = list(open_actions)
     open_actions = remember_fresh_actions(open_actions, as_of)
     open_actions = sender_blocks.drop_blocked(open_actions, user_id)
     if open_actions:
@@ -6188,6 +6282,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
                     pass
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
+    saved_rows += list(open_events)
     open_events = sender_blocks.drop_blocked(open_events, user_id)
     if open_events:
         # With the clock in the line below, say what it is for. Rule 2
@@ -6239,7 +6334,9 @@ def build_remember_block(db, user_id, user_email, today_iso,
                 break
         lines.append('')
 
-    yesterday = _html_to_plain(_yesterday_sent_html(db, user_id, today_iso))
+    yesterday = _html_to_plain(_history_without_blocked_rows(
+        _yesterday_sent_html(db, user_id, today_iso), db, user_id,
+        sender_blocks, saved_rows))
     if yesterday:
         lines.append("YESTERDAY'S SENT BRIEFING (what we already told her — continuity, not a source of truth):")
         lines.append(yesterday)
