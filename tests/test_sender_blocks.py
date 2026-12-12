@@ -737,7 +737,7 @@ def test_partner_only_block_cuts_history_row_that_is_no_longer_open(
         ('aged', 'Aged out school assembly', BLOCKED, partner, uid, '2026-09-15'),
         ('pool', 'Unrelated past pool party', 'office@elsewhere.example',
          None, uid, '2026-09-15'),
-        ('foreign', 'Other account assembly', BLOCKED, None, stranger,
+        ('foreign', 'Other account assembly', BLOCKED, partner, stranger,
          '2026-09-20'),
     ]
     for event_id, title, sender, mailbox, owner, start in specs:
@@ -910,7 +910,7 @@ def test_rollout_rehearsal_offline_no_send(db, uid, tmp_path, monkeypatch):
     assert len(db.get_user_digest_history(uid)) == 1
     for event_id, *_ in specs:
         row = db.get_pending_event(event_id)
-        assert row and not row.get('hidden') and not row.get('dismissed_at')
+        assert row and not row.get('hidden_at') and not row.get('dismissed_at')
 
     assert undo_rollout_block(db, receipt) is True
     restored = rehearse()
