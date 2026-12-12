@@ -5214,10 +5214,32 @@ def _bind_mailbox_user(gmail, user_id):
     return gmail
 
 
+def _with_sender_blocks(exclude_email, user_id, sender_blocks=None):
+    """Add the mailbox owner's blocked senders to an intake exclusion, so a
+    blocked message is skipped before the cap on fresh and cached mail in
+    every window (daily, lookback, supplement). An owner who blocks nobody
+    gets the caller's exclusion back untouched."""
+    try:
+        if sender_blocks is None:
+            from database import Database
+            from sender_blocks import SenderBlocks
+            sender_blocks = SenderBlocks(Database())
+        blocked = sender_blocks.exclude_for(user_id)
+    except Exception as exc:
+        print(f'[sender-blocks] intake filter skipped: {type(exc).__name__}')
+        return exclude_email
+    if blocked is None:
+        return exclude_email
+    if exclude_email is None:
+        return blocked
+    return lambda email: blocked(email) or exclude_email(email)
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
                          checkpoint_context=None, gmail_client=None, now=None,
-                         allow_social=False, max_scanned=None, skip_ids=None):
+                         allow_social=False, max_scanned=None, skip_ids=None,
+                         sender_blocks=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -5228,6 +5250,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
 
     `skip_ids` (default none) are message ids that are listed but whose
     details are never fetched (the caller already has a decision for them).
+
+    `sender_blocks` (default: read from the database) supplies the mailbox
+    owner's blocked senders for the intake exclusion.
 
     `extra_query` is AND-ed onto the scanner query (enrollment keywords
     for the May 1 older slice). `before_days` adds `before:` so the
@@ -5266,6 +5291,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if extra_query:
         query += ' ' + extra_query.strip()
 
+    exclude_email = _with_sender_blocks(exclude_email, user_id, sender_blocks)
     manifest_inputs = {
         'provider': 'gmail', 'user_id': str(user_id), 'days': int(days),
         'before_days': (int(before_days) if before_days is not None else None),
@@ -5465,8 +5491,8 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             {'messages': messages, 'next_page_token': page_token,
              'complete': True, 'query': query}, schema_version=1)
     if excluded:
-        print(f'[one-brain] excluded {excluded} machine roundup '
-              f'email(s) while filling the writer window')
+        print(f'[one-brain] excluded {excluded} roundup or '
+              f'blocked-sender email(s) while filling the writer window')
     if source_errors:
         # All independent successes above are durable, but the overall gather
         # fails closed so omitted sources are retried before a letter is built.
@@ -6045,17 +6071,140 @@ def remember_fresh_actions(open_actions, as_of=None):
     return kept
 
 
+_HISTORY_ROW_OPEN = re.compile(r'<table\b[^>]*\bclass="dn-row"[^>]*>', re.I)
+_HISTORY_TABLE_TAG = re.compile(r'<(/?)table\b', re.I)
+_HISTORY_ROW_ID = re.compile(r'/(event|action)/([^/"?&\s]+)/dismiss')
+_HISTORY_VERIFIABLE_ROW = re.compile(
+    r'/(?:event|action)/[^/"?&\s]+/dismiss|/done/|data-dn-briefing-id=')
+
+
+def _history_mailbox_owners(db, user_id):
+    """The briefing owner plus the active members of their household: every
+    mailbox whose blocks can reach this briefing's saved rows. None when the
+    household cannot be read, so the caller checks each linked row instead of
+    trusting a partial list."""
+    owners = {str(user_id)}
+    try:
+        user = db.get_user(user_id)
+        household_id = user.get('household_id') if isinstance(user, dict) else None
+        if household_id:
+            for member in db.fetch_active_users_for_household(household_id) or []:
+                if isinstance(member, dict) and member.get('id'):
+                    owners.add(str(member['id']))
+    except Exception as e:
+        print(f'[sender-blocks] household unreadable: {type(e).__name__}')
+        return None
+    return owners
+
+
+def _history_without_blocked_rows(html, db, user_id, sender_blocks, saved_rows):
+    """Yesterday's letter without the rows of saved items whose sender their
+    mailbox owner has since blocked. A row is matched by its own saved item
+    id, never by wording, and judged by its mailbox owner: the briefing owner
+    and active household partners count even when the item is no longer open.
+    Returns '' (no history excerpt this build) when a blocked item cannot be
+    cut out cleanly. Untouched when nobody involved blocks anyone."""
+    try:
+        if not html:
+            return html
+        known = {}
+        for row in saved_rows:
+            if isinstance(row, dict):
+                key = str(row.get('event_id') or row.get('item_id') or '')
+                if key:
+                    known[key] = row
+        owners = _history_mailbox_owners(db, user_id)
+        if owners is not None:
+            owners.update(str(r['source_mailbox_user_id']) for r in known.values()
+                          if r.get('source_mailbox_user_id'))
+            if all(sender_blocks.exclude_for(o) is None for o in owners):
+                return html
+        candidates = dict(known)
+        for kind, item_id in _HISTORY_ROW_ID.findall(html):
+            if item_id in candidates:
+                continue
+            fetch = getattr(
+                db, 'get_pending_event' if kind == 'event' else 'get_action_item',
+                None)
+            row = fetch(item_id) if fetch else None
+            if not isinstance(row, dict):
+                continue
+            if str(row.get('user_id') or '') != str(user_id):
+                continue
+            candidates[item_id] = row
+        blocked = {
+            item_id: row for item_id, row in candidates.items()
+            if sender_blocks.is_blocked(
+                row.get('source_mailbox_user_id') or user_id,
+                row.get('source_sender'))}
+        if not blocked:
+            return html
+        marks = []
+        for item_id in blocked:
+            marks += [f'/event/{item_id}/dismiss', f'/action/{item_id}/dismiss',
+                      f'/done/{item_id}"', f':{item_id}"']
+        kept, loose = [], []
+        pos = 0
+        while True:
+            opened = _HISTORY_ROW_OPEN.search(html, pos)
+            if not opened:
+                break
+            depth, end = 0, None
+            for tag in _HISTORY_TABLE_TAG.finditer(html, opened.start()):
+                depth += -1 if tag.group(1) else 1
+                if depth == 0:
+                    end = html.find('>', tag.end()) + 1
+                    break
+            if not end:
+                break
+            between = html[pos:opened.start()]
+            row_html = html[opened.start():end]
+            kept.append(between)
+            loose.append(between)
+            if not any(m in row_html for m in marks):
+                kept.append(row_html)
+                if not _HISTORY_VERIFIABLE_ROW.search(row_html):
+                    loose.append(row_html)
+            pos = end
+        tail = html[pos:]
+        kept.append(tail)
+        loose.append(tail)
+        out = ''.join(kept)
+        loose_text = ' '.join(_html_to_plain(
+            ''.join(loose), max_chars=10 ** 9).split()).casefold()
+        titles = [' '.join(str(r.get('title') or r.get('task') or '').split()
+                           ).casefold() for r in blocked.values()]
+        if any(m in out for m in marks) or any(
+                t and t in loose_text for t in titles):
+            print("[sender-blocks] yesterday's briefing left out: "
+                  'a blocked item could not be separated')
+            return ''
+        return out
+    except Exception as e:
+        print(f'[sender-blocks] history excerpt skipped: {type(e).__name__}')
+        return ''
+
+
 def build_remember_block(db, user_id, user_email, today_iso,
-                         as_of=None, children=None):
+                         as_of=None, children=None, sender_blocks=None):
     """Compact Remember block. Candidate facts, not text the model must repeat."""
     as_of = as_of or today_iso
     lines = []
+    if sender_blocks is None:
+        from sender_blocks import SenderBlocks
+        sender_blocks = SenderBlocks(db)
     from digest_controls_config import enabled as _digest_controls_v2
     controls_v2 = _digest_controls_v2()
 
     try:
         from briefing_upgrades import enabled_for_email, changes_enabled_for_email
-        shared = (db.get_briefing_remember_state(user_id) or []
+        shared = (db.get_briefing_remember_state(
+                      user_id,
+                      # A saved event from a sender its mailbox owner blocked
+                      # stays out of the writer's shared state too.
+                      keep_event=lambda event: not sender_blocks.is_blocked(
+                          event.get('source_mailbox_user_id') or user_id,
+                          event.get('source_sender'))) or []
                   if (enabled_for_email(user_email) or
                       changes_enabled_for_email(user_email)) else [])
         if shared:
@@ -6092,7 +6241,9 @@ def build_remember_block(db, user_id, user_email, today_iso,
         open_actions = list(db.get_open_action_items(user_id, as_of=as_of) or [])
     except Exception as e:
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
+    saved_rows = list(open_actions)
     open_actions = remember_fresh_actions(open_actions, as_of)
+    open_actions = sender_blocks.drop_blocked(open_actions, user_id)
     if open_actions:
         lines.append(
             'OPEN TO-DOS (candidates for action_items). Preserve all '
@@ -6152,6 +6303,8 @@ def build_remember_block(db, user_id, user_email, today_iso,
                     pass
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
+    saved_rows += list(open_events)
+    open_events = sender_blocks.drop_blocked(open_events, user_id)
     if open_events:
         # With the clock in the line below, say what it is for. Rule 2
         # forbids inventing a time, and a stored clock is not an
@@ -6202,7 +6355,9 @@ def build_remember_block(db, user_id, user_email, today_iso,
                 break
         lines.append('')
 
-    yesterday = _html_to_plain(_yesterday_sent_html(db, user_id, today_iso))
+    yesterday = _html_to_plain(_history_without_blocked_rows(
+        _yesterday_sent_html(db, user_id, today_iso), db, user_id,
+        sender_blocks, saved_rows))
     if yesterday:
         lines.append("YESTERDAY'S SENT BRIEFING (what we already told her — continuity, not a source of truth):")
         lines.append(yesterday)
@@ -15069,6 +15224,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # A paired live run supplies a mailbox-aware loader, not emails=:
         # injected emails would bypass the May1 claim and falsely label a
         # short current window as a completed first deep scan.
+        from sender_blocks import SenderBlocks
+        blocks = SenderBlocks(db)
+
         def load_initial_sources():
             return (live_source_loader('may1', today_iso) if live_source_loader
                     else gather_may1_emails(
@@ -15079,7 +15237,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             return (live_source_loader('current', today_iso) if live_source_loader
                     else _fetch_window_emails(
                         user_id, days, checkpoint_context=checkpoint_context,
-                        **kwargs))
+                        sender_blocks=blocks, **kwargs))
         handled_source_coverage = None
         if emails is None:
             if may1_first and not _lookback_already_claimed(
@@ -15114,6 +15272,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 emails, children=children, one_brain=one_brain)
         elif may1_first:
             gathered_via_may1 = True
+        # Supplied and household-combined sources never went through the
+        # intake filter above, so apply each mailbox owner's blocks here too.
+        emails = blocks.drop_blocked(emails, user_id)
         # The grader needs the gathered list too, before generated mail and
         # round-ups are removed, so a dropped source is visible.
         gathered_inventory = list(emails or [])
@@ -15148,6 +15309,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
         except Exception:
             pass
+        open_actions = blocks.drop_blocked(open_actions, user_id)
+        open_events = blocks.drop_blocked(open_events, user_id)
         parent_state = schedule_state = False
         try:
             from briefing_upgrades import enabled_for_user, changes_enabled_for_user
@@ -15159,7 +15322,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     include_actions=parent_state)
         except Exception as exc:
             print(f'[briefing-state] baseline pass skipped: {exc}')
-        remember = (build_remember_block(db, user_id, user_email, today_iso)
+        remember = (build_remember_block(db, user_id, user_email, today_iso,
+                                    sender_blocks=blocks)
                     if remember_override is None else str(remember_override))
 
         model = _oneshot_model(model)

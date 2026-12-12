@@ -26495,21 +26495,10 @@ class DigestSender:
             # render, not persisted as hidden_at — so the durable queries above
             # still return those rows). Don't re-surface a blocked sender.
             try:
-                blk_e = {(b.get('sender_email') or '').lower()
-                         for b in (self.db.get_blocked_senders(self.user_id) or [])}
-                blk_d = {(b.get('domain') or '').lower()
-                         for b in (self.db.get_blocked_domains(self.user_id) or [])}
-                if blk_e or blk_d:
-                    def _blocked(it):
-                        snd = (it.get('source_sender') or '').lower()
-                        if not snd:
-                            return False
-                        if any(e and e in snd for e in blk_e):
-                            return True
-                        dom = snd.split('@')[-1].strip(' >') if '@' in snd else ''
-                        return any(d and d in dom for d in blk_d)
-                    ev = [e for e in ev if not _blocked(e)]
-                    ac = [a for a in ac if not _blocked(a)]
+                from sender_blocks import SenderBlocks
+                _blocks = SenderBlocks(self.db)
+                ev = _blocks.drop_blocked(ev, self.user_id)
+                ac = _blocks.drop_blocked(ac, self.user_id)
             except Exception:
                 pass
 

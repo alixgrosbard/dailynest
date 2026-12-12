@@ -70,6 +70,7 @@ def annotate_sms_candidates(conn, user_id, events, actions):
         _PgConn(conn), user_id, events, actions)
 
 
-def build_remember_state(conn, user_id):
+def build_remember_state(conn, user_id, keep_event=None):
     """Structured accepted state for the writer's Remember context."""
-    return _shared.build_remember_state(_PgConn(conn), user_id)
+    return _shared.build_remember_state(
+        _PgConn(conn), user_id, keep_event=keep_event)

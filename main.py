@@ -687,6 +687,8 @@ def _household_oneshot_source_loader(db, user, days=2,
         members = db.fetch_active_users_for_household(household_id) if household_id else []
         if not members:
             raise ValueError('No active household source accounts')
+        from sender_blocks import SenderBlocks
+        blocks = SenderBlocks(db)
         gathered = []
         succeeded = 0
         for member in members:
@@ -696,6 +698,8 @@ def _household_oneshot_source_loader(db, user, days=2,
                     if mode == 'may1' else
                     oneshot_digest._fetch_window_emails(
                         member['id'], days=days))
+                # Each inbox against its own owner's blocks, before combining.
+                rows = blocks.drop_blocked(rows, member['id'])
                 gathered.extend(_stamp_scanned_mailbox(rows, member['id']))
                 succeeded += 1
             except Exception as exc:
