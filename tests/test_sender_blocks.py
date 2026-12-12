@@ -1,4 +1,8 @@
 """Per-user sender blocks are enforced, exactly, across the briefing pipeline."""
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 
 import main
@@ -193,6 +197,89 @@ def test_lookback_tiers_read_the_database_and_drop_blocked_mail(
     # The same fake serves both tiers, so each blocked message is fetched in
     # each tier and dropped in each.
     assert gm.fetched.count('m0') == 2
+
+
+class _Checkpoint:
+    """Keeps finished stages by name and inputs, like a resumed build."""
+
+    def __init__(self):
+        self.saved = {}
+
+    @staticmethod
+    def _key(stage, inputs):
+        return stage, json.dumps(inputs, sort_keys=True, default=str)
+
+    def load(self, stage, inputs, schema_version=1):
+        return self.saved.get(self._key(stage, inputs))
+
+    def save(self, stage, inputs, payload, schema_version=1):
+        self.saved[self._key(stage, inputs)] = payload
+
+    def save_many(self, entries):
+        for stage, inputs, payload, _version in entries:
+            self.save(stage, inputs, payload)
+
+
+def test_cached_mail_from_a_newly_blocked_sender_is_dropped_before_the_cap():
+    senders = [BLOCKED, BLOCKED, 'a@elsewhere.example', 'b@elsewhere.example',
+               'c@elsewhere.example']
+    gm, checkpoint = _Gmail(senders), _Checkpoint()
+    fake = FakeBlockDb()
+    first = oneshot_digest._fetch_window_emails(
+        'u', 2, cap=4, gmail_client=gm, checkpoint_context=checkpoint,
+        sender_blocks=SenderBlocks(fake))
+    assert [e['sender'] for e in first].count(BLOCKED) == 2
+    fetched_before = sorted(gm.fetched)
+
+    fake.senders['u'] = [BLOCKED]
+    second = oneshot_digest._fetch_window_emails(
+        'u', 2, cap=3, gmail_client=gm, checkpoint_context=checkpoint,
+        sender_blocks=SenderBlocks(fake))
+    assert [e['sender'] for e in second] == [
+        'a@elsewhere.example', 'b@elsewhere.example', 'c@elsewhere.example']
+    # The blocked messages came back from the saved copy, not from Gmail.
+    assert sorted(set(gm.fetched)) == sorted(set(fetched_before) | {'m4'})
+    assert gm.fetched.count('m0') == gm.fetched.count('m1') == 1
+
+
+def test_supplied_sources_are_checked_against_each_mailbox_owner(monkeypatch):
+    db = MagicMock()
+    db.get_user.return_value = {'id': 'u1', 'email': 'owner@example.com',
+                                'display_name': 'Owner'}
+    db.get_user_children.return_value = [{'name': 'Kid'}]
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    db.get_blocked_senders.side_effect = (
+        lambda uid: [{'sender_email': BLOCKED}] if uid == 'u1' else [])
+    db.get_blocked_domains.return_value = []
+
+    def email(gid, sender, **extra):
+        return dict({'id': gid, 'gmail_id': gid, 'threadId': 't' + gid,
+                     'received_at': '1760500000000', 'sender': sender,
+                     'date': 'Wed, 15 Oct 2026 07:00:00 -0400',
+                     'subject': 'Note ' + gid, 'body': 'Body ' + gid}, **extra)
+
+    reached_writer = []
+    real = oneshot_digest._writer_source_emails
+    monkeypatch.setattr(
+        oneshot_digest, '_writer_source_emails',
+        lambda emails, *a, **k: (reached_writer.append(
+            [e['gmail_id'] for e in emails]) or real(emails, *a, **k)))
+    monkeypatch.setattr(
+        oneshot_digest, '_messages_create',
+        lambda _client, **kwargs: SimpleNamespace(content=[SimpleNamespace(
+            type='text', text=json.dumps({'events': [], 'action_items': []}))],
+            usage=None))
+    monkeypatch.setattr(oneshot_digest, '_log_oneshot_call', lambda *a, **k: None)
+    monkeypatch.setattr(oneshot_digest, 'build_remember_block', lambda *a, **k: '')
+
+    oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=False, as_of='2026-10-15', check=False,
+        school_retry_emails=[], school_retry_may1_emails=[],
+        emails=[email('g1', f'Teacher <{BLOCKED}>'),
+                email('g2', f'Teacher <{BLOCKED}>', source_mailbox_user_id='u2'),
+                email('g3', 'Office <office@elsewhere.example>')])
+    assert reached_writer[0] == ['g2', 'g3']
 
 
 # 7. paired inbox

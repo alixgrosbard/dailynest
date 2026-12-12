@@ -21,7 +21,8 @@ def sender_address(raw):
     # bracketed address wins when there is one.
     match = _BRACKETED.search(text)
     addr = (match.group(1) if match else parseaddr(text)[1]).strip().lower()
-    return addr if addr.count('@') == 1 and not addr.startswith('@') and not addr.endswith('@') else ''
+    local, _, domain = addr.partition('@')
+    return addr if local and domain and '@' not in domain else ''
 
 
 class SenderBlocks:
