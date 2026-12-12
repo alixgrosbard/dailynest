@@ -9,7 +9,8 @@ import main
 import oneshot_digest
 from database import Database
 from digest_sender import DigestSender, signed_dismiss_url
-from sender_blocks import SenderBlocks, sender_address
+from sender_blocks import (
+    SenderBlocks, block_domain_for_rollout, sender_address, undo_rollout_block)
 
 BLOCKED = 'teacher@greekschool.example'
 DOMAIN = 'greekschool.example'
@@ -142,8 +143,9 @@ def test_unblock_restores_mail(db, uid):
 # 6. intake filter happens before the cap
 
 class _Gmail:
-    def __init__(self, senders):
+    def __init__(self, senders, texts=None):
         self.senders = senders
+        self.texts = texts or {}
         self.fetched = []
         ids = [{'id': f'm{i}'} for i in range(len(senders))]
 
@@ -160,8 +162,9 @@ class _Gmail:
 
     def _get_email_details(self, mid):
         self.fetched.append(mid)
-        return {'subject': mid, 'body': 'hi', 'threadId': mid, 'received_at': '1',
-                'sender': self.senders[int(mid[1:])]}
+        subject, body = self.texts.get(mid, (mid, 'hi'))
+        return {'subject': subject, 'body': body, 'threadId': mid,
+                'received_at': '1', 'sender': self.senders[int(mid[1:])]}
 
 
 def test_blocked_mail_is_skipped_before_the_cap():
@@ -711,3 +714,205 @@ def test_today_safety_net_blocks_exactly_not_by_substring():
     assert 'Blocked school assembly' not in titles
     assert 'Lookalike school assembly' in titles
     assert 'Unrelated pool party' in titles
+
+
+# 10. household partner blocks, yesterday's rows no longer open today
+
+def _household(db, *user_ids):
+    with db._connection() as conn:
+        for uid_ in user_ids:
+            conn.execute("UPDATE users SET household_id = 'h1' WHERE id = ?",
+                         (uid_,))
+
+
+def test_partner_only_block_cuts_history_row_that_is_no_longer_open(
+        db, uid, monkeypatch):
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
+    today = '2026-09-16'
+    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
+    stranger = db.create_user('stranger@example.com', 'g-stranger', 'Stranger')
+    _household(db, uid, partner)
+    specs = [
+        ('aged', 'Aged out school assembly', BLOCKED, partner, uid, '2026-09-15'),
+        ('pool', 'Unrelated past pool party', 'office@elsewhere.example',
+         None, uid, '2026-09-15'),
+        ('foreign', 'Other account assembly', BLOCKED, None, stranger,
+         '2026-09-20'),
+    ]
+    for event_id, title, sender, mailbox, owner, start in specs:
+        db.add_pending_event(
+            event_id=event_id, title=title, start_time=start, user_id=owner,
+            source_email_id='mail-' + event_id, source_sender=sender,
+            source_mailbox_user_id=mailbox)
+    assert db.get_week_ahead_events(uid, as_of=today) == []
+    assert not db.get_open_action_items(uid, as_of=today)
+
+    html = '<h2>Coming up</h2>' + ''.join(
+        _history_row(i, t, uid) for i, t, *_ in specs)
+    db.log_digest(3, 3, html, user_id=uid)
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET sent_at = '2026-09-15 11:00:00'"
+                     " WHERE user_id = ?", (uid,))
+    block_id = db.block_sender(partner, BLOCKED)
+
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', today)
+    assert HISTORY_HEADER in text
+    assert 'Aged out school assembly' not in text
+    assert 'Unrelated past pool party' in text
+    assert 'Other account assembly' in text
+    assert 'greekschool.example' not in text
+
+    db.unblock_sender(partner, block_id)
+    text = oneshot_digest.build_remember_block(
+        db, uid, 'owner@example.com', today)
+    assert 'Aged out school assembly' in text.split(HISTORY_HEADER, 1)[1]
+
+
+# 11. rollout block receipts
+
+def test_rollout_block_new_then_undone(db, uid):
+    receipt = block_domain_for_rollout(db, uid, '@GreekSchool.Example')
+    assert receipt['created'] is True
+    assert isinstance(receipt['block_id'], int)
+    assert receipt['domain'] == DOMAIN
+    assert undo_rollout_block(db, receipt) is True
+    assert db.get_blocked_domains(uid) == []
+
+
+def test_rollout_never_removes_a_block_the_family_already_had(db, uid):
+    existing = db.block_domain(uid, DOMAIN)
+    receipt = block_domain_for_rollout(db, uid, DOMAIN)
+    assert receipt['created'] is False
+    assert receipt['block_id'] == existing
+    assert undo_rollout_block(db, receipt) is False
+    assert [r['id'] for r in db.get_blocked_domains(uid)] == [existing]
+
+
+def test_rollout_twice_only_the_first_receipt_undoes(db, uid):
+    first = block_domain_for_rollout(db, uid, DOMAIN)
+    second = block_domain_for_rollout(db, uid, DOMAIN)
+    assert second['created'] is False
+    assert undo_rollout_block(db, second) is False
+    assert db.get_blocked_domains(uid)
+    assert undo_rollout_block(db, first) is True
+    assert db.get_blocked_domains(uid) == []
+
+
+def test_rollout_undo_leaves_the_partners_own_block(db, uid):
+    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
+    theirs = db.block_domain(partner, DOMAIN)
+    receipt = block_domain_for_rollout(db, uid, DOMAIN)
+    assert receipt['created'] is True
+    assert undo_rollout_block(db, receipt) is True
+    assert [r['id'] for r in db.get_blocked_domains(partner)] == [theirs]
+
+
+@pytest.mark.parametrize('bad', ['teacher@greekschool.example', '', None,
+                                 'two words.example'])
+def test_rollout_rejects_addresses_and_empty_domains(db, uid, bad):
+    with pytest.raises(ValueError):
+        block_domain_for_rollout(db, uid, bad)
+
+
+def test_rollout_undo_ignores_a_block_the_family_re_added(db, uid):
+    receipt = block_domain_for_rollout(db, uid, DOMAIN)
+    db.unblock_domain(uid, receipt['block_id'])
+    readded = db.block_domain(uid, DOMAIN)
+    assert readded != receipt['block_id']
+    assert undo_rollout_block(db, receipt) is False
+    assert [r['id'] for r in db.get_blocked_domains(uid)] == [readded]
+
+
+# 12. offline rollout rehearsal
+
+def test_rollout_rehearsal_offline_no_send(db, uid, tmp_path, monkeypatch):
+    import auth
+    import email_service
+    import gmail_client
+
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 't.db'))
+    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
+    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
+    today = '2026-09-16'
+    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
+    _household(db, uid, partner)
+    receipt = block_domain_for_rollout(db, uid, DOMAIN)
+
+    teacher = f'Teacher <{BLOCKED}>'
+    specs = [(f'greek{i}', f'Greek class {name}', teacher, f'2026-{day}')
+             for i, (name, day) in enumerate(
+                 [('one', '09-19'), ('two', '09-26'),
+                  ('three', '10-03'), ('four', '10-10')])]
+    specs.append(('pool', 'Unrelated pool party', 'office@elsewhere.example',
+                  '2026-09-20'))
+    for event_id, title, sender, start in specs:
+        db.add_pending_event(
+            event_id=event_id, title=title, start_time=start, user_id=uid,
+            source_email_id='mail-' + event_id, source_sender=sender)
+    html = '<h2>Coming up</h2>' + ''.join(
+        _history_row(i, t, uid) for i, t, _s, _d in specs)
+    db.log_digest(5, 5, html, user_id=uid)
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET sent_at = '2026-09-15 11:00:00'"
+                     " WHERE user_id = ?", (uid,))
+
+    fakes = {
+        'creds-' + uid: _Gmail(
+            [BLOCKED, 'office@elsewhere.example'],
+            texts={'m0': ('Greek class moved', 'Greek class five is on Friday'),
+                   'm1': ('Pool party reminder', 'Bring a towel')}),
+        'creds-' + partner: _Gmail(
+            [BLOCKED, 'office@elsewhere.example'],
+            texts={'m0': ('Partner copy of Greek note', 'Partner body one'),
+                   'm1': ('Partner pool note', 'Partner body two')}),
+    }
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda member: 'creds-' + member)
+    monkeypatch.setattr(gmail_client, 'GmailClient',
+                        lambda credentials=None, **k: fakes[credentials])
+
+    def no_send(*a, **k):
+        raise AssertionError('no email in a rehearsal')
+    monkeypatch.setattr(email_service, 'send_email', no_send)
+
+    prompts = []
+
+    def writer(_client, **kwargs):
+        prompts.append(json.dumps(kwargs, default=str))
+        return SimpleNamespace(content=[SimpleNamespace(
+            type='text', text=json.dumps({'events': [], 'action_items': []}))],
+            usage=None)
+    monkeypatch.setattr(oneshot_digest, '_messages_create', writer)
+    monkeypatch.setattr(oneshot_digest, '_log_oneshot_call', lambda *a, **k: None)
+
+    loader = main._household_oneshot_source_loader(db, db.get_user(uid))
+
+    def rehearse():
+        del prompts[:]
+        for gm in fakes.values():
+            gm.fetched.clear()
+        out = oneshot_digest.run_oneshot_digest(
+            db, uid, live_source_loader=loader, persist=False, check=False,
+            as_of=today, client=object(), school_retry_emails=[],
+            school_retry_may1_emails=[])
+        assert 'error' not in out, out
+        return '\n'.join(prompts)
+
+    blocked_run = rehearse()
+    assert prompts
+    for gone in ('Greek class one', 'Greek class two', 'Greek class three',
+                 'Greek class four', 'Greek class moved', 'Greek class five'):
+        assert gone not in blocked_run, gone
+    for kept in ('Partner copy of Greek note', 'Pool party reminder',
+                 'Unrelated pool party'):
+        assert kept in blocked_run, kept
+    assert len(db.get_user_digest_history(uid)) == 1
+    for event_id, *_ in specs:
+        row = db.get_pending_event(event_id)
+        assert row and not row.get('hidden') and not row.get('dismissed_at')
+
+    assert undo_rollout_block(db, receipt) is True
+    restored = rehearse()
+    assert 'Greek class one' in restored
+    assert 'Greek class moved' in restored

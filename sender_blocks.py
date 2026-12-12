@@ -79,3 +79,33 @@ class SenderBlocks:
                 row.get('source_mailbox_user_id') or owner_id,
                 row.get('sender') or row.get('source_sender')))]
         return rows if len(kept) == len(rows) else kept
+
+
+def block_domain_for_rollout(db, user_id, domain):
+    """Block one domain for one user by hand. Returns a receipt that records
+    whether this call created the block, so undoing the rollout can never
+    remove a block the family already had."""
+    normalized = str(domain or '').strip().lower().lstrip('@')
+    if not user_id or not normalized or '@' in normalized or ' ' in normalized:
+        raise ValueError('need a user id and a bare domain')
+    existed = any(
+        str(r.get('domain') or '').strip().lower() == normalized
+        for r in (db.get_blocked_domains(user_id) or []))
+    block_id = db.block_domain(user_id, normalized)
+    return {'user_id': user_id, 'domain': normalized, 'block_id': block_id,
+            'created': bool(block_id) and not existed}
+
+
+def undo_rollout_block(db, receipt):
+    """Remove the block a rollout created, by its own row id. Leaves alone a
+    block that was already there, or one that is no longer the same row."""
+    if not receipt.get('created') or not receipt.get('block_id'):
+        return False
+    still_ours = any(
+        r.get('id') == receipt['block_id']
+        and str(r.get('domain') or '').strip().lower() == receipt['domain']
+        for r in (db.get_blocked_domains(receipt['user_id']) or []))
+    if not still_ours:
+        return False
+    db.unblock_domain(receipt['user_id'], receipt['block_id'])
+    return True
