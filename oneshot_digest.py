@@ -13464,6 +13464,39 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def _cite_time_correction(row, email):
+    """The row now cites the email that moved its time, and carries the
+    same source fields attach_source_from_emails leaves on a row it proved
+    to that email. The id it cited before is kept as `_earlier_source_id`."""
+    if not isinstance(row, dict) or not isinstance(email, dict):
+        return
+    gid = str(email.get('gmail_id') or email.get('id') or '').strip()
+    before = str(row.get('gmail_id') or row.get('source_email_id') or '').strip()
+    if gid and before and before != gid:
+        row['_earlier_source_id'] = before
+    sender = str(email.get('sender') or '').strip()
+    if sender:
+        row['source_sender'] = sender
+    if gid:
+        row['gmail_id'] = gid
+        row['source_email_id'] = gid
+        row['_source_received_at'] = str(email.get('received_at') or '')
+    subject = str(email.get('subject') or '').strip()
+    if subject:
+        row['source_subject'] = subject
+    mailbox = str(email.get('source_mailbox_user_id') or '').strip()
+    row['source_mailbox_user_id'] = mailbox
+    if mailbox:
+        row['_source_mailbox_proof'] = (
+            _VERIFIED_SOURCE_MAILBOX,
+            (str(row.get('gmail_id') or '').strip(),
+             str(row.get('source_subject') or '').strip(),
+             str(row.get('source_sender') or '').strip(),
+             mailbox))
+    else:
+        row.pop('_source_mailbox_proof', None)
+
+
 def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                            second_read=None):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
@@ -13587,9 +13620,25 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
             family_tz = str((db.get_user(user_id) or {}).get('timezone') or '')
         except Exception:  # noqa: BLE001
             family_tz = ''
+        same_fact = None
+        try:
+            import row_hygiene
+            children = [c for c in (db.get_user_children(user_id) or [])
+                        if isinstance(c, dict)]
+            kid_names = [str(c.get('name') or '').strip() for c in children
+                         if str(c.get('name') or '').strip()]
+            org_names = row_hygiene.org_names_from_children(children)
+
+            def same_fact(a, b):
+                return row_hygiene.are_duplicates(
+                    a, b, 'event', kid_names, org_names)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[stated-time] twin step off (children unreadable): {exc}')
+            same_fact = None
         stated_time.repair_stated_times(
             parsed, stated_time.emails_for_this_letter(emails, originals),
-            family_timezone=family_tz)
+            family_timezone=family_tz, parent_fixed_ids=fixed,
+            on_move=_cite_time_correction, same_fact=same_fact)
     except Exception as exc:  # noqa: BLE001
         print(f'[stated-time] skipped (fail-open): {exc}')
     return parsed

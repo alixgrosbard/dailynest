@@ -27,8 +27,23 @@ it is capitalized, or followed by a period or a date. The same clock
 written on two days stays on both. A clock with no day still counts.
 
 A real clock the writer already chose is left alone, unless it is the
-same clock with the zone dropped. An empty time stays empty. A true tie
-stays "time to confirm".
+same clock with the zone dropped, or a newer email says the event moved
+to a new time (below). An empty time stays empty. A true tie stays "time
+to confirm".
+
+Two more rules. A statement inside a forwarded copy is as old as the
+email that was forwarded, not as old as the forward, so a stale copy that
+arrives late cannot undo a change.
+
+And a newer email can move the time. That is read by its own strict
+reader, not the one above: a sentence that starts with the row's own name
+and says it "has moved to 11:00 AM" (or "is now at"), for the row's own
+day, from the same sender that gave the old time, while the row still
+shows the one time every earlier email gave. Words inside a forwarded
+block were written by the address on that block's own From line, not by
+whoever forwarded it. Anything else named between
+the name and the verb ("planning meeting", "setup", "rain date"), a
+maybe, a second session, or another day is not a move.
 """
 
 from __future__ import annotations
@@ -37,7 +52,7 @@ import bisect
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
+from email.utils import parseaddr, parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import date_second_read as dsr
@@ -136,32 +151,69 @@ class _OutOfTime(Exception):
 
 
 def repair_stated_times(parsed, emails, family_timezone=None,
-                        budget_seconds=None):
+                        budget_seconds=None, parent_fixed_ids=None,
+                        on_move=None, same_fact=None):
     """Fill "time to confirm" from this call's emails, and put a dropped
     zone back on the same clock. Returns the same parsed dict. Stops when
-    the time budget is spent; rows already repaired keep their repair."""
+    the time budget is spent; rows already repaired keep their repair.
+
+    `parent_fixed_ids` is the set of id(row) a parent fixed herself.
+    None means unknown, and then the "moved to" rule stays off. A set
+    (even an empty one) turns it on for rows not in it.
+
+    `same_fact(a, b)` is the letter's own "one fact, one row" test. When
+    given, a row the letter already treats as the same fact as a moved row
+    (same old clock, same day) moves with it. None means no twin step."""
     if not isinstance(parsed, dict):
         return parsed
     budget = TIME_BUDGET_SECONDS if budget_seconds is None else budget_seconds
     deadline = time.monotonic() + max(0.0, float(budget))
     family_tz = str(family_timezone or '').strip()
     email_list = emails_for_this_letter(emails)
-    restored = labeled = 0
+    restored = labeled = moved = 0
     try:
-        restored, labeled = _repair_rows(parsed, email_list, family_tz,
-                                         deadline)
+        restored, labeled, moved = _repair_rows(
+            parsed, email_list, family_tz, deadline, parent_fixed_ids, on_move,
+            same_fact)
     except _OutOfTime as stop:
-        restored, labeled = stop.args
+        restored, labeled, moved = stop.args
         print(f'[stated-time] stopped: time budget spent '
-              f'({budget:.0f}s); restored={restored} labeled={labeled}')
+              f'({budget:.0f}s); restored={restored} labeled={labeled} '
+              f'moved={moved}')
         return parsed
-    if restored or labeled:
-        print(f'[stated-time] restored={restored} labeled={labeled}')
+    if restored or labeled or moved:
+        print(f'[stated-time] restored={restored} labeled={labeled} '
+              f'moved={moved}')
     return parsed
 
 
-def _repair_rows(parsed, email_list, family_tz, deadline):
-    restored = labeled = 0
+def _repair_rows(parsed, email_list, family_tz, deadline,
+                 parent_fixed_ids=None, on_move=None, same_fact=None):
+    restored = labeled = moved = 0
+    applied = []
+    sentence_cache = {}
+
+    def _movable(row):
+        return (parent_fixed_ids is not None
+                and id(row) not in parent_fixed_ids
+                and not row.get('end_time')
+                and _holds_one_clock(row.get('time')))
+
+    def _try_move(row, readings, have, event_day):
+        if event_day is None:
+            return False
+        move = _explicit_move(
+            readings,
+            _move_statements(row, email_list, family_tz, deadline, event_day,
+                             sentence_cache),
+            have)
+        if not move:
+            return False
+        before = dict(row)
+        _apply_move(row, move, have, event_day, family_tz, on_move)
+        applied.append((before, row, move, have, event_day))
+        return True
+
     for row in parsed.get('events') or []:
         if _skip(row):
             continue
@@ -171,16 +223,28 @@ def _repair_rows(parsed, email_list, family_tz, deadline):
             continue
         try:
             readings = _readings(row, email_list, family_tz, deadline)
+            event_day = _event_day(row)
+            if not phrase and _movable(row) and _try_move(
+                    row, readings, have, event_day):
+                moved += 1
+                continue
         except _OutOfTime:
-            raise _OutOfTime(restored, labeled)
+            raise _OutOfTime(restored, labeled, moved)
         chosen = _choose(readings)
         if not chosen:
             continue
-        event_day = _event_day(row)
         if phrase:
             shown, local_day, date_hhmm = _display(chosen, event_day, family_tz)
             _write(row, shown, local_day, date_hhmm)
             restored += 1
+            if _movable(row):
+                try:
+                    if _try_move(row, readings,
+                                 dsr._clock_of(row.get('time')) or '',
+                                 event_day):
+                        moved += 1
+                except _OutOfTime:
+                    raise _OutOfTime(restored, labeled, moved)
             continue
         if chosen['hhmm'] != have or not chosen.get('zone'):
             continue
@@ -194,7 +258,42 @@ def _repair_rows(parsed, email_list, family_tz, deadline):
             continue
         _write(row, shown, local_day, date_hhmm)
         labeled += 1
-    return restored, labeled
+    if applied and same_fact is not None and parent_fixed_ids is not None:
+        for before, row, move, have, event_day in applied:
+            for other in parsed.get('events') or []:
+                try:
+                    _check(deadline)
+                except _OutOfTime:
+                    raise _OutOfTime(restored, labeled, moved)
+                if _moves_with(other, row, before, have, event_day,
+                               parent_fixed_ids, same_fact):
+                    _apply_move(other, move, have, event_day, family_tz, on_move)
+                    moved += 1
+    return restored, labeled, moved
+
+
+def _moves_with(other, row, before, have, event_day, parent_fixed_ids,
+                same_fact):
+    """True when `other` is the same fact as a row that just moved, still
+    at the old clock on the same day."""
+    if other is row or _skip(other) or id(other) in parent_fixed_ids:
+        return False
+    if other.get('_time_moved_from') is not None or other.get('end_time'):
+        return False
+    if not _holds_one_clock(other.get('time')):
+        return False
+    if dsr._clock_of(other.get('time')) != have:
+        return False
+    if _event_day(other) != event_day:
+        return False
+    keys = ('source_mailbox_user_id',)
+    mine, theirs = _mailbox(before, keys), _mailbox(other, keys)
+    if mine and theirs and mine != theirs:
+        return False
+    try:
+        return bool(same_fact(before, other))
+    except Exception:
+        return False
 
 
 # ----------------------------------------------------------------- reading
@@ -227,13 +326,115 @@ def _readings(row, emails, family_tz='', deadline=None):
                 _check(deadline)
             if _tied_to_row(c, row, text):
                 tied.append(c)
-        kind, stmt = _for_this_day(
-            tied, text, when, row, _event_day(row), family_tz, deadline)
-        if kind == 'tie':
-            out.append(('tie', when, None))
-        elif kind == 'one':
-            out.append(('one', when, stmt))
+        for group_when, group, sender in _by_age(
+                email, text, when, tied, family_tz):
+            kind, stmt = _for_this_day(
+                group, text, group_when, row, _event_day(row), family_tz,
+                deadline)
+            if kind == 'tie':
+                out.append(('tie', group_when, None, email, sender))
+            elif kind == 'one':
+                out.append(('one', group_when, stmt, email, sender))
     return out
+
+
+_FORWARD_SUBJECT_RE = re.compile(r'(?i)^\s*fwd?\s*:')
+
+
+def _is_forward(email, text):
+    return bool(_FORWARD_SUBJECT_RE.match(str(email.get('subject') or ''))
+                or 'forwarded message' in text.lower())
+
+
+def _family_zone(family_tz):
+    try:
+        return ZoneInfo(family_tz) if family_tz else timezone.utc
+    except Exception:
+        return timezone.utc
+
+
+def _by_age(email, text, when, tied, family_tz):
+    """[(when, clauses, sender domain)]. A plain email is one group, as it
+    always was. In a forward, the words inside the forwarded block are as
+    old as the original (None when that date cannot be read) and were
+    written by the address on the block's own From line; the forwarder's
+    own words are as old as the forward and come from the forwarder."""
+    sender = _sender_domain(email)
+    plain = [(when, tied, sender)]
+    if not tied or not _is_forward(email, text):
+        return plain
+    try:
+        from verified_reader import forwarded_origin
+        tz = _family_zone(family_tz)
+        own, inside, origins, senders = [], [], set(), set()
+        for clause in tied:
+            origin, within = forwarded_origin(clause, email, tz)
+            if within:
+                inside.append(clause)
+                origins.add(origin)
+                senders.add(_block_sender_domain(clause, email))
+            else:
+                own.append(clause)
+    except Exception:
+        return plain
+    if not inside:
+        return plain
+    origin = next(iter(origins)) if len(origins) == 1 else None
+    block_sender = next(iter(senders)) if len(senders) == 1 else ''
+    groups = []
+    if own:
+        groups.append((when, own, sender))
+    groups.append((origin, inside, block_sender))
+    return groups
+
+
+def _sentence_age_and_sender(email, text, when, sentence, family_tz):
+    """(when, sender domain) of this one sentence. Inside a forwarded block
+    it is the original's date (None when unreadable) and the block's own
+    From address ('' when unreadable); anywhere else the email's."""
+    sender = _sender_domain(email)
+    if not _is_forward(email, text):
+        return when, sender
+    try:
+        from verified_reader import forwarded_origin
+        origin, within = forwarded_origin(
+            sentence, email, _family_zone(family_tz))
+    except Exception:
+        return when, sender
+    if not within:
+        return when, sender
+    return origin, _block_sender_domain(sentence, email)
+
+
+_BLOCK_FROM_RE = re.compile(
+    r'(?i)[\s\-_=*>:]*from:\s*(.{1,200}?)\s*'
+    r'(?:\b(?:date|sent|to|cc|bcc|subject|reply-to):|$)')
+
+
+def _block_sender_domain(sentence, email):
+    """The domain on the From line of the forwarded block this sentence
+    sits in, found the way verified_reader.forwarded_origin finds the
+    block's date. '' when there is no readable From line."""
+    try:
+        from verified_reader import (
+            _FWD_MARK_RE, _is_forward_subject, msg_text, norm)
+        nt = norm(msg_text(email))
+        at = nt.find(norm(sentence))
+        if at < 0:
+            return ''
+        marks = [mk.end() for mk in _FWD_MARK_RE.finditer(nt[:at])]
+        if not marks and _is_forward_subject(email.get('subject')):
+            marks = [mk.start() for mk in re.finditer(r'\bfrom:', nt[:at])][-1:]
+        if not marks:
+            return ''
+        window = nt[marks[-1]:marks[-1] + 700]
+        head = _BLOCK_FROM_RE.match(window)
+        if not head:
+            return ''
+        address = parseaddr(head.group(1))[1]
+    except Exception:
+        return ''
+    return address.rsplit('@', 1)[1].strip().lower() if '@' in address else ''
 
 
 # A comma, a semicolon, or a joining word starts a new event only when
@@ -359,14 +560,15 @@ def _tied_to_row(clause, row, email_text):
 # before the last period of "a.m." / "p.m.". The gap then starts with "."
 # so "5:30 p.m. to 7:30 p.m." looks like two starts, and the copy drops
 # the period. This span keeps that period with the abbreviation.
-_CLOCK_SPAN_RE = re.compile(
-    r'(?i)\b('
+_CLOCK_SRC = (
+    r'\b('
     r'\d{1,2}(?::\d{2})?\s*[ap]\.m\.'
     r'|\d{1,2}(?::\d{2})?\s*[ap]\.m'
     r'|\d{1,2}(?::\d{2})?\s*[ap]m'
     r'|noon|midnight'
     r'|\d{1,2}:\d{2}'
     r')(?![A-Za-z])')
+_CLOCK_SPAN_RE = re.compile(r'(?i)' + _CLOCK_SRC)
 
 
 def _abbr_period(text, end, matched):
@@ -1114,6 +1316,217 @@ def _choose(readings):
     if top_ties or len({r[2]['hhmm'] for r in top_ones}) != 1:
         return None
     return _best([r[2] for r in top_ones])
+
+
+# A move is read by its own strict reader, not the generic one. Overwriting
+# a real time is the worst thing this file does, so the sentence has to
+# be about this row by name, say it moved TO a clock, and name nothing
+# else in between. A second session added by a later email, a rain plan,
+# or "the planning meeting has moved" also names a new clock and is not
+# this event moving.
+_NOT_A_MOVE_RE = re.compile(
+    r'(?i)\b(?:second|another|additional|added|adding|also|extra|both|each|'
+    r'either|if|unless|in\s+case|in\s+the\s+event|weather|rain(?:s|y|ing)?|'
+    r'tentative(?:ly)?|might|could|possibly|proposed|considering)\b'
+    r'|(?-i:\bmay\b)|\?')
+_MONTH_WORD = (
+    r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|'
+    r'aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)')
+_BETWEEN_NAME_AND_VERB = (
+    r'(?:[\s,]'
+    r'|\bon\b|\b(?:this|next|coming)\b'
+    r'|\b' + _WEEKDAY_ALT + r'\b\.?'
+    r'|\b' + _MONTH_WORD + r'\b\.?\s*\d{1,2}(?:st|nd|rd|th)?\b'
+    r'|\b\d{4}\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b'
+    r'|\b(?:has|have|had|is|was|been|being|will|be|now)\b)*')
+_MOVED_TO = (
+    r'(?:moved|rescheduled|changed|pushed\s+back|pushed|shifted|switched)'
+    r'(?:\s+from\s+(?P<old>' + _CLOCK_SRC + r'))?'
+    r'\s+to\s+(?:(?:start|begin)\s+at\s+)?')
+_IS_NOW = r'(?:is|will)\s+now(?:\s+(?:start|begin|be))?(?:\s+at)?\s+'
+_RANGE_AFTER_RE = re.compile(
+    r'(?i)^\s*(?:[-\u2013\u2014]|to\b|until\b|till\b|through\b|thru\b)\s*'
+    r'(?:\d|noon\b|midnight\b)')
+
+
+# The sentence has to BEGIN with the row's name, after nothing but these
+# notice words. The list is closed on purpose: a place, a grade or another
+# school in front of the name ("At Lincoln, the ...", "For fifth graders,
+# the ...") scopes the sentence to something else.
+_MOVE_LEAD_INS = (
+    'please note a change', 'please note', 'note', 'reminder', 'a reminder',
+    'a quick reminder', 'update', 'an update', 'a quick update',
+    'a quick note', 'a change', 'time change', 'schedule change',
+    'change of time', 'correction', 'heads up', 'fyi', 'important')
+_MOVE_LEAD = (
+    r'[\s"\'\u201c\u201d\u2018\u2019(\[]*'
+    r'(?:(?:' + '|'.join(
+        re.escape(w) for w in sorted(_MOVE_LEAD_INS, key=len, reverse=True))
+    + r')\b(?:\s+that\b)?\s*[:,\-\u2013\u2014]?\s*)*'
+    r'(?:(?:the|our|this|your)\s+)?')
+
+
+def _move_sentence_re(name):
+    """The sentence shape for a row called `name`, or None when the name is
+    too short to stand on its own."""
+    words = name.split()
+    if len(name) < 4 or not words:
+        return None
+    phrase = r'\s+'.join(re.escape(w) for w in words)
+    return re.compile(
+        r'(?i)' + _MOVE_LEAD + phrase + r'(?![\w\'\u2019])'
+        + _BETWEEN_NAME_AND_VERB + r'\s*'
+        r'(?:' + _MOVED_TO + r'|' + _IS_NOW + r')'
+        r'(?P<new>' + _CLOCK_SRC + r')')
+
+
+def _move_name(row):
+    title = str(row.get('title') or '').strip()
+    return title.split(':', 1)[1].strip() if ':' in title else title
+
+
+def _squeeze(text):
+    return ' '.join(str(text or '').lower().split())
+
+
+def _move_statements(row, emails, family_tz, deadline, event_day, cache=None):
+    """Sentences, in emails from this family's own mailbox, that say this
+    row's event moved to a new clock on this row's own day. `cache` holds
+    each email's text and sentences between rows."""
+    pattern = _move_sentence_re(_move_name(row))
+    if pattern is None or event_day is None:
+        return []
+    name = _squeeze(_move_name(row))
+    cache = {} if cache is None else cache
+    found = []
+    seen = 0
+    for email in emails:
+        _check(deadline)
+        if not _same_account(email, row):
+            continue
+        held = cache.get(id(email))
+        if held is None:
+            text = dsr._email_text(email)
+            held = cache[id(email)] = [text, _squeeze(text), None]
+        text, lowered, pieces = held
+        if name not in lowered:
+            continue
+        if pieces is None:
+            pieces = held[2] = dsr._clauses(text)
+        when = _received(email)
+        email_day = _local_day(when, family_tz)
+        anchor = email_day or event_day
+        for sentence in pieces:
+            seen += 1
+            if seen % 50 == 0:
+                _check(deadline)
+            hit = pattern.match(sentence)
+            if not hit or _NOT_A_MOVE_RE.search(sentence):
+                continue
+            start, end = hit.start('new'), hit.end('new')
+            end = _abbr_period(sentence, end, hit.group('new'))
+            new_hhmm = dsr._clock_of(hit.group('new'))
+            old = hit.group('old')
+            old_hhmm = dsr._clock_of(old) if old else ''
+            if not new_hhmm or (old and not old_hhmm):
+                continue
+            if _RANGE_AFTER_RE.match(_clock_tail(sentence, end)):
+                continue
+            if any(mark[3] != event_day
+                   for mark in _day_marks(sentence, anchor, email_day)):
+                continue
+            age, sender = _sentence_age_and_sender(
+                email, text, when, sentence, family_tz)
+            if age is None or not sender:
+                continue
+            stmt = _decorate(_with_zone(sentence, start, end), age, new_hhmm,
+                             _global_zone_phrase(text))
+            stmt.update(clause=sentence, email=email, old=old_hhmm, sender=sender)
+            found.append(stmt)
+    return found
+
+
+def _clock_tail(sentence, end):
+    return sentence[_clock_end(sentence, end):]
+
+
+def _same_email(a, b):
+    ida, idb = _email_id(a), _email_id(b)
+    return ida == idb if ida and idb else a is b
+
+
+def _sender_domain(email):
+    address = parseaddr(str(email.get('sender') or ''))[1]
+    return address.rsplit('@', 1)[1].strip().lower() if '@' in address else ''
+
+
+def _explicit_move(readings, moves, have):
+    """The move statement to apply to this row, or None.
+
+    The newest move says one clock, different from the row's. Every other
+    email's reading of this row is either older and says exactly the row's
+    clock, or is at or after the move and says exactly the move's clock (a
+    reminder that agrees with it). At least one older reading came from the
+    move's own sender domain."""
+    if not have or not moves:
+        return None
+    newest = max(m['when'] for m in moves)
+    top = [m for m in moves if m['when'] == newest]
+    if len({m['hhmm'] for m in top}) != 1 or top[0]['hhmm'] == have:
+        return None
+    move = _best(top)
+    if move['old'] and move['old'] != have:
+        return None
+    domain = move['sender']
+    others = [r for r in readings if not _same_email(r[3], move['email'])]
+    if not domain or not others:
+        return None
+    older_from_domain = False
+    for kind, when, stmt, _email, sender in others:
+        if kind != 'one' or when is None:
+            return None
+        if when < newest:
+            if stmt['hhmm'] != have:
+                return None
+            older_from_domain = older_from_domain or sender == domain
+        elif stmt['hhmm'] != move['hhmm']:
+            return None
+    if not older_from_domain:
+        return None
+    return move
+
+
+def _holds_one_clock(text):
+    text = str(text or '')
+    if len(_CLOCK_SPAN_RE.findall(text)) != 1:
+        return False
+    return not list(dsr._shared_meridiem_ranges(text))
+
+
+_SENTENCE_END_RE = re.compile(r'(?<=[.!?])\s+|\n+')
+
+
+def _apply_move(row, move, have, event_day, family_tz, on_move):
+    old_time = row.get('time')
+    shown, local_day, date_hhmm = _display(move, event_day, family_tz)
+    _write(row, shown, local_day, date_hhmm)
+    row['_time_moved_from'] = old_time
+    row['source_quote'] = move['clause']
+    description = row.get('description')
+    if isinstance(description, str) and description:
+        sentences = [
+            sentence for sentence in _SENTENCE_END_RE.split(description)
+            if sentence.strip()]
+        kept = [
+            sentence for sentence in sentences
+            if not any(dsr._clock_of(m.group(1)) == have
+                       for m in _CLOCK_SPAN_RE.finditer(sentence))]
+        if len(kept) < len(sentences):
+            row['description'] = ' '.join(kept)
+    if on_move:
+        on_move(row, move['email'])
+    else:
+        row['_time_moved_by'] = _email_id(move['email'])
 
 
 def _best(statements):
