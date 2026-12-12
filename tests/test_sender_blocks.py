@@ -385,6 +385,8 @@ def test_shared_state_leaves_out_saved_events_from_blocked_senders(
                       db.get_week_ahead_events(uid, as_of=today)}
 
     block_id = db.block_sender(uid, BLOCKED)
+    # Readers that pass no check still get every event.
+    assert {e['title'] for e in db.get_briefing_remember_state(uid)} == titles
     text = oneshot_digest.build_remember_block(
         db, uid, 'owner@example.com', today)
     assert 'SHARED STATE' in text
