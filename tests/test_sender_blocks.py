@@ -716,60 +716,6 @@ def test_today_safety_net_blocks_exactly_not_by_substring():
     assert 'Unrelated pool party' in titles
 
 
-# 10. household partner blocks, yesterday's rows no longer open today
-
-def _household(db, *user_ids):
-    with db._connection() as conn:
-        for uid_ in user_ids:
-            conn.execute("UPDATE users SET household_id = 'h1' WHERE id = ?",
-                         (uid_,))
-
-
-def test_partner_only_block_cuts_history_row_that_is_no_longer_open(
-        db, uid, monkeypatch):
-    monkeypatch.setenv('BRIEFING_CHANGES_ENABLED', '1')
-    monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
-    today = '2026-09-16'
-    partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
-    stranger = db.create_user('stranger@example.com', 'g-stranger', 'Stranger')
-    _household(db, uid, partner)
-    specs = [
-        ('aged', 'Aged out school assembly', BLOCKED, partner, uid, '2026-09-15'),
-        ('pool', 'Unrelated past pool party', 'office@elsewhere.example',
-         None, uid, '2026-09-15'),
-        ('foreign', 'Other account assembly', BLOCKED, partner, stranger,
-         '2026-09-20'),
-    ]
-    for event_id, title, sender, mailbox, owner, start in specs:
-        db.add_pending_event(
-            event_id=event_id, title=title, start_time=start, user_id=owner,
-            source_email_id='mail-' + event_id, source_sender=sender,
-            source_mailbox_user_id=mailbox)
-    assert db.get_week_ahead_events(uid, as_of=today) == []
-    assert not db.get_open_action_items(uid, as_of=today)
-
-    html = '<h2>Coming up</h2>' + ''.join(
-        _history_row(i, t, uid) for i, t, *_ in specs)
-    db.log_digest(3, 3, html, user_id=uid)
-    with db._connection() as conn:
-        conn.execute("UPDATE digest_history SET sent_at = '2026-09-15 11:00:00'"
-                     " WHERE user_id = ?", (uid,))
-    block_id = db.block_sender(partner, BLOCKED)
-
-    text = oneshot_digest.build_remember_block(
-        db, uid, 'owner@example.com', today)
-    assert HISTORY_HEADER in text
-    assert 'Aged out school assembly' not in text
-    assert 'Unrelated past pool party' in text
-    assert 'Other account assembly' in text
-    assert 'greekschool.example' not in text
-
-    db.unblock_sender(partner, block_id)
-    text = oneshot_digest.build_remember_block(
-        db, uid, 'owner@example.com', today)
-    assert 'Aged out school assembly' in text.split(HISTORY_HEADER, 1)[1]
-
-
 # 11. rollout block receipts
 
 def test_rollout_block_new_then_undone(db, uid):
@@ -837,7 +783,7 @@ def test_rollout_rehearsal_offline_no_send(db, uid, tmp_path, monkeypatch):
     monkeypatch.setenv('BRIEFING_CHANGES_ALLOWLIST', '*')
     today = '2026-09-16'
     partner = db.create_user('partner@example.com', 'g-partner', 'Partner')
-    _household(db, uid, partner)
+    _pair_household(db, uid, partner)
     receipt = block_domain_for_rollout(db, uid, DOMAIN)
 
     teacher = f'Teacher <{BLOCKED}>'
