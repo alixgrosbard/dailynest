@@ -165,6 +165,28 @@ def _row_text(row):
     return ' '.join([row['title'], row['detail'], row['time']])
 
 
+@pytest.fixture(scope='module', autouse=True)
+def _leaves_nothing_patched():
+    """The harness patches the environment and four functions. A leak
+    changes the result of whatever test file runs next in the same process."""
+    import carry_forward
+    import oneshot_digest as od
+
+    def env():
+        return {k: v for k, v in os.environ.items() if k != 'PYTEST_CURRENT_TEST'}
+
+    watched = [(od, '_log_oneshot_call'), (od, 'record_writer_plan'),
+               (od, '_lookback_already_claimed'), (od, '_messages_create'),
+               (carry_forward, 'ai_filter')]
+    env_before = env()
+    before = [getattr(module, name) for module, name in watched]
+    yield
+    assert env() == env_before, 'this file left environment changes behind'
+    for (module, name), was in zip(watched, before):
+        assert getattr(module, name) is was, (
+            f'this file left {module.__name__}.{name} patched')
+
+
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
     def refuse(*_a, **_k):
@@ -281,7 +303,9 @@ def make_world():
         worlds.append(world)
         return world
     yield factory
-    for world in worlds:
+    # Newest first: each world patched the environment on top of the one
+    # before it, so closing them oldest first would leave those patches on.
+    for world in reversed(worlds):
         world.close()
 
 
