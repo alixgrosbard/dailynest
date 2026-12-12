@@ -7,7 +7,9 @@ email, same thread, same text, word overlap >= 0.6). A shared email, a shared
 thread or similar wording alone does not prove two tasks are the same task, so
 this helper studies the opposite default: keep both unless every fact below is
 positively verified for the pair. "Unstated" is "unknown", and unknown is
-never verified.
+never verified. Every raw row must carry a `user_id` equal to `account_id`
+to be verifiable; the live candidate queries do not select that column, so an
+offline harness has to add it when it loads one family's rows.
 
 Verified, for a merge: both are tasks; same account; same named children who
 are on the family's roster; same program; same due day; same action family;
@@ -48,7 +50,8 @@ _BLOCKERS = (
     'document_unverified', 'document_different',
     'recipient_unverified', 'recipient_different',
     'delivery_unverified', 'delivery_different',
-    'identifier_different', 'detail_different',
+    'compound_unverified',
+    'identifier_different', 'detail_unverified', 'detail_different',
 )
 
 _DROP_LABELS = ('same_email', 'same_thread', 'same_text', 'word_overlap',
@@ -185,7 +188,8 @@ _FILLERS = frozenset((
     'a an the to for of in on at by with from your you his her their our my '
     'its it is are be please kindly remember reminder make sure need needs '
     'needed must should have has still yet already just now asap tomorrow '
-    'tonight today due before deadline will can also and s').split())
+    'tonight today due before deadline will can also and s via through '
+    'using').split())
 
 _ID_KEYWORDS = (
     'form|dose|part|step|section|session|week|day|sketch|page|packet|'
@@ -194,7 +198,7 @@ _ID_KEYWORDS = (
     'installment|payment|round|phase|volume|book|option|appendix|'
     'attachment|exhibit|class|period|draft|version')
 _ID_KEYWORD_RX = re.compile(
-    r'\b(' + _ID_KEYWORDS + r')\s*#?\s*(\d+[a-z]?|[ivx]{1,4}|[a-z])'
+    r'\b(' + _ID_KEYWORDS + r')(?:\s+#?|#)\s*(\d+[a-z]?|[ivx]{1,4}|[a-z])'
     r'(?![a-z0-9])')
 _ID_DIGIT_RX = re.compile(r'\S*\d\S*')
 _ID_WORDS_RX = re.compile(
@@ -224,7 +228,8 @@ def _consume(table, work):
     for row in table:
         key, rx = row[0], row[1]
         for m in rx.finditer(work):
-            found.append((key, row[2] if len(row) > 2 else None))
+            found.append((key, row[2] if len(row) > 2 else None,
+                          m.group(0)))
         work = rx.sub(lambda m: ' ' * len(m.group(0)), work)
     return found, work
 
@@ -254,6 +259,19 @@ def _recipients(norm):
             if got:
                 out.add(' '.join(got))
     return out
+
+
+def _identifier_words(norm):
+    """Every word that belongs to an extracted identifier, so identical
+    identifiers never count as unexplained leftover wording."""
+    words = set()
+    for m in _ID_KEYWORD_RX.finditer(norm):
+        words.update(_WORD_RX.findall(m.group(0)))
+    for m in _ID_DIGIT_RX.finditer(norm):
+        words.update(_WORD_RX.findall(m.group(0)))
+    for m in _ID_WORDS_RX.finditer(norm):
+        words.add(m.group(1))
+    return words
 
 
 def _identifiers(norm):
@@ -336,17 +354,19 @@ def _facets(item, row, roster, registered):
     deliveries, work = _consume(_DELIVERY_TABLE, norm)
     docs, work = _consume(_DOCUMENT_TABLE, work)
     actions, work = _consume(_ACTION_TABLE, work)
-    delivery = {d for d, _ in deliveries}
-    delivery.update(implied for _, implied in actions if implied)
+    delivery = {d for d, _, _ in deliveries}
+    delivery.update(implied for _, implied, _ in actions if implied)
     facets['delivery'] = frozenset(delivery)
-    facets['documents'] = frozenset(d for d, _ in docs)
-    facets['families'] = frozenset(f for f, _ in actions)
+    facets['documents'] = frozenset(
+        d + (':plural' if matched.endswith('s') else '')
+        for d, _, matched in docs)
+    facets['families'] = frozenset(f for f, _, _ in actions)
 
     recipients = _recipients(norm)
     facets['recipients'] = frozenset(recipients)
     facets['identifiers'] = frozenset(_identifiers(norm))
 
-    explained = set()
+    explained = _identifier_words(norm)
     for r in recipients:
         explained.update(_WORD_RX.findall(r))
     for name in list(kids) + list(roster):
@@ -356,6 +376,11 @@ def _facets(item, row, roster, registered):
     facets['leftover'] = frozenset(
         set(_WORD_RX.findall(work)) - explained - _FILLERS)
     return facets
+
+
+# A bag of facet values cannot say which action or method goes with which
+# document, so two or more multi-valued facets on one side are unverifiable.
+_COMPOUND_FACETS = ('families', 'documents', 'recipients', 'delivery')
 
 
 def _set_blocker(a, b, name, out):
@@ -388,12 +413,18 @@ def _blockers(fa, fb, acct):
     _set_blocker(fa['documents'], fb['documents'], 'document', out)
     _set_blocker(fa['recipients'], fb['recipients'], 'recipient', out)
     _set_blocker(fa['delivery'], fb['delivery'], 'delivery', out)
+    if any(sum(len(f[name]) > 1 for name in _COMPOUND_FACETS) >= 2
+           for f in (fa, fb)):
+        out.append('compound_unverified')
     if fa['identifiers'] != fb['identifiers']:
         out.append('identifier_different')
-    # Leftover wording on either side is unexplained detail: keep both even
-    # when the two sides happen to leave the same words over.
-    if fa['leftover'] or fb['leftover'] or fa['leftover'] != fb['leftover']:
+    # Any unexplained leftover word on either side blocks. Differing leftover
+    # sets are `detail_different`; equal, non-empty ones are the same words
+    # the vocabulary does not understand: `detail_unverified`.
+    if fa['leftover'] != fb['leftover']:
         out.append('detail_different')
+    elif fa['leftover']:
+        out.append('detail_unverified')
     return out
 
 
@@ -494,16 +525,16 @@ def shadow_compare(account_id, events, actions, last_digest_sent_at,
         ac = copy.deepcopy(list(actions or []))
         kids = copy.deepcopy(children)
 
-        acct = str(account_id or '').strip()
-        if not acct:
-            return _stand_down(fallback, 'stood_down_no_account')
-
         baseline = _live_qualify(copy.deepcopy(ev), copy.deepcopy(ac),
                                  last_digest_sent_at)
         if fallback is None:
             fallback = baseline
         elif _core(existing_items) != _core(baseline):
             return _stand_down(fallback, 'stood_down_baseline_mismatch')
+
+        acct = str(account_id or '').strip()
+        if not acct:
+            return _stand_down(fallback, 'stood_down_no_account')
 
         for row in ev + ac:
             uid = str(row.get('user_id') or '').strip()

@@ -134,6 +134,17 @@ def test_p1_merges_a_verified_pair_the_existing_rules_keep_apart():
     assert res['items'][0]['key'] == 'a'
 
 
+def test_p3_identical_identifiers_do_not_block():
+    a = act('a', 'Upload Form 2 to the school nurse', thread='t-1',
+            source='em-1')
+    b = act('b', 'Submit Form 2 online to the school nurse', thread='t-2',
+            source='em-2')
+    assert pair_blockers(a, b) == []
+    res = run([a, b])
+    assert res['stood_down'] is False
+    assert res['counts']['shadow_merged'] == 1
+
+
 def test_p2_same_thread_pair_is_dropped_by_both():
     a, b = shared_pair(UPLOAD, SUBMIT)
     assert len(live([a, b])) == 1
@@ -240,9 +251,48 @@ def test_different_numeric_identifiers_stay_apart(text_a, text_b):
     a = act('a', text_a, thread='t-1', source='em-1')
     b = act('b', text_b, thread='t-2', source='em-2')
     assert len(live([a, b])) == 1        # existing rules fold these twins
+    assert pair_blockers(a, b) == ['identifier_different']
     res = run([a, b])
     assert_kept_both(res, 'identifier_different')
     assert res['counts']['existing_dropped_word_overlap'] == 1
+
+
+@pytest.mark.parametrize('text_a,text_b', [
+    ('Upload the consent form and email the waiver to the school nurse',
+     'Email the consent form and upload the waiver to the school nurse'),
+    ('Sign the consent form and upload the waiver to the school nurse',
+     'Upload the consent form and sign the waiver to the school nurse'),
+])
+def test_compound_tasks_cannot_be_cross_assigned(text_a, text_b):
+    a, b = shared_pair(text_a, text_b)
+    assert pair_blockers(a, b) == ['compound_unverified']
+    assert_kept_both(run([a, b]), 'compound_unverified')
+
+
+def test_a_single_multi_valued_facet_still_verifies():
+    a = act('a', 'Bring the signed consent form to the school nurse')
+    b = act('b', 'Sign and bring the consent form to the school nurse')
+    assert pair_blockers(a, b) == []
+
+
+def test_plural_keyword_is_not_an_identifier():
+    norm = shadow._normalize('Upload the forms and return in two weeks')
+    assert not [i for i in shadow._identifiers(norm) if i.startswith('kw:')]
+    for text in ('Form A', 'form #2', 'form#2', 'dose 1'):
+        got = shadow._identifiers(shadow._normalize(text))
+        assert any(i.startswith('kw:') for i in got), text
+
+
+def test_singular_versus_plural_document_stays_apart():
+    a, b = shared_pair('Upload the consent form to the school nurse',
+                       'Upload the consent forms to the school nurse')
+    assert pair_blockers(a, b) == ['document_different']
+
+
+def test_via_the_portal_verifies():
+    a = act('a', 'Send the consent form to the school nurse via the portal')
+    b = act('b', 'Upload the consent form to the school nurse')
+    assert pair_blockers(a, b) == []
 
 
 def test_several_distinct_tasks_in_one_email_all_survive():
@@ -342,7 +392,12 @@ def test_blank_account_id_stands_down(account_id):
     res = shadow.shadow_compare(account_id, [], [a, b], LAST, CHILDREN)
     assert res['stood_down'] is True
     assert res['counts'] == {'stood_down_no_account': 1}
-    assert res['items'] == []
+    assert res['items'] == live([a, b])
+    existing = live([a, b])
+    res = shadow.shadow_compare(account_id, [], [a, b], LAST, CHILDREN,
+                                existing)
+    assert res['counts'] == {'stood_down_no_account': 1}
+    assert res['items'] is existing
 
 
 def test_an_action_and_an_event_about_one_thing_both_stay():
@@ -374,7 +429,7 @@ def test_unexplained_wording_keeps_both():
 def test_identical_leftover_wording_still_keeps_both():
     text = "Upload the sunscreen consent form to the school nurse"
     a, b = shared_pair(text, text.replace('Upload', 'Submit') + ' online')
-    assert 'detail_different' in pair_blockers(a, b)
+    assert pair_blockers(a, b) == ['detail_unverified']
 
 
 def test_unstated_recipient_is_unverified():
@@ -530,7 +585,7 @@ def _scenarios():
 
 
 @pytest.mark.parametrize('name', [s[0] for s in _scenarios()])
-def test_inputs_are_never_mutated(name, monkeypatch):
+def test_inputs_are_never_mutated(name):
     kw = dict(_scenarios())[name]
     snap = copy.deepcopy(kw)
     children = copy.deepcopy(CHILDREN)
