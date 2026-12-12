@@ -372,18 +372,154 @@ def test_quiet_night_sends_nothing():
 
 
 def test_same_flags_two_nights_running_stay_quiet():
-    r = _result(flags=[{'name': 'x', 'why': 'waiting on you for 40 days'}])
-    first = bt.build_email(r)
+    r = _result(flags=[{'name': 'x', 'why': 'waiting on you for 40 days',
+                        'id': 'p1', 'key': 'p1|waiting_long'}])
+    first = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
     assert first is not None
-    assert bt.build_email(r, bt.flags_fingerprint(r)) is None
+    saved = bt.plan_report(r, {}, '2026-09-26')['reported']
+    tomorrow = bt.plan_report(r, {'boards': saved}, '2026-09-27')
+    assert bt.build_email(r, tomorrow) is None
+    assert tomorrow['still_waiting'] == 1
 
 
 def test_a_change_always_emails_in_plain_words():
-    r = _result(changed=[{'name': 'Fix links', 'why': 'PR 5 merged on Sep 9'}])
-    subject, body = bt.build_email(r, bt.flags_fingerprint(r))
+    r = _result(changed=[{'name': 'Fix links', 'why': 'PR 5 merged on Sep 9',
+                          'id': 'p1'}])
+    subject, body = bt.build_email(r, bt.plan_report(r, {}, '2026-09-26'))
     assert subject == '[DailyNest] Board tidy: fixed 1, 0 for you'
     assert 'Fix links: PR 5 merged on Sep 9' in body
     assert '—' not in body
+
+
+def test_a_decision_is_the_same_one_a_day_older_or_renamed():
+    props = card('Waiting on you', 'On hold', 'Alix herself')
+    _, f40 = bt.decide_card(props, ago(40), None, NOW)
+    _, f41 = bt.decide_card(props, ago(41), None, NOW)
+    assert str(f40) != str(f41)
+    assert bt.decision_key('p1', f40) == bt.decision_key('p1', f41)
+    assert bt.decision_key('p1', f40) != bt.decision_key('p2', f40)
+
+
+def test_a_different_pr_tool_or_status_is_a_different_decision():
+    waiting = card('Waiting on you', 'Not merged — not tested', 'Alix herself')
+    _, a = bt.decide_card(waiting, ago(3), pr('closed', number=14), NOW)
+    _, b = bt.decide_card(waiting, ago(3), pr('closed', number=15), NOW)
+    assert bt.decision_key('p', a) != bt.decision_key('p', b)
+
+    stale = card('Test', 'Live', 'Codex')
+    _, codex = bt.decide_card(stale, ago(25), None, NOW)
+    stale['Who\'s on it'] = 'Cursor'
+    _, cursor = bt.decide_card(stale, ago(25), None, NOW)
+    assert bt.decision_key('p', codex) != bt.decision_key('p', cursor)
+
+    _, s1 = bt.decide_roadmap({'Status': 'In progress', 'Done': True},
+                              ago(1), NOW)
+    _, s2 = bt.decide_roadmap({'Status': 'Backlog', 'Done': True},
+                              ago(1), NOW)
+    _, s3 = bt.decide_roadmap({'Status': '', 'Done': True}, ago(1), NOW)
+    assert len({bt.decision_key('p', f) for f in (s1, s2, s3)}) == 3
+    assert s3.facts == ('',)
+
+
+def test_a_flag_is_still_a_plain_sentence():
+    _, flag = bt.decide_card(
+        card('Waiting on you', 'On hold', 'Alix herself'), ago(40), None, NOW)
+    assert isinstance(flag, str) and flag.kind == 'waiting_long'
+    assert flag == 'waiting on you for 40 days'
+
+
+class _CodeError(Exception):
+    def __init__(self, text, code=None, status=None):
+        super().__init__(text)
+        self.code = code
+        self.status = status
+
+
+class _Enum:
+    def __init__(self, value):
+        self.value = value
+
+
+def test_error_category_prefers_code_then_status_then_text():
+    assert bt.error_category(
+        _CodeError('x', code=_Enum('object_not_found'))) == 'not_shared'
+    assert bt.error_category(_CodeError('x', status=401)) == 'unauthorized'
+    assert bt.error_category(_CodeError('x', status=429)) == 'rate_limited'
+    assert bt.error_category(_CodeError('x', status=503)) == 'unreachable'
+    assert bt.error_category(
+        _CodeError('x', code='restricted_resource')) == 'forbidden'
+    # code beats status beats text
+    assert bt.error_category(_CodeError(
+        'timed out', code='object_not_found', status=500)) == 'not_shared'
+    assert bt.error_category(_CodeError('timed out', status=404)) == 'not_shared'
+    assert bt.error_category('Read timed out') == 'unreachable'
+    assert bt.error_category('API token is invalid.') == 'unauthorized'
+    assert bt.error_category('rate limit hit') == 'rate_limited'
+    assert bt.error_category('something odd') == 'other'
+    assert bt.error_category(_CodeError(
+        'odd', code='notionhq_client_response_error')) == 'other'
+
+
+def test_the_same_outage_with_a_new_request_id_is_the_same_category():
+    a = 'Could not find database abc (request id 111)'
+    b = 'Could not find database abc (request id 222)'
+    assert a != b
+    assert bt.error_category(a) == bt.error_category(b) == 'not_shared'
+
+
+def test_tidy_tells_which_boards_were_read_and_gives_flags_a_key(github):
+    link = 'https://github.com/alixgrosbard/dailynest/pull/{}'.format
+    boards = {
+        bt.CURSOR_TASKS_DB: [
+            _row(1, card('Waiting on you', 'Not merged — tested',
+                         'Alix herself', Link=link(493))),
+            _row(2, card('Merge', 'Not merged — tested', Link=link(777))),
+        ],
+    }
+    client = FakeClient(boards, fail={bt.ROADMAP_DB})
+    result = bt.tidy(client, write=False, now=NOW, deployed='b' * 40)
+    cards, roadmap = result['cards'], result['roadmap']
+    assert cards['read'] is True and cards['error_kind'] is None
+    assert roadmap['read'] is False and roadmap['error_kind'] == 'not_shared'
+    assert 'Could not find' in roadmap['error']
+    assert cards['unsure'] == ['id2']
+    assert roadmap['unsure'] == []
+    [flag] = cards['flags']
+    assert flag['id'] == 'id1'
+    assert flag['key'] == 'id1|waiting_pr_closed|493'
+    assert type(flag['why']) is str
+
+
+def test_changes_carry_the_page_id(github):
+    client = FakeClient(_boards())
+    result = bt.tidy(client, write=False, now=NOW, deployed='b' * 40)
+    assert {c['id'] for c in result['cards']['changed']} == {'id1', 'id3', 'id4'}
+
+
+def test_state_pieces_that_are_malformed_read_as_empty():
+    r = _result(flags=[{'name': 'x', 'why': 'w', 'id': 'p', 'key': 'p|k'}])
+    for state in (None, [], {'boards': 'no'}, {'boards': {'cards': []}},
+                  {'boards': {'cards': {'decisions': 5, 'failure': 'x'}}}):
+        plan = bt.plan_report(r, state, '2026-09-26')
+        assert [f['name'] for f in plan['new_flags']] == ['x']
+
+
+def test_an_unread_board_keeps_its_saved_decisions_and_failure():
+    state = {'boards': {'cards': {
+        'decisions': {'p|k': '2026-09-20'},
+        'failure': {'category': 'not_shared', 'since': '2026-09-21'}}}}
+    r = _result()
+    r['cards'].update(read=False, error='nope', error_kind='not_shared')
+    plan = bt.plan_report(r, state, '2026-09-26')
+    assert plan['old_failures'] and not plan['new_failures']
+    assert plan['kept']['cards'] == state['boards']['cards']
+    assert plan['reported']['cards'] == state['boards']['cards']
+    r['cards']['error_kind'] = 'unauthorized'
+    plan = bt.plan_report(r, state, '2026-09-26')
+    assert plan['new_failures'][0]['category'] == 'unauthorized'
+    assert plan['reported']['cards']['failure'] == {
+        'category': 'unauthorized', 'since': '2026-09-26'}
+    assert plan['reported']['cards']['decisions'] == {'p|k': '2026-09-20'}
 
 
 # ------------------------------------------------------------ scheduling ---

@@ -57,7 +57,7 @@
       "callee": "send_alert_email",
       "count": 1,
       "classification": "founder",
-      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails what it moved and the judgement calls it left alone. Silent on a quiet night, and the same list of judgement calls two nights running does not email again. Deduped once per UTC day by incident key."
+      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails what it moved and each judgement call once (again only if it really changes), and a newly unreadable board once per outage. Silent on a quiet night. Deduped by incident key (the UTC day plus the exact report text)."
     },
     {
       "module": "business_report.py",
