@@ -80,6 +80,8 @@ Q_MOVE = 'the Fall Festival on Saturday, October 24 has moved to 11:00 AM'
 
 
 REPAIR_ON = {'SAME_EVENT_REPAIR_ENABLED': '1'}
+WORLD_SWITCHES = ('SAME_EVENT_REPAIR_ENABLED', 'BRIEFING_UPGRADES_ENABLED',
+                  'BRIEFING_UPGRADES_ALLOWLIST')
 STOCK_DETAIL = 'Starts at 10:00 AM. Games, a bake table and a pumpkin walk.'
 GATE_DETAIL = 'Starts at 10:00 AM at Gate B; bring the signed permission slip.'
 
@@ -210,8 +212,8 @@ def walk_one_rows(src='walk-2', place='Track'):
                  source_quote=f'Saturday, October 24, 10:00 AM: PTO Walkathon, {listed}')]
 
 
-def walk_fix_rows(day, sentence, place='Track'):
-    return [{'title': 'Walkathon', 'date': day, 'time': '11:00 AM', 'location': place,
+def walk_fix_rows(day, sentence, place='Track', title='Walkathon'):
+    return [{'title': title, 'date': day, 'time': '11:00 AM', 'location': place,
              'child': 'Maya', 'src': 'walk-fix', 'source_subject': WALK_FIX_SUBJ,
              'source_quote': sentence.rstrip('.')}]
 
@@ -306,6 +308,10 @@ class _World:
             db_path = os.path.join(tmp, 'world.db')
             lfe._apply_env(self.stack, {'env': extra_env or {}}, live=False)
             self.stack.enter_context(patch.dict(os.environ, {'DATABASE_PATH': db_path}))
+            # A test may hold two worlds at once, and the newer one's
+            # environment would otherwise sit on top of the older one's.
+            # Each letter is built under its own world's settings.
+            self.env = {**lfe._ENV, **(extra_env or {}), 'DATABASE_PATH': db_path}
             self.db = Database(db_path)
             for name, fake in (('_log_oneshot_call', lambda *a, **k: None),
                                ('record_writer_plan', lambda *a, **k: None),
@@ -332,6 +338,13 @@ class _World:
         return uid
 
     def letter(self, uid, day, emails, rows, record=True):
+        with patch.dict(os.environ, self.env):
+            for name in WORLD_SWITCHES:
+                if name not in self.env:
+                    os.environ.pop(name, None)
+            return self._letter(uid, day, emails, rows, record)
+
+    def _letter(self, uid, day, emails, rows, record):
         od = self.od
         import main
         email_dicts = []
@@ -859,6 +872,192 @@ def test_a_move_keeps_the_other_instructions_in_the_detail(make_world, order):
     assert '10:00' not in _row_text(row), _describe(result['rows'])
 
 
+# --------------------------------- a number in a restriction counts
+
+def _off_and_on(make_world, emails, rows, order):
+    """The same inputs built twice: shipped defaults, then the switch on."""
+    off = _single_window(make_world, emails, rows, order)
+    on = _single_window(make_world, emails, rows, order, REPAIR_ON)
+    return off, on
+
+
+def walk_at(place, eid):
+    where = 'at' if place.startswith('Campus') else 'in'
+    body = ("Hillcrest Weekly Bulletin\n\nWALKATHON\n"
+            f"The Walkathon is Saturday, October 24 at 10:00 AM {where} {place}.\n\n"
+            f"DATES AHEAD\nSaturday, October 24, 10:00 AM: PTO Walkathon, {place}\n\n"
+            "The PTO")
+    base = {'date': '2026-10-24', 'time': '10:00 AM', 'location': place,
+            'child': 'Maya', 'src': eid, 'source_subject': SUBJ}
+    rows = [dict(base, title='Walkathon',
+                 source_quote=f'The Walkathon is Saturday, October 24 at 10:00 AM '
+                              f'{where} {place}'),
+            dict(base, title='PTO Walkathon',
+                 source_quote=f'Saturday, October 24, 10:00 AM: PTO Walkathon, {place}')]
+    return dict(WALK_TWO, id=eid, body=body), rows
+
+
+def walk_for_grade(n, eid):
+    body = ("Hillcrest Weekly Bulletin\n\nWALKATHON\n"
+            f"Grade {n}: the Walkathon is Saturday, October 24 at 10:00 AM on the "
+            "track.\n\n"
+            f"DATES AHEAD\nSaturday, October 24, 10:00 AM: Grade {n} PTO Walkathon, "
+            "track\n\nThe PTO")
+    base = {'date': '2026-10-24', 'time': '10:00 AM', 'location': 'Track',
+            'child': 'Maya', 'src': eid, 'source_subject': SUBJ}
+    rows = [dict(base, title=f'Grade {n}: Walkathon',
+                 source_quote=f'Grade {n}: the Walkathon is Saturday, October 24 at '
+                              '10:00 AM on the track'),
+            dict(base, title=f'Grade {n}: PTO Walkathon',
+                 source_quote=f'Saturday, October 24, 10:00 AM: Grade {n} PTO '
+                              'Walkathon, track')]
+    return dict(WALK_TWO, id=eid, body=body), rows
+
+
+def _numbered_inputs(kind, subject, tail):
+    sentence = f'The Walkathon has moved to 11:00 AM {tail}.'
+    if kind == 'place':
+        email, rows = walk_at(subject, 'walk-b')
+        place, title = subject, 'Walkathon'
+    else:
+        email, rows = walk_for_grade(subject, 'walk-b')
+        place, title = 'Track', f'Grade {subject}: Walkathon'
+    return [email, _walk_fix(sentence)], rows, sentence, place, title
+
+
+NUMBERED = [
+    pytest.param('place', 'Room 101', 'in Room 202', False, id='room_other'),
+    pytest.param('place', 'Room 202', 'in Room 202', True, id='room_same'),
+    pytest.param('place', 'Campus 1', 'at Campus 2', False, id='campus_other'),
+    pytest.param('place', 'Campus 2', 'at Campus 2', True, id='campus_same'),
+    pytest.param('place', 'Room 5A', 'in Room 5B', False, id='class_other'),
+    pytest.param('place', 'Room 5B', 'in Room 5B', True, id='class_same'),
+    pytest.param('grade', '4', 'for Grade 5', False, id='grade_other'),
+    pytest.param('grade', '4', 'for 5th grade', False, id='grade_other_ordinal'),
+    pytest.param('grade', '4', 'for fifth graders only', False,
+                 id='grade_other_words'),
+    pytest.param('grade', '5', 'for Grade 5', True, id='grade_same'),
+    pytest.param('grade', '5', 'for 5th grade', True, id='grade_same_ordinal'),
+    pytest.param('grade', '5', 'for fifth graders only', True, id='grade_same_words'),
+]
+
+
+@ORDERS
+@pytest.mark.parametrize('kind, subject, tail, moves', NUMBERED)
+def test_a_numbered_restriction_must_match_the_row(
+        make_world, order, kind, subject, tail, moves):
+    emails, rows, sentence, place, title = _numbered_inputs(kind, subject, tail)
+    if not moves:
+        off, on = _off_and_on(make_world, emails, rows, order)
+        assert _events(off), (
+            f'the switch-off letter printed no event row:\n{_describe(off["rows"])}')
+        assert _printed(on) == _printed(off), (
+            f'"{sentence}" is about another room, campus or grade than the row, so the '
+            f'letter must print what it prints without the repair:\n'
+            f'  switch off:\n{_describe(off["rows"])}\n'
+            f'  switch on:\n{_describe(on["rows"])}')
+        assert [e['time'] for e in _events(on)] == ['10:00 AM'] * len(_events(on)), (
+            _describe(on['rows']))
+        return
+    rows = rows + walk_fix_rows('2026-10-24', sentence, place, title)
+    result = _single_window(make_world, emails, rows, order, REPAIR_ON)
+    row = _one_event(result, f'a move "{sentence}" for the row at {subject}')
+    assert row['time'] == '11:00 AM', _describe(result['rows'])
+    assert row['source_id'] == 'walk-fix', _describe(result['rows'])
+
+
+def _two_places(first, second, eid='walk-b'):
+    """One bulletin whose sentence puts the Walkathon at `first` and whose
+    DATES AHEAD line puts "PTO Walkathon" at `second`."""
+    body = ("Hillcrest Weekly Bulletin\n\nWALKATHON\n"
+            f"The Walkathon is Saturday, October 24 at 10:00 AM in {first}.\n\n"
+            f"DATES AHEAD\nSaturday, October 24, 10:00 AM: PTO Walkathon, {second}\n\n"
+            "The PTO")
+    base = {'date': '2026-10-24', 'time': '10:00 AM', 'child': 'Maya', 'src': eid,
+            'source_subject': SUBJ}
+    rows = [dict(base, title='Walkathon', location=first,
+                 source_quote=f'The Walkathon is Saturday, October 24 at 10:00 AM '
+                              f'in {first}'),
+            dict(base, title='PTO Walkathon', location=second,
+                 source_quote=f'Saturday, October 24, 10:00 AM: PTO Walkathon, '
+                              f'{second}')]
+    return dict(WALK_TWO, id=eid, body=body), rows
+
+
+@ORDERS
+def test_a_twin_in_another_room_does_not_move_with_the_row(make_world, order):
+    email, rows = _two_places('Room 202', 'Room 101')
+    sentence = 'The Walkathon has moved to 11:00 AM in Room 202.'
+    rows = rows + walk_fix_rows('2026-10-24', sentence, 'Room 202')
+    result = _single_window(make_world, [email, _walk_fix(sentence)], rows, order,
+                            REPAIR_ON)
+    stranded = [e for e in _events(result)
+                if 'Room 101' in e['title'] + ' ' + e['detail']
+                and e['time'] == '11:00 AM']
+    assert not stranded, (
+        'the Walkathon in Room 101 was moved by a sentence about Room 202:\n'
+        f'{_describe(result["rows"])}')
+    assert any(e['time'] == '11:00 AM' and e['source_id'] == 'walk-fix'
+               for e in _events(result)), (
+        f'the Walkathon in Room 202 did not move:\n{_describe(result["rows"])}')
+
+
+@ORDERS
+def test_a_twin_in_the_named_room_does_not_move_alone(make_world, order):
+    email, rows = _two_places('Room 101', 'Room 202')
+    emails = [email, _walk_fix('The Walkathon has moved to 11:00 AM in Room 202.')]
+    off, on = _off_and_on(make_world, emails, rows, order)
+    assert _events(off), _describe(off['rows'])
+    assert _printed(on) == _printed(off), (
+        'the row in Room 101 is the one the sentence names by title, and it is not in '
+        'Room 202; the other row only shares its time, so nothing may change:\n'
+        f'  switch off:\n{_describe(off["rows"])}\n  switch on:\n{_describe(on["rows"])}')
+
+
+# ------------------------- a move needs proof of whose mail it is
+
+def _owned(email, **ownership):
+    return dict(email, ownership=ownership)
+
+
+UNPROVEN = {
+    'correction_no_owner': (
+        [BULLETIN, _owned(CORRECTION)],
+        bulletin_rows('bulletin-1') + correction_rows()),
+    'original_no_owner': (
+        [_owned(BULLETIN), CORRECTION],
+        bulletin_rows('bulletin-1') + correction_rows()),
+    'correction_conflicting_owner': (
+        [BULLETIN, _owned(CORRECTION, source_mailbox_user_id='__UID__',
+                          mailbox_user_id='someone-else')],
+        bulletin_rows('bulletin-1') + correction_rows()),
+    'original_conflicting_owner': (
+        [_owned(BULLETIN, source_mailbox_user_id='__UID__',
+                mailbox_user_id='someone-else'), CORRECTION],
+        bulletin_rows('bulletin-1') + correction_rows()),
+    'correction_no_message_id': (
+        [BULLETIN, _owned(CORRECTION, source_mailbox_user_id='__UID__', id='',
+                          gmail_id='')],
+        bulletin_rows('bulletin-1') + correction_rows()),
+    'copy_twin_no_owner': (
+        [BULLETIN, _owned(COPY), CORRECTION],
+        bulletin_rows('bulletin-1') + bulletin_rows('bulletin-2') + correction_rows()),
+}
+
+
+@ORDERS
+@pytest.mark.parametrize('kind', list(UNPROVEN))
+def test_an_unproven_owner_or_id_changes_nothing(make_world, order, kind):
+    emails, rows = UNPROVEN[kind]
+    off, on = _off_and_on(make_world, emails, rows, order)
+    assert any(e['time'] == '10:00 AM' for e in _events(off)), (
+        f'the switch-off letter has no 10:00 AM row:\n{_describe(off["rows"])}')
+    assert _printed(on) == _printed(off), (
+        f'{kind}: nothing proves whose mail this is, so the letter must print what it '
+        f'prints without the repair:\n  switch off:\n{_describe(off["rows"])}\n'
+        f'  switch on:\n{_describe(on["rows"])}')
+
+
 # ------------------------------------------------ what counts as a copy
 
 NO_OWNER = {'no_owner': ({}, {}),
@@ -1060,14 +1259,29 @@ def test_with_the_switch_off_the_four_letters_print_what_main_prints(make_world)
         f'{day}:\n{_describe(result["rows"])}' for day, result in results.items())
 
 
-# ----------------------------------------- the long-red letter-facts case
+# ----------------------------------------- the letter-facts recital case
 
-def test_the_moved_recital_case_passes_only_with_the_switch_on():
+@SWITCH
+def test_the_moved_recital_from_the_letter_facts_check(make_world, switch):
     case = next(c for c in lfe.load_cases() if c['id'] == 'newer_email_moves_the_clock')
-    off = lfe.run_case(case)
-    assert off['status'] == 'fail', f'with the switch off: {off["status"]}'
-    on = lfe.run_case(dict(case, env={**case.get('env', {}), **REPAIR_ON}))
-    assert on['status'] == 'pass', f'with the switch on: {on["status"]}'
+    ids = {i + 1: em['id'] for i, em in enumerate(case['emails'])}
+    rows = []
+    for written in case['writer']['events']:
+        row = dict(written)
+        row['src'] = ids[row.pop('source_email_num')]
+        rows.append(row)
+    world = make_world(switch)
+    uid = _family_a(world)
+    result = world.letter(uid, case['letter_day'], case['emails'], rows, record=False)
+    recital = [e for e in _events(result) if 'recital' in e['title'].lower()]
+    assert len(recital) == 1, (
+        f'expected one recital row, the letter printed {len(recital)}:\n'
+        f'{_describe(result["rows"])}')
+    if switch:
+        assert '2:00' in recital[0]['time'] and '10:00' not in recital[0]['time'], (
+            f'with the switch on the recital moved to 2:00:\n{_describe(result["rows"])}')
+    else:
+        assert recital[0]['time'] == '10:00 AM', _describe(result['rows'])
 
 
 # --------------------------------------------------------------- fixtures

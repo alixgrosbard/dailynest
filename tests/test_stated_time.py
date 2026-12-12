@@ -6,6 +6,7 @@ from 5:30 p.m. to 7:30 p.m. Another row showed "1:00 PM Pacific" as 1:00
 PM in an Eastern family's letter. These are the same shapes, with no
 real inboxes. Nothing is remembered between calls.
 """
+import copy
 import inspect
 import time
 from datetime import datetime, timezone
@@ -2040,3 +2041,204 @@ def test_a_saved_decision_that_sets_no_different_clock_leaves_the_detail(
         monkeypatch, values):
     row = _decided(monkeypatch, True, values)
     assert row['description'] == 'Starts at 10:00 AM. Bring water.'
+
+
+# ---------------------------------- a number in a restriction counts
+
+WALK_FIRST = 'The Walkathon is Saturday, October 24 at 10:00 AM.'
+
+
+def _walk_row(title='Walkathon', location='Track', **extra):
+    return _row(title, time='10:00 AM', date='2026-10-24',
+                source_subject='Hillcrest Weekly Bulletin', gmail_id='msg-1',
+                location=location, **extra)
+
+
+def _walk_emails(sentence):
+    original = _from_school(
+        _email(WALK_FIRST, 'Hillcrest Weekly Bulletin', BULLETIN_SENT,
+               gmail_id='msg-1'), PTO)
+    correction = _from_school(
+        _email(sentence, 'Walkathon time change', CORRECTION_SENT,
+               gmail_id='msg-2'), PTO)
+    return [original, correction]
+
+
+def _walk_move(title, location, tail):
+    sentence = f'The Walkathon has moved to 11:00 AM {tail}.'
+    return _repair_moves(_walk_row(title, location), _walk_emails(sentence))
+
+
+@pytest.mark.parametrize('title, location, tail, ends', [
+    pytest.param('Walkathon', 'Room 101', 'in Room 202', '10:00 AM', id='room_other'),
+    pytest.param('Walkathon', 'Room 202', 'in Room 202', '11:00 AM', id='room_same'),
+    pytest.param('Walkathon', 'Campus 1', 'at Campus 2', '10:00 AM', id='campus_other'),
+    pytest.param('Walkathon', 'Campus 2', 'at Campus 2', '11:00 AM', id='campus_same'),
+    pytest.param('Walkathon', 'Room 5A', 'in Room 5B', '10:00 AM', id='class_other'),
+    pytest.param('Walkathon', 'Room 5B', 'in Room 5B', '11:00 AM', id='class_same'),
+    pytest.param('Grade 4: Walkathon', 'Track', 'for Grade 5', '10:00 AM',
+                 id='grade_other'),
+    pytest.param('Grade 4: Walkathon', 'Track', 'for 5th grade', '10:00 AM',
+                 id='grade_other_ordinal'),
+    pytest.param('Grade 4: Walkathon', 'Track', 'for fifth graders only', '10:00 AM',
+                 id='grade_other_words'),
+    pytest.param('Grade 5: Walkathon', 'Track', 'for Grade 5', '11:00 AM',
+                 id='grade_same'),
+    pytest.param('Grade 5: Walkathon', 'Track', 'for 5th grade', '11:00 AM',
+                 id='grade_same_ordinal'),
+    pytest.param('Grade 5: Walkathon', 'Track', 'for fifth graders only', '11:00 AM',
+                 id='grade_same_words'),
+    pytest.param('Walkathon', 'Room 202', 'in Rooms 201-202', '10:00 AM',
+                 id='a_range_of_rooms_is_not_this_room'),
+    pytest.param('Grade 4: Walkathon', 'Track', 'for grades 3-5', '10:00 AM',
+                 id='a_range_of_grades_is_not_this_grade'),
+    pytest.param('Walkathon', 'Track', 'for Grade 5', '10:00 AM',
+                 id='the_row_names_no_grade'),
+    pytest.param('Walkathon', 'Rm 202', 'in Room 202', '10:00 AM',
+                 id='another_word_for_room'),
+    pytest.param('5B: Walkathon', 'Track', 'for 5B', '11:00 AM', id='class_label_same'),
+    pytest.param('5A: Walkathon', 'Track', 'for 5B', '10:00 AM', id='class_label_other'),
+])
+def test_a_numbered_restriction_must_be_the_rows_own(title, location, tail, ends):
+    row = _walk_move(title, location, tail)
+    assert row['time'] == ends
+    assert ('_time_moved_from' in row) == (ends == '11:00 AM')
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+@pytest.mark.parametrize('first, twin, tail, twin_ends', [
+    pytest.param(('Walkathon', 'Room 202'), ('PTO Walkathon', 'Room 101'),
+                 'in Room 202', '10:00 AM', id='room_other_number'),
+    pytest.param(('Walkathon', 'Room 202'), ('PTO Walkathon', 'Room 202'),
+                 'in Room 202', '11:00 AM', id='room_same_number'),
+    pytest.param(('Grade 5: Walkathon', 'Track'), ('Grade 4: PTO Walkathon', 'Track'),
+                 'for Grade 5', '10:00 AM', id='grade_other_number'),
+    pytest.param(('Grade 5: Walkathon', 'Track'), ('Grade 5: PTO Walkathon', 'Track'),
+                 'for Grade 5', '11:00 AM', id='grade_same_number'),
+])
+def test_a_twin_moves_only_with_the_same_number(order, first, twin, tail, twin_ends):
+    rows = [_walk_row(*first), _walk_row(*twin)]
+    ends = ['11:00 AM', twin_ends]
+    ordered = [rows[i] for i in order]
+    emails = _walk_emails(f'The Walkathon has moved to 11:00 AM {tail}.')
+    got = _twins(*ordered, emails, same_fact=lambda a, b: True)
+    assert [r['time'] for r in got] == [ends[i] for i in order]
+
+
+# ------------------------------ a move needs proof of whose mail it is
+
+def _proven():
+    return _festival(), _bulletin(), _correction(MOVE_WORDS)
+
+
+def _drop_ids(email):
+    email.pop('id')
+    email.pop('gmail_id')
+
+
+UNPROVEN = {
+    'row_has_no_owner': lambda row, orig, corr: row.pop('source_mailbox_user_id'),
+    'original_has_no_owner': lambda row, orig, corr: orig.pop('source_mailbox_user_id'),
+    'correction_has_no_owner': lambda row, orig, corr: corr.pop('source_mailbox_user_id'),
+    'row_names_another_mailbox': lambda row, orig, corr: row.update(
+        source_mailbox_user_id='family-b'),
+    'correction_conflicting_mailbox_user_id': lambda row, orig, corr: corr.update(
+        mailbox_user_id='family-b'),
+    'original_conflicting_user_id': lambda row, orig, corr: orig.update(
+        user_id='family-b'),
+    'correction_has_no_message_id': lambda row, orig, corr: _drop_ids(corr),
+    'original_has_no_message_id': lambda row, orig, corr: _drop_ids(orig),
+    'original_and_correction_share_an_id': lambda row, orig, corr: corr.update(
+        id='msg-1', gmail_id='msg-1'),
+}
+
+
+def test_a_fully_proven_move_still_moves():
+    row, original, correction = _proven()
+    got = _repair_moves(row, [original, correction])
+    assert got['time'] == '11:00 AM'
+    assert got['_time_moved_from'] == '10:00 AM'
+
+
+@pytest.mark.parametrize('kind', list(UNPROVEN))
+def test_a_move_without_proof_of_whose_mail_it_is_changes_nothing(kind):
+    row, original, correction = _proven()
+    UNPROVEN[kind](row, original, correction)
+    before = copy.deepcopy(row)
+    got = _repair_moves(row, [original, correction])
+    assert got == before
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+@pytest.mark.parametrize('twin_owner', ['none', 'another'])
+def test_a_twin_without_the_same_owner_stays_while_the_first_row_moves(
+        order, twin_owner):
+    twin = _festival('PTO Fall Festival')
+    if twin_owner == 'none':
+        twin.pop('source_mailbox_user_id')
+    else:
+        twin['source_mailbox_user_id'] = 'family-b'
+    rows = [_festival('Fall Festival'), twin]
+    ends = ['11:00 AM', '10:00 AM']
+    ordered = [rows[i] for i in order]
+    emails = [_bulletin(), _correction(MOVE_FESTIVAL + SIGNED)]
+    got = _twins(*ordered, emails, same_fact=lambda a, b: True)
+    assert [r['time'] for r in got] == [ends[i] for i in order]
+
+
+def test_a_move_the_callback_refuses_leaves_the_row_and_the_count_alone(capsys):
+    row, original, correction = _proven()
+    before = copy.deepcopy(row)
+    asked = []
+
+    def refuse(moved_row, email):
+        asked.append(email)
+        return False
+
+    got = _repair_moves(row, [original, correction], on_move=refuse)
+    assert asked, 'the callback was never asked'
+    assert got == before
+    assert 'moved=1' not in capsys.readouterr().out
+
+
+def test_a_move_the_callback_accepts_is_counted(capsys):
+    row, original, correction = _proven()
+    got = _repair_moves(row, [original, correction], on_move=lambda r, e: True)
+    assert got['time'] == '11:00 AM'
+    assert 'moved=1' in capsys.readouterr().out
+
+
+# ------------------------------------------- citing the correction
+
+def _citing_pair():
+    email = _email('The Maple Grove Walkathon on Saturday will now start at 11:00 AM '
+                   'at the school field.', 'Maple Grove Walkathon time change',
+                   MOVE_SENT, gmail_id='msg-2')
+    email.update(sender='School <office@school.example>', received_at='1760000000000')
+    row = _row('Maple Grove Walkathon', time='11:00 AM', source_subject='Old subject',
+               gmail_id='msg-1')
+    return row, email
+
+
+def test_citing_a_proven_correction_says_it_did():
+    row, email = _citing_pair()
+    assert od._cite_time_correction(row, email) is True
+    assert row['gmail_id'] == 'msg-2'
+
+
+@pytest.mark.parametrize('kind', [
+    'email_has_no_message_id', 'email_has_no_owner', 'row_names_another_mailbox',
+    'email_has_a_conflicting_mailbox_user_id'])
+def test_citing_a_correction_that_cannot_be_proven_says_so_and_changes_nothing(kind):
+    row, email = _citing_pair()
+    if kind == 'email_has_no_message_id':
+        _drop_ids(email)
+    elif kind == 'email_has_no_owner':
+        email.pop('source_mailbox_user_id')
+    elif kind == 'row_names_another_mailbox':
+        row['source_mailbox_user_id'] = 'family-b'
+    else:
+        email['mailbox_user_id'] = 'family-b'
+    before = copy.deepcopy(row)
+    assert od._cite_time_correction(row, email) is False
+    assert row == before
