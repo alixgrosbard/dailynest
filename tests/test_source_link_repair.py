@@ -743,6 +743,224 @@ def test_a_two_word_quote_is_too_short_to_prove_anything():
     assert slr.find_by_quote('Junior Mystery', [ENRICHMENT]) == []
 
 
+# --------------------------------------------- the same email, more than once
+
+_NOTE_BODY = ('Hillcrest Weekly Bulletin. The Fall Festival is Saturday, '
+              'October 24 at 10:00 AM on the back field. The PTO.')
+_SENDER = 'PTO <pto@hillcrest.example>'
+_T1 = 'Mon, 12 Oct 2026 08:00:00 -0400'
+_T2 = 'Mon, 12 Oct 2026 15:30:00 -0400'
+
+
+def _note(gid, sent, body=_NOTE_BODY, mailbox='family-a', subject='Weekly Bulletin',
+          sender=_SENDER):
+    return {'gmail_id': gid, 'subject': subject, 'body': body, 'sender': sender,
+            'received_at': sent, 'source_mailbox_user_id': mailbox}
+
+
+def _forward_body(words='FYI, in case you missed it.', from_line=None,
+                  subject='Weekly Bulletin', after='', original=_NOTE_BODY):
+    from_line = from_line or 'PTO <pto@hillcrest.example>'
+    return ('%s\n\n---------- Forwarded message ---------\n'
+            'From: %s\nDate: Mon, Oct 12, 2026 at 8:00 AM\n'
+            'Subject: %s\nTo: Family <family@example.com>\n\n%s\n%s'
+            % (words, from_line, subject, original, after))
+
+
+def test_the_first_of_an_identical_resend_is_the_original_in_either_order():
+    first = _note('m-1', _T1)
+    again = _note('m-2', _T2)
+    assert slr.original_among_copies([first, again]) is first
+    assert slr.original_among_copies([again, first]) is first
+
+
+def test_a_tie_on_the_receipt_instant_goes_to_the_smaller_id_in_either_order():
+    a = _note('m-1', _T1)
+    b = _note('m-2', _T1)
+    assert slr.original_among_copies([a, b]) is a
+    assert slr.original_among_copies([b, a]) is a
+
+
+def test_hits_with_no_mailbox_stamp_have_no_original():
+    one = _note('m-1', _T1, mailbox='')
+    other = _note('m-2', _T2, mailbox='')
+    assert slr.original_among_copies([one, other]) is None
+    one.pop('source_mailbox_user_id')
+    other.pop('source_mailbox_user_id')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_different_mailbox_ids_without_a_stamp_have_no_original():
+    one = _note('m-1', _T1, mailbox='')
+    other = _note('m-2', _T2, mailbox='')
+    one['mailbox_user_id'] = 'family-a'
+    other['mailbox_user_id'] = 'family-b'
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_conflicting_mailbox_id_on_one_hit_has_no_original():
+    one = _note('m-1', _T1)
+    other = _note('m-2', _T2)
+    other['mailbox_user_id'] = 'family-b'
+    assert slr.original_among_copies([one, other]) is None
+    other.pop('mailbox_user_id')
+    other['user_id'] = 'family-b'
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_matching_extra_owner_key_is_fine():
+    one = _note('m-1', _T1)
+    other = _note('m-2', _T2)
+    other['mailbox_user_id'] = 'family-a'
+    assert slr.original_among_copies([one, other]) is one
+
+
+def test_copies_from_two_stamped_mailboxes_have_no_original():
+    one = _note('m-1', _T1)
+    other = _note('m-2', _T2, mailbox='family-b')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_hit_with_no_message_id_has_no_original():
+    one = _note('m-1', _T1)
+    other = _note('', _T2)
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_two_hits_sharing_a_message_id_have_no_original():
+    one = _note('m-1', _T1)
+    other = _note('m-1', _T2)
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_hit_with_no_readable_receipt_time_has_no_original():
+    one = _note('m-1', _T1)
+    other = _note('m-2', '')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_tiny_body_is_not_enough_to_call_a_copy():
+    one = _note('m-1', _T1, body='See you Saturday.')
+    other = _note('m-2', _T2, body='See you Saturday.')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_fewer_than_two_hits_have_no_original():
+    assert slr.original_among_copies([]) is None
+    assert slr.original_among_copies([_note('m-1', _T1)]) is None
+
+
+def test_the_same_body_under_a_different_subject_has_no_original():
+    one = _note('m-1', _T1)
+    other = _note('m-2', _T2, subject='Something else entirely')
+    assert slr.original_among_copies([one, other]) is None
+
+
+def test_a_verified_forward_with_a_harmless_note_is_a_copy():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', 'Tue, 13 Oct 2026 18:00:00 -0400',
+                    body=_forward_body(), sender='Friend <friend@example.com>',
+                    subject='Fwd: Weekly Bulletin')
+    assert slr.original_among_copies([forward, original]) is original
+    assert slr.original_among_copies([original, forward]) is original
+
+
+def test_a_forward_whose_own_words_say_the_time_changed_has_no_original():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', _T2, body=_forward_body(
+        words='FYI the time has changed to 11:00 AM'))
+    assert slr.original_among_copies([original, forward]) is None
+
+
+def test_a_forward_with_a_change_word_but_no_digit_has_no_original():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', _T2, body=_forward_body(words='It was rescheduled.'))
+    assert slr.original_among_copies([original, forward]) is None
+
+
+def test_a_forward_with_a_long_note_has_no_original():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', _T2, body=_forward_body(words='Hello there. ' * 20))
+    assert slr.original_among_copies([original, forward]) is None
+
+
+def test_a_forward_whose_header_names_another_sender_has_no_original():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', _T2, body=_forward_body(
+        from_line='Someone Else <other@elsewhere.example>'))
+    assert slr.original_among_copies([original, forward]) is None
+
+
+def test_a_forward_whose_header_names_another_subject_has_no_original():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', _T2, body=_forward_body(subject='Library News'))
+    assert slr.original_among_copies([original, forward]) is None
+
+
+def test_a_forward_with_a_line_added_after_the_text_has_no_original():
+    original = _note('m-1', _T1)
+    forward = _note('m-2', _T2, body=_forward_body(after='Also bring chairs.'))
+    assert slr.original_among_copies([original, forward]) is None
+
+
+def test_a_reply_quoting_the_whole_old_bulletin_has_no_original():
+    original = _note('m-1', _T1)
+    reply = _note('m-2', _T2,
+                  body='Correction: the festival is at noon. ' + _NOTE_BODY)
+    assert slr.original_among_copies([original, reply]) is None
+
+
+def test_two_different_emails_sharing_a_phrase_have_no_original():
+    one = _note('m-1', _T1)
+    other = _note('m-2', 'Tue, 13 Oct 2026 08:00:00 -0400',
+                  body='A different newsletter. The Fall Festival is Saturday, '
+                       'October 24 at 10:00 AM on the back field. Library news.')
+    assert slr.original_among_copies([one, other]) is None
+
+
+# ------------------------------------------ the switch, through the real call
+
+_FEST_QUOTE = 'Fall Festival is Saturday, October 24 at 10:00 AM'
+
+
+def _festival_row():
+    return {'title': 'Fall Festival', 'date': '2026-10-24',
+            'source_email_num': 1, 'source_quote': _FEST_QUOTE,
+            'gmail_id': ''}
+
+
+def test_a_copy_costs_the_row_its_link_while_the_switch_is_off(monkeypatch):
+    import oneshot_digest as od
+    monkeypatch.delenv('SAME_EVENT_REPAIR_ENABLED', raising=False)
+    assert od.same_event_repair_enabled() is False
+    parsed = {'events': [_festival_row()], 'action_items': []}
+    od.attach_source_from_emails(
+        parsed, [_note('m-1', _T1), _note('m-2', _T2)],
+        require_subject_proof=True)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_a_copy_keeps_the_row_on_the_first_email_when_the_switch_is_on(monkeypatch):
+    import oneshot_digest as od
+    monkeypatch.setenv('SAME_EVENT_REPAIR_ENABLED', '1')
+    assert od.same_event_repair_enabled() is True
+    first = _note('m-1', _T1)
+    again = _note('m-2', _T2)
+    parsed = {'events': [_festival_row()], 'action_items': []}
+    od.attach_source_from_emails(parsed, [again, first],
+                                 require_subject_proof=True)
+    assert parsed['events'][0]['gmail_id'] == 'm-1'
+
+
+def test_the_switch_reads_only_the_listed_values(monkeypatch):
+    import oneshot_digest as od
+    for raw, want in (('1', True), ('TRUE', True), (' yes ', True),
+                      ('on', True), ('0', False), ('', False),
+                      ('off', False), ('2', False)):
+        monkeypatch.setenv('SAME_EVENT_REPAIR_ENABLED', raw)
+        assert od.same_event_repair_enabled() is want, raw
+
+
 def test_the_writer_is_asked_for_the_quote_in_both_prompts():
     import pathlib
     for path in ('oneshot_digest.py', 'oneshot_prompt_variants.py'):

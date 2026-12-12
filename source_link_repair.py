@@ -565,6 +565,152 @@ def find_by_quote(quote, emails):
     return hits
 
 
+_MIN_COPY_ORIGINAL_CHARS = 40
+_MAX_FORWARDER_CHARS = 200
+
+_FORWARD_MARKER = re.compile(
+    r'^\s*(?:-+\s*forwarded message\s*-+|begin forwarded message:)\s*$',
+    re.I)
+_FORWARD_HEADER = re.compile(
+    r'^\s*(from|date|sent|subject|to|cc|reply-to)\s*:(.*)$', re.I)
+# Words that could mean the forwarder is telling us something changed.
+_SUPERSEDING_WORDS = re.compile(
+    r'\b(?:moved|moving|move|changed|change|changes|rescheduled|reschedule|'
+    r'cancelled|canceled|cancel|postponed|postpone|update|updated|correction|'
+    r'corrected|instead|now|new|no\s+longer|wrong|not)\b', re.I)
+
+
+def message_id(record):
+    if not isinstance(record, dict):
+        return ''
+    return str(record.get('gmail_id') or record.get('id') or '').strip()
+
+
+_message_id = message_id
+
+
+def verified_owner(records):
+    """The one mailbox owner every record is stamped with, or '' when the
+    records do not all carry the same non-empty owner stamp or any of them
+    names a different owner under another key. Records are emails or rows."""
+    if not isinstance(records, (list, tuple)) or not records:
+        return ''
+    if not all(isinstance(rec, dict) for rec in records):
+        return ''
+    owners = {str(rec.get('source_mailbox_user_id') or '').strip()
+              for rec in records}
+    if len(owners) != 1 or '' in owners:
+        return ''
+    owner = next(iter(owners))
+    for rec in records:
+        for key in ('mailbox_user_id', 'user_id'):
+            other = str(rec.get(key) or '').strip()
+            if other and other != owner:
+                return ''
+    return owner
+
+
+def _verified_owner(hits):
+    """True when every hit is stamped with the same mailbox owner and no
+    hit names a different one under another key."""
+    return bool(verified_owner(hits))
+
+
+def _sender_address(em):
+    from email.utils import parseaddr
+    raw = em.get('sender') or em.get('from') or ''
+    return parseaddr(str(raw))[1].strip().lower()
+
+
+def _forwarded_whole(candidate, em):
+    """True when `em` is `candidate` forwarded as it was, with a few
+    harmless words on top and nothing added underneath."""
+    from email.utils import parseaddr
+    lines = str(em.get('body') or '').splitlines()
+    marker = next((i for i, line in enumerate(lines)
+                   if _FORWARD_MARKER.match(line)), None)
+    if marker is None:
+        return False
+    own_words = ' '.join(lines[:marker]).strip()
+    if (len(own_words) > _MAX_FORWARDER_CHARS
+            or re.search(r'\d', own_words)
+            or _SUPERSEDING_WORDS.search(own_words)):
+        return False
+    i = marker + 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    header = {}
+    while i < len(lines):
+        found = _FORWARD_HEADER.match(lines[i])
+        if not found:
+            break
+        header.setdefault(found.group(1).lower(), found.group(2).strip())
+        i += 1
+    sender = _sender_address(candidate)
+    if not sender or parseaddr(header.get('from', ''))[1].strip().lower() != sender:
+        return False
+    subject = normalize_subject(candidate.get('subject'))
+    if not subject or normalize_subject(header.get('subject')) != subject:
+        return False
+    return (_normalize_text('\n'.join(lines[i:]))
+            == _normalize_text(candidate.get('body')))
+
+
+def original_among_copies(hits):
+    """The first email, when every later hit is that same email again.
+
+    A quote found in two emails is ambiguous when they are different
+    emails that share a phrase. It is not ambiguous when the later ones
+    are the first one re-sent or forwarded whole: the first email is the
+    source. Returns None unless all of these hold:
+
+    - every hit carries the same non-empty `source_mailbox_user_id`, and
+      none names a different owner under `mailbox_user_id` or `user_id`;
+    - every hit has its own message id, and no two share one;
+    - every hit has a readable receipt time;
+    - the earliest hit (smaller id on a tie) has a body long enough to
+      mean something;
+    - each later hit is either the same subject and body word for word,
+      or a forward of the earliest one: a forwarded-message marker, a
+      header block naming the earliest email's sender and subject, the
+      earliest body after it with nothing added, and only a few
+      harmless words from the forwarder (no digits, nothing that says
+      something moved, changed or was cancelled).
+
+    A reply that quotes the old email under new words, a forward that
+    comments on a change, and two different newsletters that only share
+    the quoted phrase all return None.
+    """
+    if not isinstance(hits, (list, tuple)) or len(hits) < 2:
+        return None
+    if not all(isinstance(em, dict) for em in hits):
+        return None
+    if not _verified_owner(hits):
+        return None
+    ids = [_message_id(em) for em in hits]
+    if '' in ids or len(set(ids)) != len(ids):
+        return None
+    from stated_time import _received
+    stamped = []
+    for em in hits:
+        when = _received(em)
+        if when is None:
+            return None
+        stamped.append((when, _message_id(em), em))
+    stamped.sort(key=lambda item: (item[0], item[1]))
+    candidate = stamped[0][2]
+    body = _normalize_text(candidate.get('body'))
+    if len(body) < _MIN_COPY_ORIGINAL_CHARS:
+        return None
+    subject = _normalize_text(candidate.get('subject'))
+    for _when, _gid, em in stamped[1:]:
+        identical = (_normalize_text(em.get('body')) == body
+                     and _normalize_text(em.get('subject')) == subject)
+        if not identical and not _forwarded_whole(candidate, em):
+            return None
+    return candidate
+
+
 def enforce_link_support(parsed, emails=None, act=True):
     """The gate. Same walk as audit_link_support, and when `act` is
     true an unsupported row loses its link AND the subject + sender that
