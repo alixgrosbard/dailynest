@@ -2034,6 +2034,10 @@ def absorb_twin(survivor, twin, kind: str, take_kid: bool = True,
         if merged != str(survivor.get('description') or '').strip():
             survivor['description'] = merged
         try:
+            keep_folded_wording(survivor, twin, kind)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             _fill_schedule(survivor, twin, kind)
         except Exception:  # noqa: BLE001
             pass
@@ -2822,6 +2826,8 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         k1 = same_fact_title(ta_raw)
         if k1 and k1 == same_fact_title(tb_raw):
             return True
+    if _school_level_split(ta_raw, tb_raw):
+        return False
     if status_conflict(ta_raw, tb_raw):
         return False
     orgs = _keep_orgs(org_names)
@@ -3269,6 +3275,782 @@ def fold_events_into_todos(events: List[dict], actions: List[dict],
     return kept, folded
 
 
+# A bought-ticket line and the same tickets called "general admission", with
+# the name on the guest list, are one confirmation. These words are how the
+# second email says it, not a second purchase. "general" and "admission"
+# stay on the kept row; they are removed only so the two wordings can match.
+_CONFIRM_ELABORATION = frozenset({
+    'purchas', 'purchase', 'bought', 'buy', 'admission', 'general',
+    'confirm', 'receipt', 'order',
+})
+# Safe to drop when the other wording already says the fact. "general" and
+# "admission" are not in here: those are the detail the kept row must keep.
+_LOW_VALUE_WORDS = frozenset({
+    'purchas', 'purchase', 'bought', 'buy', 'confirm', 'receipt', 'order',
+})
+_COUNT_WORD = {
+    'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5',
+    'six': '6', 'seven': '7', 'eight': '8', 'nine': '9', 'ten': '10',
+}
+_COUNT_RE = re.compile(
+    r'\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+'
+    r'(children|child|adults|adult|kids|kid|tickets|ticket|guests|guest)\b',
+    re.I)
+_CHILD_AUDIENCE = frozenset({'child', 'children', 'kid', 'kids'})
+_ADULT_AUDIENCE = frozenset({'adult', 'adults'})
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|cannot|cant)\b|\b[a-z]+n['’]t\b", re.I)
+# The last "at" / "@" only. "in" would treat "guest list" as a place.
+_PLACE_TAIL_RE = re.compile(r'(?:@|\bat\b)\s+([^.;\n]+)', re.I)
+_SCHOOL_PHRASE_RE = re.compile(
+    r"\b([A-Za-z][\w'’.\-]*(?:\s+[A-Za-z][\w'’.\-]*){0,5}\s+schools?)\b",
+    re.I)
+_LEVEL_WORDS = frozenset({
+    'elementary', 'middle', 'high', 'preschool', 'primary', 'upper', 'lower',
+})
+_SCHOOL_GENERIC = frozenset({
+    'school', 'schools', 'elementary', 'middle', 'high', 'preschool',
+    'primary', 'public', 'district', 'academy', 'upper', 'lower', 'day',
+})
+
+
+# The #652 twin only. "Purchased" and "general admission" are the two
+# ways the same receipt is worded. "Order" and "confirm" are not in here:
+# those are two different things to do.
+_TWIN_WORDING = frozenset({
+    'purchased', 'purchase', 'purchases', 'bought', 'buy', 'buying',
+    'general', 'admission', 'admissions',
+})
+
+
+def _ordered_words(text) -> tuple:
+    """Words and numbers in the order they are written, including inside
+    () and []. Nothing is dropped and nothing is sorted."""
+    found = []
+    for word in _WORD_RE.findall((text or '').casefold()):
+        word = word.split("'")[0].split('’')[0]
+        if word:
+            found.append(word)
+    return tuple(found)
+
+
+def _ticket_spine(words) -> bool:
+    if words & {'ticket', 'tickets'}:
+        return True
+    return bool(words & {'guest', 'guests'}) and bool(words & {'list', 'lists'})
+
+
+def _strip_place_tail(text):
+    """The text with its last "at …" venue removed, and that venue's
+    normalized spelling. Words after the venue stay."""
+    raw = text or ''
+    places = list(_PLACE_TAIL_RE.finditer(raw))
+    if not places:
+        return raw, ''
+    tail = places[-1]
+    body = (raw[:tail.start()] + ' ' + raw[tail.end():]).strip()
+    return body, _harmless_key(tail.group(1))
+
+
+def _confirmation_view(text, _kid_names=(), _org_names=()):
+    """The #652 ticket purchase, or None when ``text`` is not one.
+
+    The words stay in order. Only "purchased" / "general admission" are
+    set aside, and a venue is set aside so the richer wording can name
+    the building. Two venues match only when their spelling matches.
+    "Order tickets" and "confirm tickets" are not this purchase."""
+    raw = text or ''
+    if not _ticket_spine(set(_ordered_words(raw))):
+        return None
+    pairs, uncertain = _parse_purchases(raw)
+    body, place = _strip_place_tail(raw)
+    words = tuple(word for word in _ordered_words(body)
+                  if word not in _TWIN_WORDING)
+    if len(words) < 3:
+        return None
+    # "can't" is split down to "can" when the words are read, so the
+    # negation has to be kept on its own. A yes and a no are not one fact.
+    return words, pairs, place, uncertain, _is_negated(raw)
+
+
+def _is_negated(text) -> bool:
+    """True when the line says not, no, never, or a contraction like
+    can't, won't, don't, or isn't."""
+    return bool(_NEGATION_RE.search(text or ''))
+
+
+def _views_match(left, right) -> bool:
+    if not left or not right:
+        return False
+    words_a, pairs_a, place_a, uncertain_a, neg_a = left
+    words_b, pairs_b, place_b, uncertain_b, neg_b = right
+    if uncertain_a or uncertain_b:
+        return False
+    if neg_a != neg_b:
+        return False
+    # Order matters. Lunch-then-drinks is not drinks-then-lunch.
+    if words_a != words_b:
+        return False
+    # The count stays tied to who it is for. A line that states "two" and
+    # a line that states no number are not the same purchase, just as two
+    # child plus one adult is not one child plus two adult.
+    if pairs_a != pairs_b:
+        return False
+    if place_a and place_b and place_a != place_b:
+        return False
+    return True
+
+
+def _harmless_key(text) -> str:
+    """Case, whitespace, and the spaces beside punctuation. Every word,
+    number, and bracket stays, so this is the only general sentence rule."""
+    folded = (text or '').casefold().replace('’', "'").replace('‘', "'")
+    folded = ' '.join(folded.split())
+    return re.sub(r'\s*([^\w\s])\s*', r'\1', folded)
+
+
+def _same_written_sentence(left, right) -> bool:
+    key_a, key_b = _harmless_key(left), _harmless_key(right)
+    return bool(key_a) and key_a == key_b
+
+
+def _spine_spans(text):
+    """Every sentence, and every pair of neighbours. Confirmation matching
+    decides which of these actually say the same fact."""
+    try:
+        from description_hygiene import split_sentences
+        sentences = split_sentences(text or '')
+    except Exception:  # noqa: BLE001
+        sentences = []
+    if not sentences:
+        blob = ' '.join(str(text or '').split())
+        sentences = [blob] if blob else []
+    spans = [(i, i) for i in range(len(sentences))]
+    spans += [(i, i + 1) for i in range(len(sentences) - 1)]
+    return sentences, spans
+
+
+def _span_text(sentences, span) -> str:
+    return ' '.join(sentences[span[0]:span[1] + 1])
+
+
+def _best_confirmation(text, kid_names=(), org_names=()):
+    sentences, spans = _spine_spans(text)
+    best = None
+    for span in spans:
+        chunk = _span_text(sentences, span)
+        view = _confirmation_view(chunk, kid_names, org_names)
+        if not view:
+            continue
+        score = (len(significant_tokens(chunk, kid_names, org_names)), len(chunk))
+        if best is None or score > best[0]:
+            best = (score, view)
+    return best[1] if best else None
+
+
+def _confirmation_same(text_a, text_b, kid_names=(), org_names=()) -> bool:
+    return _views_match(
+        _confirmation_view(text_a, kid_names, org_names),
+        _confirmation_view(text_b, kid_names, org_names))
+
+
+_NOT_A_SCHOOL = frozenset({
+    'published', 'publish', 'calendar', 'official', 'source',
+})
+
+
+def _phrases_in_text(text, org_names) -> List[str]:
+    """School names written in one field. A district ("public schools"),
+    the bare words "no school", and the calendar boilerplate are not a
+    school. Fields are read apart so a title's "no school" cannot swallow
+    the next field."""
+    blob = text or ''
+    found = []
+    seen = set()
+
+    def add(phrase):
+        phrase = ' '.join(str(phrase or '').split())
+        key = phrase.casefold()
+        if not phrase or key in seen:
+            return
+        if re.search(r'\b(?:public\s+schools?|school\s+district)\b', phrase, re.I):
+            return
+        distinctive = (significant_tokens(phrase) - _SCHOOL_GENERIC
+                       - _CLOSURE_WORDS - _NOT_A_SCHOOL)
+        if not distinctive:
+            return
+        seen.add(key)
+        found.append(phrase)
+
+    for org in org_names or ():
+        name = ' '.join(str(org or '').split())
+        if len(name) < 4:
+            continue
+        if re.search(r'(?<![A-Za-z0-9])' + re.escape(name) + r'(?![A-Za-z0-9])',
+                     blob, re.I):
+            add(name)
+    for match in _SCHOOL_PHRASE_RE.finditer(blob):
+        add(match.group(1))
+    return found
+
+
+def _specific_school_phrases(row, org_names) -> List[str]:
+    if isinstance(row, str):
+        return _phrases_in_text(row, org_names)
+    found, seen = [], set()
+    for key in ('title', 'task', 'description', 'location'):
+        for phrase in _phrases_in_text(str((row or {}).get(key) or ''), org_names):
+            key_fold = phrase.casefold()
+            if key_fold in seen:
+                continue
+            seen.add(key_fold)
+            found.append(phrase)
+    return found
+
+
+def _school_identity(phrases) -> frozenset:
+    """Distinctive school words, including the level (elementary / high).
+    The level is what keeps Lincoln Elementary from folding into Lincoln
+    High. "school" itself is not a name."""
+    drop = _CLOSURE_WORDS | frozenset({
+        'school', 'schools', 'public', 'district', 'academy'})
+    out = set()
+    for phrase in phrases or ():
+        out |= set(significant_tokens(phrase) - drop)
+    return frozenset(out)
+
+
+def _schools_same(left, right) -> bool:
+    """The same school. A level on one side only is a different school:
+    "North School" is not "North High School"."""
+    a, b = _school_identity(left), _school_identity(right)
+    if not a or not b or not (a <= b or b <= a):
+        return False
+    if (_LEVEL_WORDS & a) != (_LEVEL_WORDS & b):
+        return False
+    return True
+
+
+def _school_level_split(title_a, title_b) -> bool:
+    """True when the only new word is a school level. "North School" and
+    "North High School" are two schools."""
+    words_a = set(_ordered_words(title_a))
+    words_b = set(_ordered_words(title_b))
+    extra = words_a ^ words_b
+    if not extra or not extra <= _LEVEL_WORDS:
+        return False
+    return bool({'school', 'schools'} & (words_a | words_b))
+
+
+def _closure_reason(title, phrases, kid_names, org_names) -> frozenset:
+    drop = set(_CLOSURE_WORDS) | set(_SCHOOL_GENERIC)
+    for phrase in phrases or ():
+        drop |= set(significant_tokens(phrase, kid_names, org_names))
+    return significant_tokens(title or '', kid_names, org_names) - drop
+
+
+def _closure_same_fact(ra, rb, kind, kid_names, org_names) -> bool:
+    """The same school's day off, said twice. The school may be named only
+    in the detail. A different school, a different reason, or a half day
+    beside a full day stays two rows."""
+    day_a, day_b = row_date(ra, kind), row_date(rb, kind)
+    if not day_a or day_a != day_b:
+        return False
+    # A one-day note beside a multi-day break is not the same row: the note
+    # often carries that day's hours, and the break already has its own row.
+    if (_span_end(ra) or day_a) != (_span_end(rb) or day_b):
+        return False
+    try:
+        from schedule_change_lead import is_closure
+    except Exception:  # noqa: BLE001
+        return False
+    if not is_closure(ra) or not is_closure(rb):
+        return False
+    title_a, title_b = row_title(ra, kind), row_title(rb, kind)
+    if bool(_HALF_DAY_RE.search(title_a)) != bool(_HALF_DAY_RE.search(title_b)):
+        return False
+    schools_a = _specific_school_phrases(ra, org_names)
+    schools_b = _specific_school_phrases(rb, org_names)
+    if not _schools_same(schools_a, schools_b):
+        return False
+    reason_a = _closure_reason(title_a, schools_a, kid_names, org_names)
+    reason_b = _closure_reason(title_b, schools_b, kid_names, org_names)
+    if not reason_a and not reason_b:
+        return True
+    if reason_a and reason_b and (reason_a <= reason_b or reason_b <= reason_a):
+        return True
+    return False
+
+
+# A purchase clause ends at punctuation or at "and" / "or", so "two child
+# tickets and one adult ticket" stays two pairs. Words between the count
+# and "ticket" ("general admission", "VIP", "reserved", "lawn") are just
+# modifiers. "guest list" is not a ticket noun.
+_PURCHASE_SPLIT_RE = re.compile(r'\b(?:and|or)\b|[.;!?]+', re.I)
+_PURCHASE_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’]s)?")
+_YEAR_WORD_RE = re.compile(r'(?:19|20)\d\d')
+
+
+def _norm_count(raw):
+    raw = (raw or '').lower()
+    if not raw:
+        return None
+    if raw.isdigit():
+        return raw.lstrip('0') or '0'
+    return _COUNT_WORD.get(raw, raw)
+
+
+def _norm_audience(raw):
+    word = re.sub(r"['’]s$", '', (raw or '').lower())
+    if word in _CHILD_AUDIENCE:
+        return 'child'
+    if word in _ADULT_AUDIENCE:
+        return 'adult'
+    return None
+
+
+def _word_base(word):
+    return re.sub(r"['’]s$", '', (word or '').lower())
+
+
+def _is_count_word(word):
+    base = _word_base(word)
+    if not base or _YEAR_WORD_RE.fullmatch(base):
+        return False
+    return base in _COUNT_WORD or base.isdigit()
+
+
+def _is_audience_word(word):
+    base = _word_base(word)
+    return base in _CHILD_AUDIENCE or base in _ADULT_AUDIENCE
+
+
+def _is_ticket_word(word):
+    return _word_base(word) in ('ticket', 'tickets')
+
+
+def _is_admission_word(word):
+    return _word_base(word) in ('admission', 'admissions')
+
+
+def _is_guest_noun(words, index):
+    if _word_base(words[index]) not in ('guest', 'guests'):
+        return False
+    if index + 1 < len(words) and _word_base(words[index + 1]) in (
+            'list', 'lists'):
+        return False
+    return True
+
+
+def _purchase_noun_indexes(words):
+    """Where the tickets are named. "ticket" wins over "admission", and
+    "guest list" is not a purchase."""
+    tickets = [i for i, word in enumerate(words) if _is_ticket_word(word)]
+    if tickets:
+        return tickets
+    admissions = [i for i, word in enumerate(words)
+                  if _is_admission_word(word)]
+    if admissions:
+        return admissions
+    return [i for i, _word in enumerate(words) if _is_guest_noun(words, i)]
+
+
+def _count_value(word):
+    """A number, or the same number written "x2" / "2x"."""
+    base = _word_base(word)
+    match = (re.fullmatch(r'[x×](\d+)', base)
+             or re.fullmatch(r'(\d+)[x×]', base))
+    if match:
+        return _norm_count(match.group(1))
+    if _is_count_word(word):
+        return _norm_count(base)
+    return None
+
+
+def _collect_purchase_facts(words):
+    """Counts and child/adult words in one side of a ticket word.
+    "for", "x", and other words in between are not part of the pair."""
+    counts, audiences = [], []
+    for word in words:
+        if _word_base(word) in ('for', 'x', '×'):
+            continue
+        count = _count_value(word)
+        if count:
+            counts.append(count)
+        elif _is_audience_word(word):
+            audiences.append(_norm_audience(word))
+    return counts, audiences
+
+
+def _parse_purchases(text):
+    """(pairs, uncertain). Each pair is (count or None, audience or None).
+
+    The count and the child/adult word may sit on either side of the
+    ticket word: "two VIP tickets", "tickets for two children",
+    "tickets: 2 adults", "adult tickets x2". Anything else in between is
+    a modifier. Two different counts, or both child and adult, on one
+    ticket word is uncertain: the rows stay two rather than guessing."""
+    pairs = []
+    uncertain = False
+    any_noun = False
+    dangling = False
+    for segment in _PURCHASE_SPLIT_RE.split(text or ''):
+        words = _PURCHASE_WORD_RE.findall(segment)
+        if not words:
+            continue
+        nouns = _purchase_noun_indexes(words)
+        if not nouns:
+            if any((_is_count_word(word) and _word_base(word) in _COUNT_WORD)
+                   or _is_audience_word(word) for word in words):
+                dangling = True
+            continue
+        any_noun = True
+        previous = -1
+        for nth, index in enumerate(nouns):
+            window = words[previous + 1:index]
+            previous = index
+            later = (words[index + 1:nouns[nth + 1]]
+                     if nth + 1 < len(nouns) else words[index + 1:])
+            before_counts, before_audiences = _collect_purchase_facts(window)
+            after_counts, after_audiences = _collect_purchase_facts(later)
+            counts = before_counts + after_counts
+            audiences = before_audiences + after_audiences
+            if len(set(counts)) > 1 or len(set(audiences)) > 1:
+                uncertain = True
+                continue
+            count = counts[0] if counts else None
+            audience = audiences[0] if audiences else None
+            if count or audience:
+                pairs.append((count, audience))
+    if dangling and any_noun:
+        uncertain = True
+    return frozenset(pairs), uncertain
+
+
+def _purchase_pairs(text):
+    """(count, audience) pairs actually written. Either side may be missing:
+    "two tickets" is ('2', None), "two general admission tickets" is the
+    same shape, "child tickets" is (None, 'child')."""
+    pairs, _uncertain = _parse_purchases(text)
+    return pairs
+
+
+def _count_and_audience(text):
+    """Purchase pairs read off a whole row, not one line.
+
+    "Two child tickets and one adult ticket" is not "one child ticket and
+    two adult tickets": the numbers stay tied to who they are for. Child
+    versus adult still disagrees when neither line gives a number. Words
+    in front of "ticket" do not hide the number. A shared guest-list
+    sentence does not erase that."""
+    return _purchase_pairs(text)
+
+
+def _row_plain_text(row, kind) -> str:
+    parts = [row_title(row, kind)]
+    for key in ('title', 'task', 'description', 'location'):
+        parts.append(str((row or {}).get(key) or ''))
+    return ' '.join(parts)
+
+
+def _row_places(row, kid_names, org_names):
+    """Places named on the row: the location field, and the last "at" tail
+    in the title or detail. Empty when the row names none. Spelling is
+    compared exactly, so "North School" is not "North High School"."""
+    del kid_names, org_names
+    places = []
+
+    def add(text):
+        key = _harmless_key(text)
+        if key and key not in places:
+            places.append(key)
+
+    location = ' '.join(str((row or {}).get('location') or '').split())
+    if location:
+        add(location)
+    for key in ('title', 'task', 'description'):
+        text = str((row or {}).get(key) or '')
+        tails = list(_PLACE_TAIL_RE.finditer(text))
+        if tails:
+            add(tails[-1].group(1))
+    return places
+
+
+def _places_conflict(left, right) -> bool:
+    """True when both rows name a place and none of those places are the
+    same spelling. One side with no place is not a conflict."""
+    if not left or not right:
+        return False
+    return not any(a == b for a in left for b in right)
+
+
+def _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names) -> bool:
+    """The whole rows disagree, so no single shared sentence may fold them.
+
+    A count or a child/adult word one row has and the other lacks, or a
+    different number, keeps both rows. So does a purchase we cannot read
+    cleanly."""
+    text_a = _row_plain_text(ra, kind)
+    text_b = _row_plain_text(rb, kind)
+    pairs_a, uncertain_a = _parse_purchases(text_a)
+    pairs_b, uncertain_b = _parse_purchases(text_b)
+    if uncertain_a or uncertain_b:
+        return True
+    if pairs_a != pairs_b:
+        return True
+    return _places_conflict(
+        _row_places(ra, kid_names, org_names),
+        _row_places(rb, kid_names, org_names))
+
+
+def _event_name_drop():
+    words = (set(_CONFIRM_ELABORATION) | set(_COUNT_WORD)
+             | set(_CHILD_AUDIENCE) | set(_ADULT_AUDIENCE)
+             | {'ticket', 'tickets', 'guest', 'guests', 'list', 'lists',
+                'name', 'will', 'admission', 'admissions', 'general'})
+    out = set()
+    for word in words:
+        out.add(word)
+        out.add(_stem(word))
+    return frozenset(out)
+
+
+_EVENT_NAME_DROP = _event_name_drop()
+
+
+def _event_name_tokens(text, kid_names, org_names):
+    """Words that name the event, with the confirmation and the place
+    set aside. Empty when the line is only the purchase."""
+    raw = text or ''
+    tails = list(_PLACE_TAIL_RE.finditer(raw))
+    if tails:
+        raw = raw[:tails[-1].start()]
+    return significant_tokens(raw, kid_names, org_names) - _EVENT_NAME_DROP
+
+
+def _events_are_linked(ra, rb, kind, kid_names, org_names) -> bool:
+    """The rows name one event. The same title, or one row actually
+    mentioning the other's event. A shared guest-list line and the same
+    building are not that link. When neither title names an event, the
+    lines are two wordings of the purchase itself."""
+    name_a = _event_name_tokens(row_title(ra, kind), kid_names, org_names)
+    name_b = _event_name_tokens(row_title(rb, kind), kid_names, org_names)
+    if not name_a and not name_b:
+        return True
+    text_a = significant_tokens(
+        _row_plain_text(ra, kind), kid_names, org_names)
+    text_b = significant_tokens(
+        _row_plain_text(rb, kind), kid_names, org_names)
+    if name_a and name_b and (name_a <= name_b or name_b <= name_a):
+        return True
+    if name_a and name_a <= text_b:
+        return True
+    if name_b and name_b <= text_a:
+        return True
+    return False
+
+
+def _rows_share_confirmation(ra, rb, kind, kid_names, org_names) -> bool:
+    """A title and its detail are read apart, so a short title does not
+    dilute the confirmation written under it. Counts stay tied to who
+    they are for, and a shared guest-list line is not proof the events
+    are the same one. Same title, or one row naming the other's event,
+    is that proof. When in doubt the rows stay two."""
+    if _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names):
+        return False
+    if not _events_are_linked(ra, rb, kind, kid_names, org_names):
+        return False
+
+    def views(row):
+        found = []
+        seen = set()
+        chunks = [row_title(row, kind)]
+        for key in ('title', 'task', 'description', 'location'):
+            chunks.append(str((row or {}).get(key) or ''))
+        for value in chunks:
+            value = ' '.join(value.split())
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            view = _best_confirmation(value, kid_names, org_names)
+            if view:
+                found.append(view)
+        return found
+
+    return any(_views_match(left, right)
+               for left in views(ra) for right in views(rb))
+
+
+def detail_same_fact(ra, rb, kind: str = 'event', kid_names=(),
+                     org_names=()) -> bool:
+    """True when the detail lines state one fact the titles did not.
+
+    Two paths, both fail-open to False. A confirmation (tickets, or a name
+    on a guest list) may be undated. A school day off must be the same day
+    and the same school. A different count, audience, place, kid, clock, or
+    day is two facts. Nothing here is remembered or shared across families."""
+    try:
+        if not (isinstance(ra, dict) and isinstance(rb, dict)):
+            return False
+        if not _kids_compatible(effective_kid(ra, kind, kid_names),
+                                effective_kid(rb, kind, kid_names)):
+            return False
+        day_a, day_b = row_date(ra, kind), row_date(rb, kind)
+        if day_a and day_b and day_a != day_b:
+            return False
+        clock_a, clock_b = row_clock(ra), row_clock(rb)
+        if (clock_a and clock_b and clock_a != clock_b
+                and not clocks_are_minutes_apart(clock_a, clock_b)):
+            return False
+        if status_conflict(row_title(ra, kind), row_title(rb, kind)):
+            return False
+        if _rows_share_confirmation(ra, rb, kind, kid_names, org_names):
+            return True
+        return _closure_same_fact(ra, rb, kind, kid_names, org_names)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def collapse_repeated_facts(text):
+    """One fact written twice inside a single detail becomes once.
+
+    Two sentences fold only when they are the same after harmless
+    normalization (case, whitespace, spaces beside punctuation). The
+    ticket purchase is the one exception, and it has its own rule. The
+    richer wording stays (more meaningful words, then the longer one; a
+    tie keeps the earlier). Returns the input unchanged when nothing is
+    dropped."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        parts = text.split(' · ')
+        collapsed = [_collapse_sentence_spans(part) for part in parts]
+        if collapsed == parts:
+            return text
+        return ' · '.join(collapsed)
+    except Exception:  # noqa: BLE001
+        return text
+
+
+def _collapse_sentence_spans(part):
+    sentences, spans = _spine_spans(part)
+    if len(sentences) < 2:
+        return part
+    drop = set()
+
+    def richness(span):
+        chunk = _span_text(sentences, span)
+        return (len(significant_tokens(chunk)), len(chunk))
+
+    changed = True
+    while changed:
+        changed = False
+        choice = None
+        for i, left in enumerate(spans):
+            if any(k in drop for k in range(left[0], left[1] + 1)):
+                continue
+            for right in spans[i + 1:]:
+                if any(k in drop for k in range(right[0], right[1] + 1)):
+                    continue
+                if not (left[1] < right[0] or right[1] < left[0]):
+                    continue
+                left_text = _span_text(sentences, left)
+                right_text = _span_text(sentences, right)
+                # A "not" on one side is a different fact, even when the
+                # rest of the sentence matches.
+                if _is_negated(left_text) != _is_negated(right_text):
+                    continue
+                # Same sentence, or the one ticket-purchase wording.
+                # Nothing else is allowed to swallow a different sentence.
+                if not (_same_written_sentence(left_text, right_text)
+                        or _confirmation_same(left_text, right_text)):
+                    continue
+                rank_left, rank_right = richness(left), richness(right)
+                if rank_left == rank_right:
+                    loser = left if left[0] > right[0] else right
+                else:
+                    loser = left if rank_left < rank_right else right
+                gap = abs(rank_left[0] - rank_right[0])
+                if choice is None or gap > choice[0]:
+                    choice = (gap, loser)
+        if choice:
+            for k in range(choice[1][0], choice[1][1] + 1):
+                drop.add(k)
+            changed = True
+    if not drop:
+        return part
+    return ' '.join(sentence for i, sentence in enumerate(sentences)
+                    if i not in drop)
+
+
+def _echoed_by_title(span_text, title) -> bool:
+    """The span restates the title, and the title already has its words.
+    A richer span (general admission, the venue) is not an echo."""
+    if not _confirmation_same(span_text, title):
+        return False
+    span_tokens = significant_tokens(span_text) - _LOW_VALUE_WORDS
+    title_tokens = significant_tokens(title)
+    if not span_tokens <= title_tokens:
+        return False
+    places = list(_PLACE_TAIL_RE.finditer(span_text or ''))
+    place = (significant_tokens(places[-1].group(1)) if places else frozenset())
+    return not place or place <= title_tokens
+
+
+def _drop_title_restatement(text, title):
+    if not text or not title:
+        return text
+    sentences, spans = _spine_spans(text)
+    if len(sentences) < 1:
+        return text
+    drop = set()
+    for span in spans:
+        if any(i in drop for i in range(span[0], span[1] + 1)):
+            continue
+        if _echoed_by_title(_span_text(sentences, span), title):
+            drop.update(range(span[0], span[1] + 1))
+    if not drop:
+        return text
+    return ' '.join(sentence for i, sentence in enumerate(sentences)
+                    if i not in drop)
+
+
+def _title_carries_fact(title) -> bool:
+    """Only a confirmation title is copied onto the kept row. A closure
+    title restates the day off and would print under the row a second time."""
+    return bool(_best_confirmation(title))
+
+
+def keep_folded_wording(survivor, twin, kind: str = 'event') -> None:
+    """The kept row keeps what only the folded row's title said.
+
+    A short title can win because it came from the email. "General
+    admission" and the venue still have to be on the row the parent reads.
+    Writes the description only when a sentence was added or dropped, so an
+    ordinary fold keeps the exact text it already had."""
+    try:
+        if not (isinstance(survivor, dict) and isinstance(twin, dict)):
+            return
+        old = str(survivor.get('description') or '')
+        stripped = old.strip()
+        twin_title = row_title(twin, kind).strip()
+        have = significant_tokens(' '.join(
+            str(survivor.get(key) or '')
+            for key in ('title', 'task', 'description', 'location')))
+        incoming = significant_tokens(twin_title) if twin_title else frozenset()
+        text = stripped
+        if incoming and not incoming <= have and _title_carries_fact(twin_title):
+            text = (stripped + ' ' + twin_title).strip() if stripped else twin_title
+        collapsed = collapse_repeated_facts(text) if text else text
+        trimmed = _drop_title_restatement(
+            collapsed, row_title(survivor, kind))
+        if trimmed == stripped:
+            return
+        survivor['description'] = trimmed
+    except Exception:  # noqa: BLE001
+        return
+
+
 def _specificity(row, kind: str, kid_names, org_names) -> Tuple[int, int]:
     title = row_title(row, kind)
     return (len(significant_tokens(title, kid_names, org_names)), len(title))
@@ -3319,6 +4101,7 @@ def fold_duplicates(rows: List[dict], kind: str,
                 continue
             group = [k] + members[i]
             if any(are_duplicates(m, row, kind, kid_names, org_names)
+                   or detail_same_fact(m, row, kind, kid_names, org_names)
                    for m in group) and not any(
                        _group_conflict(m, row, kind, org_names) for m in group):
                 matched = i

@@ -12663,6 +12663,12 @@ def _one_brain_merge_twin(survivor, twin):
             and _one_brain_twin_audience(twin.get('child')) != 'family'):
         survivor['child'] = twin.get('child')
     _rh.carry_kid_evidence(survivor, twin)
+    try:
+        merged_kind = ('action' if str(twin.get('task') or '')
+                       and not str(twin.get('title') or '') else 'event')
+        _rh.keep_folded_wording(survivor, twin, merged_kind)
+    except Exception:  # noqa: BLE001
+        pass
     return survivor
 
 
