@@ -5214,10 +5214,32 @@ def _bind_mailbox_user(gmail, user_id):
     return gmail
 
 
+def _with_sender_blocks(exclude_email, user_id, sender_blocks=None):
+    """Add the mailbox owner's blocked senders to an intake exclusion, so a
+    blocked message is skipped before the cap on fresh and cached mail in
+    every window (daily, lookback, supplement). An owner who blocks nobody
+    gets the caller's exclusion back untouched."""
+    try:
+        if sender_blocks is None:
+            from database import Database
+            from sender_blocks import SenderBlocks
+            sender_blocks = SenderBlocks(Database())
+        blocked = sender_blocks.exclude_for(user_id)
+    except Exception as exc:
+        print(f'[sender-blocks] intake filter skipped: {type(exc).__name__}')
+        return exclude_email
+    if blocked is None:
+        return exclude_email
+    if exclude_email is None:
+        return blocked
+    return lambda email: blocked(email) or exclude_email(email)
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
                          checkpoint_context=None, gmail_client=None, now=None,
-                         allow_social=False, max_scanned=None, skip_ids=None):
+                         allow_social=False, max_scanned=None, skip_ids=None,
+                         sender_blocks=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -5228,6 +5250,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
 
     `skip_ids` (default none) are message ids that are listed but whose
     details are never fetched (the caller already has a decision for them).
+
+    `sender_blocks` (default: read from the database) supplies the mailbox
+    owner's blocked senders for the intake exclusion.
 
     `extra_query` is AND-ed onto the scanner query (enrollment keywords
     for the May 1 older slice). `before_days` adds `before:` so the
@@ -5266,6 +5291,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if extra_query:
         query += ' ' + extra_query.strip()
 
+    exclude_email = _with_sender_blocks(exclude_email, user_id, sender_blocks)
     manifest_inputs = {
         'provider': 'gmail', 'user_id': str(user_id), 'days': int(days),
         'before_days': (int(before_days) if before_days is not None else None),
@@ -5465,8 +5491,8 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             {'messages': messages, 'next_page_token': page_token,
              'complete': True, 'query': query}, schema_version=1)
     if excluded:
-        print(f'[one-brain] excluded {excluded} machine roundup '
-              f'email(s) while filling the writer window')
+        print(f'[one-brain] excluded {excluded} roundup or '
+              f'blocked-sender email(s) while filling the writer window')
     if source_errors:
         # All independent successes above are durable, but the overall gather
         # fails closed so omitted sources are retried before a letter is built.
@@ -6046,10 +6072,13 @@ def remember_fresh_actions(open_actions, as_of=None):
 
 
 def build_remember_block(db, user_id, user_email, today_iso,
-                         as_of=None, children=None):
+                         as_of=None, children=None, sender_blocks=None):
     """Compact Remember block. Candidate facts, not text the model must repeat."""
     as_of = as_of or today_iso
     lines = []
+    if sender_blocks is None:
+        from sender_blocks import SenderBlocks
+        sender_blocks = SenderBlocks(db)
     from digest_controls_config import enabled as _digest_controls_v2
     controls_v2 = _digest_controls_v2()
 
@@ -6093,6 +6122,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
     except Exception as e:
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
     open_actions = remember_fresh_actions(open_actions, as_of)
+    open_actions = sender_blocks.drop_blocked(open_actions, user_id)
     if open_actions:
         lines.append(
             'OPEN TO-DOS (candidates for action_items). Preserve all '
@@ -6152,6 +6182,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
                     pass
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
+    open_events = sender_blocks.drop_blocked(open_events, user_id)
     if open_events:
         # With the clock in the line below, say what it is for. Rule 2
         # forbids inventing a time, and a stored clock is not an
@@ -15069,6 +15100,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # A paired live run supplies a mailbox-aware loader, not emails=:
         # injected emails would bypass the May1 claim and falsely label a
         # short current window as a completed first deep scan.
+        from sender_blocks import SenderBlocks
+        blocks = SenderBlocks(db)
+
         def load_initial_sources():
             return (live_source_loader('may1', today_iso) if live_source_loader
                     else gather_may1_emails(
@@ -15079,7 +15113,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             return (live_source_loader('current', today_iso) if live_source_loader
                     else _fetch_window_emails(
                         user_id, days, checkpoint_context=checkpoint_context,
-                        **kwargs))
+                        sender_blocks=blocks, **kwargs))
         handled_source_coverage = None
         if emails is None:
             if may1_first and not _lookback_already_claimed(
@@ -15114,6 +15148,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 emails, children=children, one_brain=one_brain)
         elif may1_first:
             gathered_via_may1 = True
+        # Supplied and household-combined sources never went through the
+        # intake filter above, so apply each mailbox owner's blocks here too.
+        emails = blocks.drop_blocked(emails, user_id)
         # The grader needs the gathered list too, before generated mail and
         # round-ups are removed, so a dropped source is visible.
         gathered_inventory = list(emails or [])
@@ -15148,6 +15185,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
         except Exception:
             pass
+        open_actions = blocks.drop_blocked(open_actions, user_id)
+        open_events = blocks.drop_blocked(open_events, user_id)
         parent_state = schedule_state = False
         try:
             from briefing_upgrades import enabled_for_user, changes_enabled_for_user
@@ -15159,7 +15198,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     include_actions=parent_state)
         except Exception as exc:
             print(f'[briefing-state] baseline pass skipped: {exc}')
-        remember = (build_remember_block(db, user_id, user_email, today_iso)
+        remember = (build_remember_block(db, user_id, user_email, today_iso,
+                                    sender_blocks=blocks)
                     if remember_override is None else str(remember_override))
 
         model = _oneshot_model(model)
