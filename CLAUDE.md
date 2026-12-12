@@ -886,8 +886,9 @@ month, a tool named on a card untouched for three weeks, a Roadmap project
 untouched for a month) are emailed once, never moved, and emailed again only
 when one really changes (a card that is just one day older stays quiet). An
 unreadable PR is left exactly as it is.
-Read it at `/admin/board-tidy?key=$ADMIN_KEY` (dry, with an email
-preview); `&execute=1` runs it now. Kill switch `BOARD_TIDY_ENABLED`
+Read it at `/admin/board-tidy?key=$ADMIN_KEY` (dry: an inventory of
+everything open on both boards, not the next email); `&execute=1` runs it
+now and emails only what is new. Kill switch `BOARD_TIDY_ENABLED`
 (unset = ON). Tests `tests/test_board_tidy.py`. **This is a safety net, not
 permission to skip the rules above:** a card moved by the tidy was a card
 somebody forgot, and it only knows what GitHub and the clock can prove.
