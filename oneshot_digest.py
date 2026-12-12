@@ -6592,6 +6592,24 @@ class forced_flags:
         return False
 
 
+def same_event_repair_enabled():
+    """SAME_EVENT_REPAIR_ENABLED (default OFF, read at call time).
+
+    When a row's quote is found in several emails, a copy of one email
+    (the same email sent again, or forwarded whole with nothing new) no
+    longer costs the row its "See email" link: the first email is cited.
+    Later in this branch, an email that says an event moved replaces the
+    old time. OFF is exactly the old behavior: a quote found in more than
+    one email proves nothing.
+
+    SUNSET: retire (make unconditional, delete the switch) after two
+    clean weeks ON with letters graded off delivered Resend HTML and no
+    wrong link or wrong time traced to it; delete the code instead if
+    Alix decides against it."""
+    return (os.environ.get('SAME_EVENT_REPAIR_ENABLED') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def check_row_evidence_enabled():
     """CHECK_ROW_EVIDENCE (default OFF). The rubric check payload also
     carries each row's own description and the sender's verbatim
@@ -11772,8 +11790,9 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         return _unique_substring(subj)
 
     def _proven(item):
-        """A verbatim QUOTE found in exactly one email (or in one email and
-        later copies of that same email), else index HINT
+        """A verbatim QUOTE found in exactly one email (or, with
+        SAME_EVENT_REPAIR_ENABLED on, in one email and later copies of that
+        same email), else index HINT
         plus subject PROOF, else a UNIQUE exact subject, else a UNIQUE
         long-substring subject. Never an index alone, and never a
         subject two emails share.
@@ -11793,7 +11812,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             if len(hits) == 1:
                 quote_hits[0] += 1
                 return hits[0]
-            if len(hits) > 1:
+            if len(hits) > 1 and same_event_repair_enabled():
                 original = original_among_copies(hits)
                 if original is not None:
                     quote_hits[0] += 1
