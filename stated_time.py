@@ -42,7 +42,9 @@ day, from the same address that gave the old time, while the row still
 shows the one time every earlier email gave. The sentence has to name one
 occurrence: a dated sentence, or an event that has only one day and one
 session. Anything after the clock ("for fifth graders only", "at the
-North Campus") must be something the row itself says. Words inside a
+North Campus") must be something the row itself says, and a number counts
+with the word it belongs to: "Room 202" is not "Room 101", "Grade 5" is
+not "Grade 4", and "5th grade" is "Grade 5". Words inside a
 forwarded block were written by the address on that block's own From line,
 not by whoever forwarded it. Anything else named between the name and the
 verb ("planning meeting", "setup", "rain date"), a maybe, a second
@@ -1472,13 +1474,110 @@ def _sentence_end(text, at):
     return len(text)
 
 
+_TOKEN_RE = re.compile(r'[a-z0-9]+')
+_RANGE_GAP_RE = re.compile(r'\s*[-\u2013]\s*|\s+(?:to|through)\s+')
+_DIGITS_RE = re.compile(r'(\d+)([a-z]*)')
+_ORDINAL_SUFFIXES = frozenset(('st', 'nd', 'rd', 'th'))
+_ORDINAL_WORDS = {
+    w: str(n) for n, w in enumerate(
+        'first second third fourth fifth sixth seventh eighth ninth tenth '
+        'eleventh twelfth'.split(), 1)}
+_CARDINAL_WORDS = {
+    w: str(n) for n, w in enumerate(
+        'one two three four five six seven eight nine ten eleven '
+        'twelve'.split(), 1)}
+
+
+def _number_of(token):
+    """(normalized number, written as an ordinal) for a token that is a
+    number, else None: "5th" and "fifth" are 5, "05" is 5, "5b" stays 5b."""
+    if token in _ORDINAL_WORDS:
+        return _ORDINAL_WORDS[token], True
+    if token in _CARDINAL_WORDS:
+        return _CARDINAL_WORDS[token], False
+    hit = _DIGITS_RE.fullmatch(token)
+    if hit:
+        digits, suffix = str(int(hit.group(1))), hit.group(2)
+        if suffix in _ORDINAL_SUFFIXES:
+            return digits, True
+        return digits + suffix, False
+    if any(c.isdigit() for c in token):
+        return token, False
+    return None
+
+
+def _qualifier_of(word):
+    if word in ('graders', 'grader', 'grades'):
+        return 'grade'
+    # "rooms" is "room"; "campus" and "class" are not plurals.
+    if len(word) > 3 and word.endswith('s') and not word.endswith(('ss', 'us')):
+        return word[:-1]
+    return word
+
+
+def _scope_items(text, keep_qualifiers):
+    """The plain words of a text, and its numbers each tied to the word that
+    names them ("Room 202", "Grade 5", "5th grade", "fifth graders", "Rooms
+    201-202"), as one set. A number with no such word is ('', number): it
+    matches that number under any word. A word that names a number is a
+    plain word only when `keep_qualifiers`, as on a row, so "the North
+    Campus" is still carried by a row at "North Campus 2"."""
+    lowered = text.lower()
+    tokens = [(m.group(), m.start(), m.end())
+              for m in _TOKEN_RE.finditer(lowered)]
+    groups = []
+    i = 0
+    while i < len(tokens):
+        found = _number_of(tokens[i][0])
+        if found is None:
+            i += 1
+            continue
+        first, number, ordinal = i, found[0], found[1]
+        while i + 1 < len(tokens):
+            nxt = _number_of(tokens[i + 1][0])
+            gap = lowered[tokens[i][2]:tokens[i + 1][1]]
+            if nxt is None or not _RANGE_GAP_RE.fullmatch(gap):
+                break
+            number += '-' + nxt[0]
+            ordinal = ordinal or nxt[1]
+            i += 1
+        groups.append((first, i, number, ordinal))
+        i += 1
+    in_number = {j for first, last, _n, _o in groups
+                 for j in range(first, last + 1)}
+    claimed = set()
+    numbered = set()
+    for first, last, number, ordinal in groups:
+        qualifier = ''
+        before, after = first - 1, last + 1
+        if (before >= 0 and before not in in_number
+                and before not in claimed
+                and tokens[before][0].isalpha()
+                and tokens[before][0] not in _SCOPE_STOP):
+            qualifier = tokens[before][0]
+            claimed.add(before)
+        elif (ordinal and after < len(tokens) and after not in in_number
+                and tokens[after][0].isalpha()
+                and tokens[after][0] not in _SCOPE_STOP):
+            qualifier = tokens[after][0]
+            claimed.add(after)
+        numbered.add((_qualifier_of(qualifier) if qualifier else '', number))
+    items = set(numbered)
+    for j, (token, _s, _e) in enumerate(tokens):
+        if (token.isalpha() and j not in in_number and token not in _SCOPE_STOP
+                and (keep_qualifiers or j not in claimed)):
+            items.add(token)
+    return items
+
+
 def _tail_scope(sentence, at, stop, marks):
-    """What the sentence says after the new clock, as a set of words the row
-    itself would have to carry. Spaces, commas, "on", "this", "next",
-    "coming", the days already read, and the closing mark are nothing.
-    Anything else is a restriction ("for fifth graders only", "at the North
-    Campus"). None when the rest is neither nothing nor a word, so the
-    sentence is not a move statement."""
+    """What the sentence says after the new clock, as a set of items the row
+    itself would have to carry: plain words, and numbers with the word they
+    belong to ("Room 202", "Grade 5"), which count as one thing. Spaces,
+    commas, "on", "this", "next", "coming", the days already read, and the
+    closing mark are nothing. Anything else is a restriction ("for fifth
+    graders only", "at the North Campus"). None when the rest is neither
+    nothing nor readable items, so the sentence is not a move statement."""
     tail = list(sentence[at:stop])
     for start, end, _kind, _value in marks:
         for i in range(max(start, at), min(end, stop)):
@@ -1486,14 +1585,25 @@ def _tail_scope(sentence, at, stop, marks):
     tail = _WEEKDAY_FULL_RE.sub(' ', ''.join(tail))
     if not _PLAIN_TAIL_RE.sub('', tail):
         return frozenset()
-    words = {w for w in re.findall(r'[a-z]+', tail.lower())
-             if w not in _SCOPE_STOP}
-    return frozenset(words) if words else None
+    items = _scope_items(tail, keep_qualifiers=False)
+    return frozenset(items) if items else None
 
 
-def _row_words(row):
+def _row_items(row):
     text = f"{row.get('title') or ''} {row.get('location') or ''}"
-    return set(re.findall(r'[a-z]+', text.lower()))
+    return _scope_items(text, keep_qualifiers=True)
+
+
+def _scope_on_row(scope, row):
+    have = _row_items(row)
+    for item in scope:
+        if isinstance(item, tuple) and not item[0]:
+            if not any(isinstance(h, tuple) and h[1] == item[1]
+                       for h in have):
+                return False
+        elif item not in have:
+            return False
+    return True
 
 
 def _move_statements(row, emails, family_tz, deadline, event_day, cache=None):
@@ -1590,8 +1700,9 @@ def _same_name(a, b):
 
 def _move_applies(move, row, have, event_day, ctx):
     """The statement is about this row: every word it puts after the clock
-    is on the row, and it names one occurrence of the event."""
-    if not move['scope'] <= _row_words(row):
+    is on the row, every number with the word it belongs to ("Room 202") is
+    on the row too, and it names one occurrence of the event."""
+    if not _scope_on_row(move['scope'], row):
         return False
     return _names_one_occurrence(row, move, have, event_day, ctx)
 
