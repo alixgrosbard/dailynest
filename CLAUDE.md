@@ -882,10 +882,12 @@ still in Merge or Ship moves to Done, and an In progress / Build / Test /
 Review card nobody is on and nobody has touched for 14 days is parked. On
 the Roadmap it ticks `Done` on any row marked Shipped. Every move leaves a
 one-line note on the card. Judgement calls (a card waiting on the founder a
-month, a tool named on a card untouched for three weeks, a Roadmap project
-untouched for a month) are emailed once, never moved, and emailed again only
-when one really changes (a card that is just one day older stays quiet). An
-unreadable PR is left exactly as it is.
+month, a waiting card whose PR closed or merged, a Roadmap row ticked Done
+that is not Shipped or Killed) are emailed once, never moved, and emailed
+again only when one really changes (a card that is just one day older stays
+quiet). A tool named on a card untouched for three weeks is owner work: it is
+listed in the dry inventory only, never emailed. An unreadable PR is left
+exactly as it is.
 Read it at `/admin/board-tidy?key=$ADMIN_KEY` (dry: an inventory of
 everything open on both boards, not the next email); `&execute=1` runs it
 now and emails only what is new. Kill switch `BOARD_TIDY_ENABLED`
