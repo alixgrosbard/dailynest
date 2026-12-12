@@ -1294,6 +1294,8 @@ def test_a_carried_over_state_still_stops_a_second_run_today():
     with open(bt.state_path(), 'w') as fh:
         json.dump({'last_run_day': NOW.date().isoformat()}, fh)
     assert bt.run_scheduled(now=NOW)['skipped']
+    import app_state
+    assert app_state.get(bt.STATE_KEY) is not None
 
 
 def test_unreadable_state_reads_as_empty_and_bad_shapes_too(monkeypatch):
@@ -1308,6 +1310,163 @@ def test_unreadable_state_reads_as_empty_and_bad_shapes_too(monkeypatch):
 
     monkeypatch.setattr(app_state, 'get', boom)
     assert bt.read_state() == {}
+
+
+# ------------------------------------- can the saved state be trusted? ---
+
+def _full_state():
+    return {
+        'last_run_day': '2026-09-25', 'last_changed': 2, 'next_occurrence': 4,
+        'last_flags': 'abc', 'something_new': {'ignored': True},
+        'boards': {
+            'cards': {
+                'decisions': {
+                    'c1|waiting_long': {'since': '2026-09-01',
+                                        'status': 'reported', 'occ': 1},
+                    'c2|waiting_long': '2026-09-02',
+                },
+                'failure': {'category': 'not_shared', 'since': '2026-09-03',
+                            'status': 'reported'},
+            },
+            'roadmap': {'decisions': {}},
+        },
+        'receipts': [{'via': 'board-tidy:2026-09-24:abc', 'day': '2026-09-24',
+                      'status': 'new',
+                      'fixes': [{'board': 'cards', 'id': 'c7',
+                                 'name': 'Merged but stuck'}]}],
+    }
+
+
+@pytest.mark.parametrize('state', [
+    {},
+    {'last_run_day': '2026-09-25', 'last_changed': 0, 'last_flags': 'abc'},
+    _full_state(),
+])
+def test_a_usable_state_has_no_problem(state):
+    assert bt.state_problem(state) is None
+
+
+@pytest.mark.parametrize('state', [['a'], 'text', None, 5])
+def test_a_state_that_is_not_an_object_has_a_problem(state):
+    assert bt.state_problem(state) == 'state_not_object'
+
+
+@pytest.mark.parametrize('state', [
+    {'last_run_day': 5},
+    {'last_flags': ['x']},
+    {'next_occurrence': '4'},
+    {'next_occurrence': True},
+    {'next_occurrence': 1.5},
+    {'boards': []},
+    {'boards': {'cards': []}},
+    {'boards': {'cards': {'decisions': 5}}},
+    {'boards': {'cards': {'decisions': {'k': 5}}}},
+    {'boards': {'cards': {'decisions': {'k': None}}}},
+    {'boards': {'cards': {'decisions': {'k': {'status': 'bogus'}}}}},
+    {'boards': {'cards': {'decisions': {'k': {'status': 7}}}}},
+    {'boards': {'cards': {'failure': 'oops'}}},
+    {'receipts': {}},
+    {'receipts': ['x']},
+    {'receipts': [{'fixes': 'x'}]},
+])
+def test_a_state_with_a_wrong_typed_piece_has_a_problem(state):
+    assert bt.state_problem(state) == 'state_invalid_shape'
+
+
+def test_a_decision_entry_without_a_status_is_fine():
+    state = {'boards': {'cards': {'decisions': {'k': {'since': 'x'}}}}}
+    assert bt.state_problem(state) is None
+
+
+def _put_raw(raw):
+    import app_state
+    app_state.set(bt.STATE_KEY, raw)
+
+
+def _unreadable_read(monkeypatch):
+    from database import Database
+
+    def boom(self, *a, **k):
+        raise RuntimeError('database is locked')
+
+    monkeypatch.setattr(Database, 'get_app_state', boom)
+
+
+def test_load_state_on_an_empty_table_with_no_file_is_a_first_run():
+    import app_state
+    assert bt.load_state() == ({}, None)
+    assert app_state.get(bt.STATE_KEY) is None
+
+
+def test_load_state_returns_a_saved_state():
+    saved_state = _full_state()
+    bt.write_state(saved_state)
+    assert bt.load_state() == (saved_state, None)
+
+
+def test_load_state_says_so_when_the_read_fails(monkeypatch):
+    _unreadable_read(monkeypatch)
+    assert bt.load_state() == (None, 'state_read_failed')
+    assert bt.read_state() == {}
+
+
+@pytest.mark.parametrize('raw, code', [
+    ('{ not json', 'state_not_json'),
+    ('["a list"]', 'state_not_object'),
+    (json.dumps({'boards': []}), 'state_invalid_shape'),
+])
+def test_load_state_names_a_saved_value_it_cannot_use(raw, code):
+    _put_raw(raw)
+    assert bt.load_state() == (None, code)
+    assert bt.read_state() == {}
+
+
+def test_load_state_carries_a_usable_old_file_across_once():
+    import app_state
+    _write_legacy_file(last_run_day='2026-09-25', last_flags='old')
+    assert bt.load_state() == (
+        {'last_run_day': '2026-09-25', 'last_flags': 'old'}, None)
+    assert app_state.get(bt.STATE_KEY) is not None
+    bt.write_state({'last_run_day': '2026-09-26'})
+    assert bt.load_state() == ({'last_run_day': '2026-09-26'}, None)
+
+
+@pytest.mark.parametrize('content', ['{ not json', '["a list"]',
+                                     '{"boards": []}'])
+def test_load_state_refuses_an_old_file_it_cannot_use(content):
+    import app_state
+    with open(bt.state_path(), 'w', encoding='utf-8') as fh:
+        fh.write(content)
+    assert bt.load_state() == (None, 'legacy_file_invalid')
+    assert app_state.get(bt.STATE_KEY) is None
+    with open(bt.state_path(), encoding='utf-8') as fh:
+        assert fh.read() == content
+    assert bt.read_state() == {}
+
+
+def test_load_state_says_so_when_the_old_file_cannot_be_carried(monkeypatch):
+    from database import Database
+
+    def boom(self, *a, **k):
+        raise RuntimeError('database is locked')
+
+    _write_legacy_file(last_run_day='2026-09-25')
+    monkeypatch.setattr(Database, 'set_app_state', boom)
+    assert bt.load_state() == (None, 'legacy_carry_failed')
+    assert bt.read_state() == {}
+
+
+def test_a_database_row_wins_over_an_old_file():
+    _write_legacy_file(last_flags='old')
+    bt.write_state({'last_run_day': '2026-09-26'})
+    assert bt.load_state() == ({'last_run_day': '2026-09-26'}, None)
+
+
+def test_a_bad_old_file_is_ignored_when_the_database_has_a_state():
+    with open(bt.state_path(), 'w', encoding='utf-8') as fh:
+        fh.write('{ not json')
+    bt.write_state({'last_run_day': '2026-09-26'})
+    assert bt.load_state() == ({'last_run_day': '2026-09-26'}, None)
 
 
 def test_state_that_cannot_be_saved_is_reported_not_raised(monkeypatch):

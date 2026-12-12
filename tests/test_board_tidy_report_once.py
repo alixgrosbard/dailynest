@@ -1286,3 +1286,204 @@ def test_an_unknown_email_the_outbox_gave_up_on_is_held_and_not_rebuilt(
     assert len({c['idempotency_key'] for c in provider.calls}) == 1
     assert status_of('cards', 'c1|waiting_long') == 'held'
     assert len(edits_to(client, 'c7')) == 1
+
+
+# ------------------------- a memory that cannot be read is not an empty one ---
+# `read_state` used to answer {} for "nothing saved", "could not read" and
+# "saved but unusable" alike, so one failed read turned a full history into an
+# empty one: a told decision became news again, the email went out twice, and
+# the real history was overwritten with the guess. The nightly run now tells
+# those apart and, when it cannot trust its memory, changes nothing that night.
+
+def raw_state():
+    import app_state
+    return app_state.get(bt.STATE_KEY)
+
+
+@pytest.fixture
+def state_unreadable(monkeypatch):
+    """A context manager: inside it only the saved-state READ fails. Writes and
+    the outbox keep working, as when the database recovers before a send."""
+    from database import Database
+
+    def locked(self, *args, **kwargs):
+        raise RuntimeError('database is locked')
+
+    def make():
+        ctx = monkeypatch.context()
+        patch = ctx.__enter__()
+        patch.setattr(Database, 'get_app_state', locked)
+        return ctx
+
+    class Unreadable:
+        def __enter__(self):
+            self.ctx = make()
+            return self
+
+        def __exit__(self, *exc):
+            return self.ctx.__exit__(*exc)
+
+    return Unreadable
+
+
+def test_a_reported_decision_survives_a_failed_read_of_the_state(
+        client, provider, github, state_unreadable):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    assert run(0)['emailed'] is True
+    assert len(provider.calls) == 1
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    before = raw_state()
+
+    both_waiting_and_fixable(client)
+    with state_unreadable():
+        skipped = run(1)
+    assert skipped['ok'] is False
+    assert skipped['state_problem'] == 'state_read_failed'
+    assert not skipped.get('emailed')
+    assert len(provider.calls) == 1
+    assert edits_to(client, 'c7') == []
+    assert raw_state() == before
+
+    third = run(2)
+    assert third['emailed'] is True
+    assert len(provider.calls) == 2
+    assert provider.calls[1]['subject'] == (
+        '[DailyNest] Board tidy: fixed 1, 0 for you')
+    body = provider.calls[1]['text_body']
+    assert 'Merged but stuck' in body
+    assert 'Stale waiting card' not in body
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert len(edits_to(client, 'c7')) == 1
+
+    run(3)
+    assert len(provider.calls) == 2 and len(edits_to(client, 'c7')) == 1
+
+
+def test_a_pending_key_survives_a_failed_read_and_is_asked_after_it(
+        client, provider, github, monkeypatch, state_unreadable):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    provider.mode = 'down'
+    first = run(0)
+    key = first['outbox']['incident_key']
+    assert status_of('cards', 'c1|waiting_long') == 'pending'
+
+    provider.mode = 'ok'
+    assert retry(hours_after_night_zero=1)['submitted'] == 1
+    assert len(provider.calls) == 2
+    before = raw_state()
+
+    asked = []
+    real = bt.stored_outcome
+
+    def recorder(incident_key, *args, **kwargs):
+        asked.append(incident_key)
+        return real(incident_key, *args, **kwargs)
+
+    monkeypatch.setattr(bt, 'stored_outcome', recorder)
+
+    with state_unreadable():
+        skipped = run(1)
+    assert skipped['ok'] is False
+    assert skipped['state_problem'] == 'state_read_failed'
+    assert raw_state() == before
+    assert len(provider.calls) == 2
+    assert asked == []
+
+    run(2)
+    assert asked == [key]
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+    assert len(provider.calls) == 2
+    assert len({c['idempotency_key'] for c in provider.calls}) == 1
+
+    run(3)
+    assert asked == [key]
+    assert len(provider.calls) == 2
+
+
+def test_a_skipped_night_logs_only_a_code(
+        client, provider, github, state_unreadable, capsys):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    capsys.readouterr()
+    with state_unreadable():
+        skipped = run(1)
+    out = capsys.readouterr().out
+    assert 'state_read_failed' in out and 'SKIPPED' in out
+    for text in ('Stale waiting card', 'waiting on you', 'database is locked'):
+        assert text not in out
+    assert 'database is locked' not in skipped['reason']
+    assert 'Stale waiting card' not in skipped['reason']
+
+
+def test_a_skipped_night_does_not_use_up_the_day(
+        client, provider, github, state_unreadable):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    with state_unreadable():
+        assert run(1)['ok'] is False
+    again = run(1)
+    assert not again.get('skipped')
+    assert again['ok'] is True
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize('raw, code', [
+    ('{ not json', 'state_not_json'),
+    ('["a list"]', 'state_not_object'),
+    (json.dumps({'boards': []}), 'state_invalid_shape'),
+    (json.dumps({'boards': {'cards': {'decisions': 5}}}),
+     'state_invalid_shape'),
+    (json.dumps({'receipts': {}}), 'state_invalid_shape'),
+    (json.dumps({'last_run_day': 5}), 'state_invalid_shape'),
+])
+def test_a_saved_state_that_is_not_usable_changes_nothing(
+        client, provider, github, raw, code):
+    import app_state
+    both_waiting_and_fixable(client)
+    app_state.set(bt.STATE_KEY, raw)
+
+    result = run(0)
+    assert result['ok'] is False
+    assert result['state_problem'] == code
+    assert provider.calls == []
+    assert client.updates == []
+    assert raw_state() == raw
+
+    bt.write_state({})
+    again = run(0)
+    assert again['ok'] is True and again['emailed'] is True
+    assert len(provider.calls) == 1
+
+
+def test_a_corrupt_old_state_file_with_an_empty_table_changes_nothing(
+        client, provider, github):
+    both_waiting_and_fixable(client)
+    with open(bt.state_path(), 'w', encoding='utf-8') as fh:
+        fh.write('{ not json')
+
+    result = run(0)
+    assert result['ok'] is False
+    assert result['state_problem'] == 'legacy_file_invalid'
+    assert provider.calls == [] and client.updates == []
+    assert raw_state() is None
+    with open(bt.state_path(), encoding='utf-8') as fh:
+        assert fh.read() == '{ not json'
+
+
+def test_the_first_run_with_nothing_saved_anywhere_still_runs(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    assert raw_state() is None and not os.path.exists(bt.state_path())
+    result = run(0)
+    assert result['ok'] is True and result['emailed'] is True
+    assert len(provider.calls) == 1
+    assert raw_state() is not None
+    assert status_of('cards', 'c1|waiting_long') == 'reported'
+
+
+def test_a_usable_old_state_file_is_carried_across_and_honoured(
+        client, provider, github):
+    client.boards[bt.CURSOR_TASKS_DB] = [waiting_card()]
+    with open(bt.state_path(), 'w', encoding='utf-8') as fh:
+        json.dump({'last_run_day': NOW.date().isoformat()}, fh)
+    assert run(0)['skipped']
+    assert raw_state() is not None
+    assert provider.calls == []
