@@ -76,16 +76,20 @@ the next email (the Notion edit is never made twice; the receipt is only a
 record); one the outbox queued stays pending; one it gave up on is held,
 and a held receipt is dropped after 30 days so the list cannot grow.
 An email the outbox only queued stays "pending" and the outbox retry job
-owns it; the next night asks the outbox what became of it. An email the
-outbox gave up on is held for a person and is never resent by the job;
-there is no in-app action that resends or clears a held item. The first
-nights after the format change match what is open against the old-format
-emails instead of sending it all again: each board is matched against the
-newest old email that actually read that board (an email that said it could
-not read a board proves nothing about it), and look-alikes are held for
-review. Each board's decisions and read failure are remembered separately,
-a board that could not be read keeps its remembered list, and resolved
-decisions are forgotten after a successful read even with no email.
+owns it; the next night asks the outbox what became of it. The job tells
+"the outbox has no such row" from "the outbox could not be read"; when it
+cannot find out what became of an email it keeps that email's key as pending
+for the decisions and the fixes in it, and asks again on the next pass before
+building anything new. An email the outbox gave up on is held for a person
+and is never resent by the job; there is no in-app action that resends or
+clears a held item. The first nights after the format change match what is
+open against the old-format emails instead of sending it all again: each
+board is matched against the newest old email that actually read that board
+(an email that said it could not read a board proves nothing about it), and
+look-alikes are held for review. Each board's decisions and read failure
+are remembered separately, a board that could not be read keeps its
+remembered list, and resolved decisions are forgotten after a successful
+read even with no email.
 
 Kill switch `BOARD_TIDY_ENABLED` (unset = ON). `/admin/board-tidy` is a
 read-only inventory of everything open (not the next email), including the
@@ -601,6 +605,7 @@ BOARDS = (('cards', 'Cursor Tasks'), ('roadmap', 'the Roadmap'))
 NEW, PENDING, REPORTED, HELD = 'new', 'pending', 'reported', 'held'
 STATUSES = (NEW, PENDING, REPORTED, HELD)
 TOLD = (PENDING, REPORTED, HELD)
+UNKNOWN = 'outcome_unknown'
 
 
 def _as_dict(value):
@@ -706,7 +711,7 @@ def _saved_receipts(state):
         receipt = {'via': str(item.get('via') or ''),
                    'day': str(item.get('day') or ''),
                    'status': item['status'], 'fixes': fixes}
-        if item['status'] == HELD and item.get('reason'):
+        if item['status'] in (PENDING, HELD) and item.get('reason'):
             receipt['reason'] = str(item['reason'])
         out.append(receipt)
     return out
@@ -859,7 +864,7 @@ def remember_receipts(plan, status, via, today, reason=None):
     if status != REPORTED and plan['fix_records']:
         receipt = {'via': via, 'day': today, 'status': status,
                    'fixes': copy.deepcopy(plan['fix_records'])}
-        if status == HELD and reason:
+        if reason:
             receipt['reason'] = reason
         out.append(receipt)
     return out
@@ -882,6 +887,8 @@ def remember(plan, status, via=None, reason=None):
             target['via'] = via
         if reason:
             target['reason'] = reason
+        else:
+            target.pop('reason', None)
     return boards
 
 
@@ -1001,14 +1008,16 @@ def retry_deadline(row):
 
 def stored_outcome(incident_key, now, db=None):
     """What the founder outbox says became of one report: 'sent', 'pending',
-    'needs_attention' or 'missing'. None when the outbox could not be
-    asked."""
+    'needs_attention' or 'missing'. 'missing' means the ledger WAS read and
+    has no such row; the outbox stores the row before it ever calls the
+    provider, so no row means no email went out. None means the ledger could
+    not be read (any exception): unknown, never "missing"."""
     try:
         import founder_ops
         if db is None:
             from database import Database
             db = Database()
-        row = founder_ops.get_founder_alert(db, incident_key, kind='report')
+        row = founder_ops.read_founder_alert(db, incident_key, kind='report')
         if not row:
             return 'missing'
         status = row.get('send_status') or ''
@@ -1027,18 +1036,28 @@ def stored_outcome(incident_key, now, db=None):
 
 
 def delivery_status(outcome, via, now):
-    """The status to remember for an email, from what the outbox said or,
-    when it said nothing usable, from the row it may still have stored."""
+    """(status, reason) to remember for an email, from what the outbox said
+    or, when it said nothing usable, from the row it may still have stored.
+    When the outbox cannot be asked, nobody knows what became of the email:
+    it stays pending under its key with the reason `UNKNOWN`, and is asked
+    about again before anything is rebuilt."""
     if isinstance(outcome, dict) and outcome.get('durable'):
-        said = {'submitted': REPORTED, 'queued': PENDING,
-                'needs_attention': HELD}.get(outcome.get('status'))
+        said = {'submitted': (REPORTED, None), 'queued': (PENDING, None),
+                'needs_attention': (HELD, 'outbox_needs_attention')
+                }.get(outcome.get('status'))
         if said:
             return said
-    return {'sent': REPORTED, 'pending': PENDING,
-            'needs_attention': HELD}.get(stored_outcome(via, now), NEW)
+    stored = stored_outcome(via, now)
+    if stored is None:
+        return PENDING, UNKNOWN
+    return {'sent': (REPORTED, None), 'pending': (PENDING, None),
+            'needs_attention': (HELD, 'outbox_needs_attention'),
+            'missing': (NEW, None)}.get(stored, (PENDING, UNKNOWN))
 
 
-def _outbox_name(status):
+def _outbox_name(status, reason=None):
+    if status == PENDING and reason == UNKNOWN:
+        return 'unknown'
     return {REPORTED: 'submitted', PENDING: 'queued',
             HELD: 'needs_attention'}.get(status, 'not_taken')
 
@@ -1060,14 +1079,24 @@ def settle_pending(state, lookup):
         via = entry.get('via')
         if entry['status'] != PENDING or not via:
             return
+        unknown = entry.get('reason') == UNKNOWN
         outcome = answer(via)
         if outcome == 'sent':
             entry['status'] = REPORTED
-        elif outcome in ('needs_attention', 'missing'):
+            entry.pop('reason', None)
+        elif outcome == 'needs_attention':
             entry['status'] = HELD
-            entry['reason'] = ('outbox_needs_attention'
-                               if outcome == 'needs_attention'
-                               else 'outbox_row_missing')
+            entry['reason'] = 'outbox_needs_attention'
+        elif outcome == 'missing':
+            if unknown:
+                entry['status'] = NEW
+                entry.pop('reason', None)
+                entry.pop('via', None)
+            else:
+                entry['status'] = HELD
+                entry['reason'] = 'outbox_row_missing'
+        elif outcome == 'pending' and unknown:
+            entry.pop('reason', None)
 
     for part, _board in BOARDS:
         if part not in boards:
@@ -1105,6 +1134,8 @@ def waiting_lists(state):
                 row['reason'] = entry.get('reason')
                 held.append(row)
             else:
+                if entry.get('reason'):
+                    row['reason'] = entry['reason']
                 pending.append(row)
     for receipt in _saved_receipts(state):
         if receipt['status'] not in (PENDING, HELD):
@@ -1117,6 +1148,8 @@ def waiting_lists(state):
                 row['reason'] = receipt.get('reason')
                 held.append(row)
             else:
+                if receipt.get('reason'):
+                    row['reason'] = receipt['reason']
                 pending.append(row)
     return pending, held
 
@@ -1449,7 +1482,7 @@ def run_scheduled(force=False, now=None):
           + ('' if result['ok'] else f", INCOMPLETE: {result['reason']}"))
 
     email = build_email(result, plan)
-    status, via = NEW, None
+    status, via, reason = NEW, None, None
     if email:
         via = report_incident_key(today, email, plan['identities'])
         outcome = None
@@ -1459,18 +1492,18 @@ def run_scheduled(force=False, now=None):
                                        incident_key=via, now=now)
         except Exception as e:  # noqa: BLE001
             print(f'[board-tidy] email failed (non-fatal): {e}')
-        status = delivery_status(outcome, via, now)
+        status, reason = delivery_status(outcome, via, now)
         if status == NEW:
             print('[board-tidy] the outbox did not take the email; it goes '
                   'out with the next one')
-    boards = remember(plan, status, via,
-                      reason='outbox_needs_attention' if status == HELD
-                      else None)
+        elif reason == UNKNOWN:
+            print('[board-tidy] could not confirm what the outbox did with '
+                  'the email; keeping its key and checking again before '
+                  'anything is rebuilt')
+    boards = remember(plan, status, via, reason=reason)
     new_state = dict(state, last_run_day=today, last_changed=n_changed,
                      boards=boards, next_occurrence=plan['next_occurrence'])
-    receipts = remember_receipts(
-        plan, status, via, today,
-        reason='outbox_needs_attention' if status == HELD else None)
+    receipts = remember_receipts(plan, status, via, today, reason=reason)
     if receipts:
         new_state['receipts'] = receipts
     else:
@@ -1481,7 +1514,8 @@ def run_scheduled(force=False, now=None):
 
     pending, held = waiting_lists(new_state)
     result.update(emailed=(status == REPORTED),
-                  outbox={'status': _outbox_name(status) if email else None,
+                  outbox={'status': (_outbox_name(status, reason)
+                                     if email else None),
                           'incident_key': via},
                   pending=pending, held=held)
     if migration is not None:
