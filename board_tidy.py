@@ -69,6 +69,10 @@ call, no Gmail -- so it costs seconds. It emails the founder only when it
 fixed a card, when a decision or a failed save is new or has really changed
 (a different linked PR or status; never just one day older or a renamed
 card), or when a board is newly unreadable. Each decision is told once.
+The nightly run reads and checks its saved state before it edits anything;
+when the state cannot be read or is not usable it changes nothing that night
+(no edits, no email, state left as it was) and logs a reason code, and
+"nothing saved yet" is the only thing treated as a first run.
 A fix is an event, not a state: once made, nothing on the board says it
 still has to be told. So a fix is kept as a receipt until an email that
 reports it is confirmed. A fix report the outbox did not take goes out with
@@ -1411,17 +1415,101 @@ def state_path():
 STATE_KEY = 'state:board_tidy'
 
 
-def read_state(path=None):
-    """The nightly state, or {} when there is none or it cannot be read.
-    A file written before the state moved into the database is carried
-    across the first time this runs (`path` names that file)."""
+def state_problem(state):
+    """Why a saved state cannot be trusted, as a safe code, or None when it
+    can. A piece of the wrong type would be read as "nothing remembered"
+    further down, which is how a history gets lost quietly."""
+    if not isinstance(state, dict):
+        return 'state_not_object'
+    bad = 'state_invalid_shape'
+    if 'last_run_day' in state and not isinstance(state['last_run_day'], str):
+        return bad
+    if 'last_flags' in state and not isinstance(state['last_flags'], str):
+        return bad
+    if 'next_occurrence' in state and not _is_int(state['next_occurrence']):
+        return bad
+    if 'boards' in state:
+        boards = state['boards']
+        if not isinstance(boards, dict):
+            return bad
+        for board in boards.values():
+            if not isinstance(board, dict):
+                return bad
+            if 'decisions' in board:
+                decisions = board['decisions']
+                if not isinstance(decisions, dict):
+                    return bad
+                for entry in decisions.values():
+                    if not isinstance(entry, (dict, str)):
+                        return bad
+                    if (isinstance(entry, dict) and 'status' in entry
+                            and (not isinstance(entry['status'], str)
+                                 or entry['status'] not in STATUSES)):
+                        return bad
+            if 'failure' in board and not isinstance(board['failure'], dict):
+                return bad
+    if 'receipts' in state:
+        receipts = state['receipts']
+        if not isinstance(receipts, list):
+            return bad
+        for item in receipts:
+            if not isinstance(item, dict):
+                return bad
+            if 'fixes' in item and not isinstance(item['fixes'], list):
+                return bad
+    return None
+
+
+def load_state(path=None):
+    """The saved state for the nightly run, and whether it can be trusted:
+    (state, None), or (None, code).
+
+    Three different things used to look the same. Nothing saved (and no old
+    file) is a first run: ({}, None). A read that failed, or a saved value
+    that is not a usable state, is NOT an empty history: (None, code), and
+    the run must change nothing. An old on-disk file is still carried into
+    the database, exactly once, when there is no row yet and the file holds
+    a usable state. A code is a fixed word, never saved content or error
+    text."""
     try:
         import app_state
-        app_state.migrate_legacy_json_file(STATE_KEY, path or state_path())
-        got = app_state.get_json(STATE_KEY, {})
-        return got if isinstance(got, dict) else {}
+        raw = app_state.get(STATE_KEY)
     except Exception:  # noqa: BLE001
-        return {}
+        return None, 'state_read_failed'
+    if raw is None:
+        legacy = path or state_path()
+        if not os.path.exists(legacy):
+            return {}, None
+        try:
+            with open(legacy, encoding='utf-8') as f:
+                obj = json.load(f)
+        except Exception:  # noqa: BLE001
+            return None, 'legacy_file_invalid'
+        if state_problem(obj) is not None:
+            return None, 'legacy_file_invalid'
+        try:
+            app_state.set_json(STATE_KEY, obj)
+        except Exception:  # noqa: BLE001
+            return None, 'legacy_carry_failed'
+        return obj, None
+    try:
+        obj = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None, 'state_not_json'
+    problem = state_problem(obj)
+    if problem:
+        return None, problem
+    return obj, None
+
+
+def read_state(path=None):
+    """The nightly state, or {} when there is none or it cannot be used. For
+    tools and tests: the nightly run uses `load_state`, because {} here can
+    also mean "could not tell". A file written before the state moved into
+    the database is carried across the first time this runs (`path` names
+    that file)."""
+    state, _ = load_state(path)
+    return state if state is not None else {}
 
 
 def peek_state(path=None):
@@ -1456,7 +1544,17 @@ def run_scheduled(force=False, now=None):
         return {'skipped': True, 'why': 'BOARD_TIDY_ENABLED is off'}
     now = now or datetime.now(timezone.utc)
     today = now.date().isoformat()
-    state = read_state()
+    state, problem = load_state()
+    if problem:
+        # An unreadable or unusable memory is not an empty one. Guessing
+        # would re-send what was already told and then save the guess over
+        # the real history, so nothing is edited, sent or saved tonight.
+        print(f'[board-tidy] {today}: SKIPPED, the saved state could not be '
+              f'trusted ({problem}); no edits, no email, state left as it '
+              'was')
+        return {'ok': False,
+                'reason': f'saved state could not be trusted: {problem}',
+                'state_problem': problem}
     if state.get('last_run_day') == today and not force:
         return {'skipped': True, 'why': f'already tidied {today}'}
 
