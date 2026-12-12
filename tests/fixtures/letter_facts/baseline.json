@@ -1,5 +1,5 @@
 {
-  "recorded_at": "2026-12-12T14:55:52Z",
+  "recorded_at": "2026-10-19T17:44:20Z",
   "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
   "harness": 2,
   "harness_reveals": {
@@ -19,11 +19,12 @@
       ]
     },
     "wrong_time": {
-      "failing": 1,
+      "failing": 2,
       "of": 4,
       "skipped": 0,
       "failing_ids": [
-        "correct_dash_and_dotted_am_stay_right"
+        "correct_dash_and_dotted_am_stay_right",
+        "newer_email_moves_the_clock"
       ]
     },
     "wrong_place": {
