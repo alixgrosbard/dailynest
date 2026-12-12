@@ -47451,7 +47451,8 @@ _KNOWN_FLAGS = (
     # SAME EVENT REPAIR (default OFF). When a row's quote is found in
     # several emails, a copy of one email (re-sent, or forwarded whole with
     # nothing new) no longer costs the row its See email link. OFF =
-    # byte-identical. SUNSET: retire (make unconditional, delete the switch)
+    # byte-identical. It also gates the moved-time repair in stated_time.py.
+    # SUNSET: retire (make unconditional, delete the switch)
     # after two clean weeks ON with letters graded off delivered Resend HTML
     # and no wrong link or wrong time traced to it; delete the code instead
     # if Alix decides against it.

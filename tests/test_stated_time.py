@@ -986,7 +986,7 @@ class _DB:
 def test_the_letter_check_sees_only_this_call(monkeypatch):
     seen = {}
 
-    def fake(parsed, emails, family_timezone=None, **_kw):
+    def fake(parsed, emails, family_timezone=None):
         seen['ids'] = [e.get('id') for e in emails]
         seen['tz'] = family_timezone
         parsed['events'][0]['time'] = '10:00 a.m.'
@@ -1406,6 +1406,20 @@ def test_the_same_move_from_another_sender_domain_leaves_the_row_alone():
     assert row['time'] == '10:00 AM'
 
 
+def test_another_address_on_the_same_domain_does_not_vouch_for_the_old_time():
+    office = 'School Office <office@hillcrest-elem.example>'
+    emails = [_bulletin(), _correction(MOVE_WORDS, sender=office)]
+    assert _repair_moves(_festival(), emails)['time'] == '10:00 AM'
+    emails = [_bulletin(office), _correction(MOVE_WORDS, sender=office)]
+    assert _repair_moves(_festival(), emails)['time'] == '11:00 AM'
+
+
+def test_the_same_address_in_another_case_is_the_same_address():
+    shouting = 'PTO <PTO@Hillcrest-Elem.example>'
+    emails = [_bulletin(), _correction(MOVE_WORDS, sender=shouting)]
+    assert _repair_moves(_festival(), emails)['time'] == '11:00 AM'
+
+
 def test_a_move_with_no_readable_sender_leaves_the_row_alone():
     words = 'The Fall Festival has moved to 11:00 AM.'
     unsigned = _email(words, 'Fall Festival update', CORRECTION_SENT,
@@ -1626,11 +1640,18 @@ def test_a_twin_on_another_day_or_at_another_time_or_with_an_end_stays():
     other_day = _festival('PTO Fall Festival', date='2026-10-31')
     other_time = _festival('PTO Fall Festival', time='1:00 PM')
     ended = _festival('PTO Fall Festival', end_time='12:00')
-    for twin, expect in ((other_day, '10:00 AM'), (other_time, '1:00 PM'),
-                         (ended, '10:00 AM')):
+    for twin, expect in ((other_day, '10:00 AM'), (ended, '10:00 AM')):
         rows = _twins(_festival('Fall Festival'), twin, emails,
                       same_fact=lambda a, b: True)
         assert [r['time'] for r in rows] == ['11:00 AM', expect]
+
+
+def test_a_same_named_row_at_another_time_that_day_is_a_second_session():
+    emails = [_bulletin(), _correction(MOVE_FESTIVAL + SIGNED)]
+    other_time = _festival('PTO Fall Festival', time='1:00 PM')
+    rows = _twins(_festival('Fall Festival'), other_time, emails,
+                  same_fact=lambda a, b: True)
+    assert [r['time'] for r in rows] == ['10:00 AM', '1:00 PM']
 
 
 def test_a_twin_from_another_mailbox_stays():
@@ -1673,6 +1694,8 @@ def _forward_block(from_line, sentence, block_date='Mon, Oct 12, 2026 at 8:00 AM
     pytest.param('From: Hillcrest PTO', '10:00 AM', id='from-line-has-no-address'),
     pytest.param('From: Someone <someone@elsewhere.example>', '10:00 AM',
                  id='block-from-is-another-domain'),
+    pytest.param('From: Office <office@hillcrest-elem.example>', '10:00 AM',
+                 id='block-from-is-another-address-on-the-same-domain'),
 ])
 def test_an_old_time_known_only_from_a_forward_counts_for_the_blocks_own_sender(
         from_line, ends):
@@ -1713,3 +1736,307 @@ def test_a_forwarded_copy_of_the_correction_is_the_blocks_senders_words(
         sent='Fri, 16 Oct 2026 18:00:00 -0400')
     got = _repair_moves(_festival(), [_bulletin(), forward])
     assert got['time'] == ends
+
+
+# ------------------------------------------------ a move names one occurrence
+
+LATER_BULLETIN = 'The Fall Festival is Saturday, October 31 at 10:00 AM on the back field.'
+
+
+def _later_bulletin():
+    return _from_school(
+        _email(LATER_BULLETIN, 'Hillcrest Weekly Bulletin',
+               BULLETIN_SENT, gmail_id='msg-0'), PTO)
+
+
+def _two_festival_days(order=(0, 1)):
+    rows = [_festival(date='2026-10-24'), _festival(date='2026-10-31')]
+    return [rows[i] for i in order]
+
+
+def _repair_all(rows, emails, **kw):
+    parsed = st.repair_stated_times(
+        {'events': rows}, emails, family_timezone='America/New_York',
+        parent_fixed_ids=set(), **kw)
+    return [r['time'] for r in parsed['events']]
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_an_undated_move_for_an_event_held_on_two_days_moves_neither(order):
+    emails = [_bulletin(), _later_bulletin(), _correction(MOVE_WORDS)]
+    assert _repair_all(_two_festival_days(order), emails) == ['10:00 AM'] * 2
+    assert _repair_all([_festival()], [_bulletin(), _correction(MOVE_WORDS)]) == [
+        '11:00 AM']
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_a_dated_move_moves_only_the_day_it_names(order):
+    emails = [_bulletin(), _later_bulletin(), _correction(MOVE_FESTIVAL)]
+    rows = _two_festival_days(order)
+    got = dict(zip([r['date'] for r in rows], _repair_all(rows, emails)))
+    assert got == {'2026-10-24': '11:00 AM', '2026-10-31': '10:00 AM'}
+
+
+def test_an_undated_move_stops_when_an_email_puts_the_name_on_another_day():
+    elsewhere = _from_school(
+        _email('Volunteers are needed for the Fall Festival on Saturday, '
+               'October 31.', 'Volunteer call', BULLETIN_SENT, gmail_id='msg-5'),
+        PTO)
+    emails = [_bulletin(), elsewhere, _correction(MOVE_WORDS)]
+    assert _repair_moves(_festival(), emails)['time'] == '10:00 AM'
+    dated = [_bulletin(), elsewhere, _correction(MOVE_FESTIVAL)]
+    assert _repair_moves(_festival(), dated)['time'] == '11:00 AM'
+
+
+def test_a_second_session_the_same_day_blocks_even_a_dated_move():
+    emails = [_bulletin(), _correction(MOVE_FESTIVAL)]
+    second = _festival(time='1:00 PM')
+    assert _repair_all([_festival(), second], emails) == ['10:00 AM', '1:00 PM']
+    assert _repair_all([_festival()], emails) == ['11:00 AM']
+
+
+def test_a_same_named_row_on_another_day_blocks_an_undated_move():
+    emails = [_bulletin(), _correction(MOVE_WORDS)]
+    other = _festival('PTO Fall Festival', date='2026-10-31')
+    assert _repair_all([_festival(), other], emails) == ['10:00 AM', '10:00 AM']
+    dated = [_bulletin(), _correction(MOVE_FESTIVAL)]
+    assert _repair_all([_festival(), other], dated) == ['11:00 AM', '10:00 AM']
+
+
+def test_a_row_with_the_same_name_twice_on_one_day_and_one_clock_still_moves():
+    emails = [_bulletin(), _correction(MOVE_WORDS)]
+    assert _repair_all([_festival(), _festival()], emails) == ['11:00 AM'] * 2
+
+
+# ------------------------------- the writer's own row for the correction
+
+REMINDER_SENT = 'Wed, 14 Oct 2026 09:00:00 -0400'
+OLDER_SENT = 'Sun, 11 Oct 2026 09:00:00 -0400'
+
+
+def _row_from(gmail_id, time='11:00 AM'):
+    row = _festival(time=time)
+    if gmail_id is None:
+        row.pop('gmail_id')
+        row['source_subject'] = 'Something unrelated'
+    else:
+        row['gmail_id'] = gmail_id
+    return row
+
+
+def _moved_with_other_row(other, extra_emails=(), order=(0, 1)):
+    rows = [_festival(), other]
+    rows = [rows[i] for i in order]
+    emails = [_bulletin(), _correction(MOVE_WORDS), *extra_emails]
+    got = _repair_all(rows, emails)
+    return got[order.index(0)]
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_the_writers_own_row_for_the_correction_is_not_another_session(order):
+    other = _row_from('msg-2')
+    assert _moved_with_other_row(other, order=order) == '11:00 AM'
+
+
+def test_a_session_already_at_the_new_time_before_the_move_still_blocks():
+    older = _from_school(
+        _email('The Fall Festival is Saturday, October 24 at 11:00 AM.',
+               'Fall Festival crafts', OLDER_SENT, gmail_id='msg-0'), PTO)
+    other = _row_from('msg-0')
+    assert _moved_with_other_row(other, [older]) == '10:00 AM'
+
+
+def test_a_row_citing_a_reminder_received_after_the_move_is_not_a_session():
+    reminder = _from_school(
+        _email('Reminder: the Fall Festival is Saturday, October 24 at 11:00 AM.',
+               'Fall Festival reminder', REMINDER_SENT, gmail_id='msg-3'), PTO)
+    other = _row_from('msg-3')
+    assert _moved_with_other_row(other, [reminder]) == '11:00 AM'
+
+
+def test_a_row_citing_nothing_at_the_new_time_still_blocks():
+    assert _moved_with_other_row(_row_from(None)) == '10:00 AM'
+
+
+def test_a_row_citing_an_email_outside_the_pool_still_blocks():
+    assert _moved_with_other_row(_row_from('msg-elsewhere')) == '10:00 AM'
+
+
+def test_another_clock_citing_the_move_email_is_still_another_session():
+    assert _moved_with_other_row(_row_from('msg-2', time='1:00 PM')) == '10:00 AM'
+
+
+# ---------------------------------------- what the sentence says after the clock
+
+@pytest.mark.parametrize('words, location, ends', [
+    pytest.param('The Fall Festival has moved to 11:00 AM for fifth graders only.',
+                 'Track', '10:00 AM', id='a grade the row does not say'),
+    pytest.param('The Fall Festival has moved to 11:00 AM at the North Campus.',
+                 'Track', '10:00 AM', id='a campus the row is not at'),
+    pytest.param('The Fall Festival has moved to 11:00 AM at the North Campus.',
+                 'North Campus', '11:00 AM', id='a campus the row is at'),
+    pytest.param('The Fall Festival has moved to 11:00 AM only.',
+                 'Track', '10:00 AM', id='only, with nothing it limits'),
+    pytest.param('The Fall Festival has moved to 11:00 AM in the gym.',
+                 'Track', '10:00 AM', id='a place after the clock'),
+    pytest.param('The Fall Festival has moved to 11:00 AM instead of noon.',
+                 'Track', '10:00 AM', id='instead of something'),
+    pytest.param('The Fall Festival has moved to 11:00 AM on Saturday, October 24.',
+                 'Track', '11:00 AM', id='the row own day after the clock'),
+    pytest.param('"The Fall Festival has moved to 11:00 AM!"',
+                 'Track', '11:00 AM', id='quotes and an exclamation mark'),
+])
+def test_anything_after_the_clock_must_be_something_the_row_itself_says(
+        words, location, ends):
+    row = _festival(location=location)
+    got = _repair_moves(row, [_bulletin(), _correction(words)])
+    assert got['time'] == ends
+
+
+# ----------------------------------------------------------------- twins
+
+def test_a_twin_without_the_scope_word_stays_while_the_first_row_moves():
+    words = ('The Fall Festival on Saturday, October 24 has moved to 11:00 AM '
+             'at the North Campus.')
+    emails = [_bulletin(), _correction(words)]
+    first = _festival('Fall Festival', location='North Campus')
+    rows = _twins(first, _festival('PTO Fall Festival'), emails,
+                  same_fact=lambda a, b: True)
+    assert [r['time'] for r in rows] == ['11:00 AM', '10:00 AM']
+    both = _twins(_festival('Fall Festival', location='North Campus'),
+                  _festival('PTO Fall Festival', location='North Campus'),
+                  emails, same_fact=lambda a, b: True)
+    assert [r['time'] for r in both] == ['11:00 AM', '11:00 AM']
+
+
+def test_a_twin_with_no_older_reading_of_its_own_stays():
+    emails = [_bulletin(), _correction(MOVE_FESTIVAL + SIGNED)]
+    rows = _twins(_festival('Fall Festival'), _festival('Autumn Fair'), emails,
+                  same_fact=lambda a, b: True)
+    assert [r['time'] for r in rows] == ['11:00 AM', '10:00 AM']
+
+
+def test_an_undated_move_leaves_a_twin_that_has_another_same_named_day():
+    both_names = _from_school(
+        _email('The Fall Festival is Saturday, October 24 at 10:00 AM. '
+               'The Harvest Fair is Saturday, October 24 at 10:00 AM.',
+               'Hillcrest Weekly Bulletin', BULLETIN_SENT, gmail_id='msg-1'),
+        PTO)
+    emails = [both_names, _correction(MOVE_WORDS)]
+    rows = [_festival('Fall Festival'), _festival('Harvest Fair'),
+            _festival('Harvest Fair', date='2026-10-31')]
+    parsed = st.repair_stated_times(
+        {'events': rows}, emails, family_timezone='America/New_York',
+        parent_fixed_ids=set(),
+        same_fact=lambda a, b: a['title'] != b['title'] or a['date'] == b['date'])
+    assert [r['time'] for r in parsed['events']] == [
+        '11:00 AM', '10:00 AM', '10:00 AM']
+    control = [_festival('Fall Festival'), _festival('Harvest Fair')]
+    parsed = st.repair_stated_times(
+        {'events': control}, emails, family_timezone='America/New_York',
+        parent_fixed_ids=set(), same_fact=lambda a, b: True)
+    assert [r['time'] for r in parsed['events']] == ['11:00 AM', '11:00 AM']
+
+
+# ---------------------------------------------------- drop_time_clause
+
+@pytest.mark.parametrize('text, hhmm, want', [
+    ('Starts at 10:00 AM at Gate B; bring the signed permission slip.', '10:00',
+     'At Gate B; bring the signed permission slip.'),
+    ('Starts at 10:00 AM. Games, a bake table and a pumpkin walk.', '10:00',
+     'Games, a bake table and a pumpkin walk.'),
+    ('Bring a blanket. Doors open at 10:00 AM.', '10:00', 'Bring a blanket.'),
+    ('10:00 AM-1:00 PM on the back field.', '10:00', 'On the back field.'),
+    ('Line one.\nLine two.', '10:00', 'Line one.\nLine two.'),
+    ('Starts at 11:00 AM. Bring water.', '10:00', 'Starts at 11:00 AM. Bring water.'),
+    ('Practice starts at 14:00 in the gym.', '14:00', 'Practice in the gym.'),
+    ('Doors open at 10:00 a.m. to 1:00 p.m. Bring snacks.', '10:00', 'Bring snacks.'),
+    ('Join us from 10:00 AM until 1:00 PM, bring water.\n\nSee you.', '10:00',
+     'Join us, bring water.\n\nSee you.'),
+    ('Games at the gym and starts at 10:00 a.m.', '10:00', 'Games at the gym.'),
+    ('The walk 9:00 AM-10:00 AM is fun.', '10:00', 'The walk 9:00 AM-10:00 AM is fun.'),
+    ('Bring water. Starts at 10:00 AM.\nThanks!\n', '10:00',
+     'Bring water. Thanks!\n'),
+    ('Starts at 10:00 AM Pacific. Bring water.', '10:00', 'Bring water.'),
+])
+def test_only_the_old_time_clause_leaves_the_detail(text, hhmm, want):
+    assert st.drop_time_clause(text, hhmm) == want
+
+
+def test_a_detail_that_never_states_the_clock_comes_back_byte_for_byte():
+    text = '  Bring water.  \n\n Wear sneakers.   Starts at 11:00 AM.\n'
+    assert st.drop_time_clause(text, '10:00') is text
+    assert st.drop_time_clause('', '10:00') == ''
+    assert st.drop_time_clause(text, '') is text
+
+
+def test_untouched_sentences_keep_their_own_spacing():
+    text = 'Bring  water.\n\nStarts at 10:00 AM at the gate.   Wear   sneakers.'
+    assert st.drop_time_clause(text, '10:00') == (
+        'Bring  water.\n\nAt the gate.   Wear   sneakers.')
+
+
+# --------------------------------------------------- off is exactly main
+
+def test_a_stale_forward_that_arrives_last_wins_a_time_to_confirm_row_as_on_main():
+    # 10:00 AM is what origin/main's stated_time gives for these emails.
+    row = _row('Walkathon', source_subject='Walkathon')
+    got = _repair(row, [_first(), _move(), _forward_of_the_first()])
+    assert got['time'] == '10:00 AM'
+    row = _row('Walkathon', source_subject='Walkathon')
+    got = _repair_moves(row, [_first(), _move(), _forward_of_the_first()])
+    assert got['time'] == '11:00 AM'
+
+
+def test_the_readings_with_the_rule_off_are_one_group_per_email():
+    row = _row('Walkathon', source_subject='Walkathon')
+    readings = st._readings(
+        row, [_first(), _forward_of_the_first()], 'America/New_York')
+    assert [r[1] for r in readings] == [
+        st._received(_first()), st._received(_forward_of_the_first())]
+
+
+# ------------------------- a parent's new time drops the old time clause too
+
+class _ParentDB:
+    def __init__(self, values):
+        self.values = values
+
+    def get_parent_decisions_for_facts(self, user_id, facts):
+        return [{'fact_index': 0, 'decision_id': 'd-1', 'values': self.values}]
+
+
+def _decided(monkeypatch, on, values, description='Starts at 10:00 AM. Bring water.'):
+    if on:
+        monkeypatch.setenv('SAME_EVENT_REPAIR_ENABLED', '1')
+    else:
+        monkeypatch.delenv('SAME_EVENT_REPAIR_ENABLED', raising=False)
+    row = {'title': 'Fall Festival', 'date': '2026-10-24', 'time': '10:00 AM',
+           'gmail_id': 'msg-1', 'description': description}
+    od.apply_saved_parent_decisions(
+        _ParentDB(values), 1, {'events': [row], 'action_items': []})
+    return row
+
+
+def test_a_saved_new_time_drops_the_old_time_clause_when_the_switch_is_on(monkeypatch):
+    row = _decided(monkeypatch, True, {'date': '2026-10-24 11:00'})
+    assert row['description'] == 'Bring water.'
+    assert row['date'] == '2026-10-24 11:00' and row['time'] == ''
+    assert row['_parent_decision_id'] == 'd-1'
+
+
+def test_a_saved_new_time_leaves_the_detail_alone_when_the_switch_is_off(monkeypatch):
+    row = _decided(monkeypatch, False, {'date': '2026-10-24 11:00'})
+    assert row['description'] == 'Starts at 10:00 AM. Bring water.'
+    assert row['date'] == '2026-10-24 11:00' and row['time'] == ''
+
+
+@pytest.mark.parametrize('values', [
+    {'date': '2026-10-31'},
+    {'date': '2026-10-24 10:00'},
+    {'child_name': 'Jack'},
+])
+def test_a_saved_decision_that_sets_no_different_clock_leaves_the_detail(
+        monkeypatch, values):
+    row = _decided(monkeypatch, True, values)
+    assert row['description'] == 'Starts at 10:00 AM. Bring water.'

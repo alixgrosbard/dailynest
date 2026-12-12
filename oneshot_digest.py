@@ -6598,9 +6598,9 @@ def same_event_repair_enabled():
     When a row's quote is found in several emails, a copy of one email
     (the same email sent again, or forwarded whole with nothing new) no
     longer costs the row its "See email" link: the first email is cited.
-    Later in this branch, an email that says an event moved replaces the
-    old time. OFF is exactly the old behavior: a quote found in more than
-    one email proves nothing.
+    It also gates the moved-time repair in stated_time.py and the removal
+    of the old time clause from a detail line. OFF is exactly the old
+    behavior: a quote found in more than one email proves nothing.
 
     SUNSET: retire (make unconditional, delete the switch) after two
     clean weeks ON with letters graded off delivered Resend HTML and no
@@ -13639,25 +13639,30 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
             family_tz = str((db.get_user(user_id) or {}).get('timezone') or '')
         except Exception:  # noqa: BLE001
             family_tz = ''
-        same_fact = None
-        try:
-            import row_hygiene
-            children = [c for c in (db.get_user_children(user_id) or [])
-                        if isinstance(c, dict)]
-            kid_names = [str(c.get('name') or '').strip() for c in children
-                         if str(c.get('name') or '').strip()]
-            org_names = row_hygiene.org_names_from_children(children)
-
-            def same_fact(a, b):
-                return row_hygiene.are_duplicates(
-                    a, b, 'event', kid_names, org_names)
-        except Exception as exc:  # noqa: BLE001
-            print(f'[stated-time] twin step off (children unreadable): {exc}')
+        pool = stated_time.emails_for_this_letter(emails, originals)
+        if not same_event_repair_enabled():
+            stated_time.repair_stated_times(
+                parsed, pool, family_timezone=family_tz)
+        else:
             same_fact = None
-        stated_time.repair_stated_times(
-            parsed, stated_time.emails_for_this_letter(emails, originals),
-            family_timezone=family_tz, parent_fixed_ids=fixed,
-            on_move=_cite_time_correction, same_fact=same_fact)
+            try:
+                import row_hygiene
+                children = [c for c in (db.get_user_children(user_id) or [])
+                            if isinstance(c, dict)]
+                kid_names = [str(c.get('name') or '').strip() for c in children
+                             if str(c.get('name') or '').strip()]
+                org_names = row_hygiene.org_names_from_children(children)
+
+                def same_fact(a, b):
+                    return row_hygiene.are_duplicates(
+                        a, b, 'event', kid_names, org_names)
+            except Exception as exc:  # noqa: BLE001
+                print(f'[stated-time] twin step off (children unreadable): {exc}')
+                same_fact = None
+            stated_time.repair_stated_times(
+                parsed, pool, family_timezone=family_tz,
+                parent_fixed_ids=fixed, on_move=_cite_time_correction,
+                same_fact=same_fact)
     except Exception as exc:  # noqa: BLE001
         print(f'[stated-time] skipped (fail-open): {exc}')
     return parsed
@@ -14265,12 +14270,46 @@ def apply_saved_parent_decisions(db, user_id, parsed):
         values = decision.get('values') or {}
         if values.get('child_name') is not None:
             row['child'] = values['child_name']
+        old_clock = ''
+        if (kind == 'event' and values.get('date') is not None
+                and same_event_repair_enabled()):
+            old_clock = _clock_before_parent_date(row, values['date'])
         if values.get('date') is not None:
             row['date' if kind == 'event' else 'deadline'] = values['date']
             if kind == 'event':
                 row['time'] = ''
+        if old_clock:
+            try:
+                import stated_time
+                description = row.get('description')
+                if isinstance(description, str) and description:
+                    row['description'] = stated_time.drop_time_clause(
+                        description, old_clock)
+            except Exception:  # noqa: BLE001
+                pass
         row['_parent_decision_id'] = decision.get('decision_id')
     return parsed
+
+
+def _clock_before_parent_date(row, new_date):
+    """The row's own real clock (HH:MM) before a saved parent decision sets
+    a date that carries a different clock, else ''. Read before the row's
+    time and date are overwritten."""
+    try:
+        import date_second_read
+        match = re.match(r'^\d{4}-\d{2}-\d{2}[ T](\d{1,2}:\d{2})',
+                         str(new_date or '').strip())
+        if not match:
+            return ''
+        new_clock = date_second_read._clock_of(match.group(1))
+        old_clock = date_second_read._clock_of(row.get('time')) or ''
+        if not old_clock:
+            raw = re.match(r'^\d{4}-\d{2}-\d{2}[ T](\d{1,2}:\d{2})',
+                           str(row.get('date') or '').strip())
+            old_clock = date_second_read._clock_of(raw.group(1)) if raw else ''
+        return old_clock if old_clock and new_clock and old_clock != new_clock else ''
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 class _NativeSourceArchiveError(RuntimeError):
