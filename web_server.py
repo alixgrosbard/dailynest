@@ -45030,9 +45030,12 @@ _ENUM_FLAGS = {
         'model is FIRST_LETTERS_DEEP_MODEL (unset = the same model that '
         'does the every-morning check)'),
     'CHECK_VENDOR': (
-        'llm_client', 'check_vendor', ('openai', 'anthropic', 'off'),
+        'llm_client', 'check_vendor_setting',
+        ('openai', 'openai-letters', 'anthropic', 'off'),
         'anthropic',
-        'who reads each letter back before it sends: openai = ChatGPT '
+        'who reads each letter back before it sends: openai-letters = '
+        'ChatGPT runs ONLY the date second-read and the same-fact judge '
+        '(every other check stays off), openai = ChatGPT '
         '(CHECK_OPENAI_MODEL, default gpt-5.6-sol), anthropic = Claude, '
         'off = nobody re-reads it and every letter ships unchecked. Unset '
         'resolves to openai whenever OPENAI_API_KEY exists, because the '
