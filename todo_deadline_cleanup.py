@@ -1,0 +1,1301 @@
+"""LIST-ONLY report of saved to-do deadlines that look like the EVENT's day.
+
+The bug: a saved to-do like "RSVP to Charlie's party" got the party's day as
+its deadline (Oct 31) while the family's own email said "RSVP by Oct 17".
+The letter copies saved to-dos forward every morning, so the wrong day rides
+along. This module reads each family's saved to-dos whose deadline equals the
+day of their own event, reads the ORIGINAL email each was saved from, and
+produces a report of suspects for a person to review and fix by hand.
+
+THIS TOOL NEVER CHANGES A SAVED TO-DO (founder decision 2026-10-29). Nothing
+here issues an UPDATE, INSERT or DELETE against action_items or pending_events;
+the only thing the scan writes is its own report (app_state). Reviewers kept
+finding ways an automatic write or undo could be wrong; with no writes those
+risks do not exist. A suggested date is a lead for a person, checked against
+the original email, never an instruction.
+
+The module holds the pure logic (no Flask, no Gmail):
+
+  * `decide(...)`     what the source email proves about ONE to-do's deadline
+  * `find_candidates` which saved to-dos are worth a look (read-only SQL)
+  * `run_cleanup`     the runner: one family at a time, one email at a time,
+                      with every safety gate checked before every Gmail read
+
+A day is only SUGGESTED when the family's own email writes it, in a sentence
+that carries BOTH an ask word (RSVP, reply, sign up, register ...) and a
+deadline cue (by, before, no later than, deadline, due, until), outside any
+quoted reply. Anything less sure is held with its reason.
+
+Proof checks (they decide suggested vs held; none of them changes anything):
+  * the sentence must name THIS to-do's own event, be a statement (never a
+    question or proposal), be affirmative (never "you do not need to RSVP"),
+    and not be another registered child's;
+  * a sentence that withdraws, corrects or supersedes an instruction ("ignore
+    the previous instruction", "correction:", or a take-back in the next
+    sentences) never supplies a deadline, and any other date for the same
+    obligation makes the email ambiguous;
+  * the clause must be provably about this to-do's OCCURRENCE: part of day,
+    clock time, session / group, ordinal, weekday and any explicit day must
+    agree with the to-do and its paired event;
+  * a truncated email, one with attachments, a newer saved row that disagrees,
+    or a failed read is never "suggested";
+  * a day the real open-items query would stop listing before the next letter
+    is 'suggested_but_past' (still listed for a person).
+
+Everything here is a TENTATIVE lead for a person, never a proven correction.
+This report makes no promise about whether the event row keeps appearing in
+letters after a suggested deadline; check that by hand.
+
+Only the ORIGINAL source email is read. Later emails (an extension, a
+cancellation) are NOT checked, and every row and the report say so. A report
+whose families were not all checked is 'incomplete', never 'done'.
+
+The route lives in web_server.py (`/admin/todo-deadline-cleanup`). Customer
+email text (the proving quote) is kept in the report for REPORT_TTL_DAYS and
+never logged.
+"""
+
+import datetime as _dt
+import json
+import re
+import secrets
+
+import date_reader
+
+# ---- constants -------------------------------------------------------------
+
+REPORT_KEY = 'todo_deadline_cleanup:run:{run_id}'
+LOCK_KEY = 'todo_deadline_cleanup:lock'
+
+MAX_GMAIL_READS = 500
+HORIZON_DAYS = 90
+REPORT_TTL_DAYS = 14
+DEFAULT_TZ = 'America/New_York'   # only when users.timezone is missing/invalid
+
+# Quiet window the run may read Gmail in (UTC): 02:00-07:00, and never inside
+# the 07:15-07:50 backup band (kept explicit so widening the window later
+# cannot walk into it).
+QUIET_START_MIN = 2 * 60
+QUIET_END_MIN = 7 * 60
+BACKUP_START_MIN = 7 * 60 + 15
+BACKUP_END_MIN = 7 * 60 + 50
+
+RUN_ID_RE = re.compile(r'^[0-9A-Za-z\-]{6,48}$')
+GMAIL_ID_RE = re.compile(r'^[0-9a-f]{10,24}$')
+
+# Ask words. "book" must not be the book fair / book club / book report etc.
+_BOOK = r'book(?!s\b)(?![\s\-]*(?:fair|club|report|bag|order|sale|swap|week|drive|list|character))'
+ASK_RE = re.compile(
+    r"\b(?:r\.?\s?s\.?\s?v\.?\s?p\.?(?:'?d)?|reply|respond|sign[\s\-]?up|"
+    r"register(?:ed|ing)?|registration|" + _BOOK + r"|let\s+us\s+know|"
+    r"confirm(?:ing)?\s+(?:your\s+)?attendance)\b",
+    re.I)
+
+# Ask families: a sentence must be the same KIND of ask as the to-do, so a
+# newsletter's "register for the book fair by Oct 20" never re-dates an RSVP.
+_GROUPS = (
+    ('rsvp', re.compile(
+        r"\b(?:r\.?\s?s\.?\s?v\.?\s?p|reply|respond|let\s+us\s+know|"
+        r"confirm(?:ing)?\s+(?:your\s+)?attendance)", re.I)),
+    ('signup', re.compile(
+        r"\b(?:sign[\s\-]?up|register|registration|registered|registering)\b", re.I)),
+    ('book', re.compile(r"\b" + _BOOK + r"\b", re.I)),
+)
+
+_WEEKDAY_RE_ALT = (r'(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+                   r'mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun)')
+
+# A deadline cue, then (maybe) "on"/"the"/a weekday, then the date phrase.
+_CUE_RE = re.compile(
+    r"\b(?P<cue>no\s+later\s+than|before|until|till|by|deadline(?:\s+(?:is|of))?|"
+    r"due(?:\s+(?:on|by))?)\b\s*:?\s*",
+    re.I)
+_PREFIX_OK_RE = re.compile(
+    r'^\s*(?:on\s+)?(?:the\s+)?(?:(?P<wd>' + _WEEKDAY_RE_ALT + r')\.?,?\s*)?'
+    r'(?:the\s+)?$', re.I)
+_REL_PHRASE_RE = re.compile(
+    r'^\s*(?:on\s+)?(?:end\s+of\s+(?:the\s+)?day\s+)?'
+    r'(?P<p>(?:(?:this|next|coming)\s+' + _WEEKDAY_RE_ALT + r'|tomorrow|today|tonight|'
+    + _WEEKDAY_RE_ALT + r'))\b', re.I)
+
+_WEEKDAY_INDEX = {
+    'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3, 'fri': 4, 'sat': 5, 'sun': 6}
+
+_ABBREV = {
+    'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct',
+    'nov', 'dec', 'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri',
+    'sat', 'sun', 'mr', 'mrs', 'ms', 'dr', 'st', 'no', 'vs', 'etc', 'p', 'a',
+    'e', 'v', 's',
+}
+
+STOPWORDS = frozenset("""
+about after also another because before being between could does doing done
+each ever every from have having here into just like make more most much need
+next only other over please send some such than that their them then there
+these they this those through today tomorrow under upon very want were what
+when where which while will with would your yours class school rsvp reply
+respond register registration book sign signup form
+attendance confirm confirmed
+""".split())
+
+# A sentence that asks or proposes is not an authoritative statement.
+_NOT_AUTHORITATIVE_RE = re.compile(
+    r"\b(?:could|can|should|shall|would|may|might)\s+(?:we|i|they)\b|"
+    r"\bhow\s+about\b|\bwhat\s+if\b|\bwould\s+(?:it|that)\b|"
+    r"\b(?:is|was)\s+(?:it|that)\s+(?:ok|okay|alright|possible)\b|"
+    r"\bdo\s+you\s+think\b|\bif\s+possible\b|\bmaybe\b|\bperhaps\b|"
+    r"\btentative(?:ly)?\b|\bpropos(?:e|ed|al|ing)\b|\bsuggest(?:ed|ing|ion)?\b|"
+    r"\binstead\b|\bhoping\b|\bwondering\b", re.I)
+
+# "You do not need to RSVP by Nov 3" gives a date but not an instruction.
+_NEGATED_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|does\s+not|doesn'?t|did\s+not|didn'?t|need\s+not|"
+    r"no\s+need|not\s+(?:need|required|necessary|needed|have\s+to|expected)|"
+    r"(?:is|are|isn'?t|aren'?t|was|wasn'?t)\s+(?:not\s+)?(?:required|needed|necessary)|"
+    r"won'?t\s+need|will\s+not\s+need|no\s+longer|optional|unnecessary|"
+    r"cannot|can'?t|never|unless|already\s+(?:rsvp|replied|registered|signed|responded)|"
+    r"(?:have|has|had)\s*n'?o?t\s+yet)\b", re.I)
+
+# A sentence that takes back, corrects or replaces an instruction is not the
+# current instruction, even when it carries a date: "Ignore the previous
+# instruction to RSVP by Nov 3", "Correction: RSVP by Nov 5". It never supplies
+# a deadline, and any other date the email gives for the same obligation makes
+# the whole email ambiguous.
+_WITHDRAWN_RE = re.compile(
+    r"\b(?:ignore|disregard|scratch\s+that|cancel(?:l?ed|l?ing|l?ation)?|"
+    r"supersed\w*|correction|corrected|instead\s+of|postponed|rescheduled|"
+    r"(?:previous|earlier|prior|original)\s+(?:instruction|message|email|"
+    r"notice|invitation|deadline)s?|"
+    r"(?:was|were|is|are)\s+(?:incorrect|wrong|a\s+mistake|an\s+error|in\s+error)|"
+    r"(?:has|have)\s+(?:now\s+)?changed|"
+    r"(?:new|revised|updated|extended)\s+(?:rsvp\s+)?deadline)\b", re.I)
+
+# Words that name a KIND of event. A clause naming one the to-do does not
+# ("museum fundraiser" for a "museum trip" to-do) is about something else.
+EVENT_NOUNS = frozenset("""
+trip fundraiser party picnic concert show game recital dance play conference
+festival dinner lunch brunch breakfast tournament practice workshop camp
+assembly performance meeting celebration ceremony gala auction sale carnival
+banquet retreat lesson fair tour sleepover playdate race walk parade mixer
+potluck bonfire hike outing excursion graduation exhibit exhibition
+""".split())
+
+_CONTRACTION_HEADS = frozenset(
+    "let she who how one its her his our you can".split())
+
+# One clause = the stretch a single instruction lives in.
+_CLAUSE_SPLIT_RE = re.compile(
+    r";|\s+(?:but|however|while|whereas)\s+|,\s+(?:and|but|or)\s+(?=[A-Za-z])",
+    re.I)
+
+
+# ---- text helpers ----------------------------------------------------------
+
+def _to_date(v):
+    """date | datetime | 'YYYY-MM-DD...' -> date, or None."""
+    if v is None:
+        return None
+    if isinstance(v, _dt.datetime):
+        return v.date()
+    if isinstance(v, _dt.date):
+        return v
+    s = str(v).strip()
+    if len(s) >= 10 and re.match(r'^\d{4}-\d{2}-\d{2}', s):
+        try:
+            return _dt.date(int(s[:4]), int(s[5:7]), int(s[8:10]))
+        except ValueError:
+            return None
+    return None
+
+
+_ON_WROTE_RE = re.compile(r'(?im)^[ \t]*On\b[^\n]*(?:\n[^\n]*)?\bwrote:')
+_ORIGINAL_RE = re.compile(r'(?im)^[ \t]*-{2,}\s*Original Message\s*-{2,}')
+_HEADER_BLOCK_RE = re.compile(
+    r'(?im)^[ \t]*From:[^\n]*\n(?:[^\n]*\n){0,4}?[ \t]*(?:Sent|Date|Subject|To):')
+
+
+def strip_quoted(text):
+    """Body text without quoted-reply tails: cut at "On ... wrote:" (it may
+    wrap onto a second line), at "-----Original Message-----", and at a
+    From:/Sent:/Subject: header block that follows body text; drop lines that
+    start with '>'."""
+    if not text:
+        return ''
+    t = str(text).replace('\r\n', '\n').replace('\r', '\n')
+    cut = len(t)
+    m = _ON_WROTE_RE.search(t)
+    if m:
+        cut = min(cut, m.start())
+    m = _ORIGINAL_RE.search(t)
+    if m:
+        cut = min(cut, m.start())
+    for m in _HEADER_BLOCK_RE.finditer(t):
+        if t[:m.start()].strip():  # only AFTER real body text
+            cut = min(cut, m.start())
+            break
+    t = t[:cut]
+    return '\n'.join(ln for ln in t.split('\n')
+                     if not ln.lstrip().startswith('>')).strip()
+
+
+def split_sentences(text):
+    """Sentences of already-unquoted text. A hard-wrapped line (the next line
+    starts lowercase, or this one ends on a cue word) joins its neighbour;
+    month and weekday abbreviations ("Oct. 17", "Wed. Oct 21") do not end a
+    sentence."""
+    lines = [ln.strip() for ln in (text or '').split('\n')]
+    paras, cur = [], ''
+    for i, ln in enumerate(lines):
+        if not ln:
+            if cur:
+                paras.append(cur)
+                cur = ''
+            continue
+        if not cur:
+            cur = ln
+            continue
+        ends_clean = cur[-1] in '.!?:;'
+        ends_on_cue = re.search(
+            r'\b(?:by|before|until|till|on|due|than|deadline)$', cur, re.I)
+        if (not ends_clean and ln[:1].islower()) or ends_on_cue:
+            cur = cur + ' ' + ln
+        else:
+            paras.append(cur)
+            cur = ln
+    if cur:
+        paras.append(cur)
+
+    out = []
+    for para in paras:
+        start = 0
+        for m in re.finditer(r'[.!?]+["\')\]]*\s+(?=["\'(\[]?[A-Z])', para):
+            head = para[start:m.start()]
+            last = re.split(r'\s+', head.strip())[-1:] or ['']
+            word = re.sub(r'[^A-Za-z]', '', last[0]).lower()
+            if m.group(0).startswith('.') and word in _ABBREV and len(word) <= 5:
+                continue
+            out.append(para[start:m.end()].strip())
+            start = m.end()
+        tail = para[start:].strip()
+        if tail:
+            out.append(tail)
+    return [s for s in out if s]
+
+
+def ask_groups(text):
+    return {name for name, rx in _GROUPS if rx.search(text or '')}
+
+
+def has_ask_word(text):
+    return bool(ASK_RE.search(text or ''))
+
+
+def _weekday_ok(wd_word, day):
+    if not wd_word:
+        return True
+    return _WEEKDAY_INDEX.get(wd_word.lower()[:3]) == day.weekday()
+
+
+def deadline_days_in_sentence(sentence, sent_date):
+    """[(date, cue_text)] for each deadline-cued date in the sentence. The
+    date must FOLLOW the cue. "before X" is X minus one day; by / no later
+    than / deadline / due / until are X itself. A date whose written weekday
+    disagrees with it ("Wed Oct 22") is not trusted and is skipped."""
+    found = []
+    sent_date = _to_date(sent_date)
+    if sent_date is None:
+        return found
+    for cm in _CUE_RE.finditer(sentence):
+        cue = re.sub(r'\s+', ' ', cm.group('cue').lower()).strip(' :')
+        tail = sentence[cm.end():cm.end() + 60]
+        tail = tail.split(';', 1)[0]
+        day = None
+        hits = date_reader.find_dates(tail, anchor=sent_date)
+        if hits:
+            h = hits[0]
+            pm = _PREFIX_OK_RE.match(tail[:h['start']])
+            if pm:
+                try:
+                    day = _dt.date.fromisoformat(h['date'][:10])
+                except ValueError:
+                    day = None
+                if day is not None and not _weekday_ok(pm.group('wd'), day):
+                    day = None
+        else:
+            rm = _REL_PHRASE_RE.match(tail)
+            if rm:
+                day = date_reader._parse_relative(rm.group('p'), sent_date)
+        if day is None:
+            continue
+        if cue == 'before':
+            day = day - _dt.timedelta(days=1)
+        found.append((day, cue))
+    return found
+
+
+# ---- the decision ----------------------------------------------------------
+
+def _kid_set(kid_names):
+    return {str(k).strip().lower().split()[0] for k in (kid_names or ())
+            if str(k).strip()}
+
+
+def _is_question(sentence):
+    return sentence.rstrip(' "\')]”’').endswith('?')
+
+
+def is_authoritative(sentence):
+    """A statement, not a question or a proposal."""
+    return not _is_question(sentence) and not _NOT_AUTHORITATIVE_RE.search(sentence)
+
+
+def _kids_named(text, kids):
+    """Registered kids (first names, lowercase) a text names."""
+    words = {re.sub(r"'s$", '', w.lower())
+             for w in re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text or '')}
+    return {k for k in kids if k in words}
+
+
+def _owners(text):
+    """Words written as possessives ("Zoe's"), 3+ letters, not stopwords or
+    contractions ("let's", "she's")."""
+    return {m.lower() for m in re.findall(r"\b([A-Za-z]{3,})'s\b", text or '')
+            if m.lower() not in STOPWORDS and m.lower() not in _CONTRACTION_HEADS}
+
+
+def clauses_of(sentence):
+    """The independent clauses of a sentence (split at ';', 'but', 'however'
+    and ', and'). A bare comma does not split: "RSVP to the trip, by Nov 3"
+    is one instruction."""
+    return [c.strip() for c in _CLAUSE_SPLIT_RE.split(sentence or '')
+            if c and c.strip()]
+
+
+def is_negated(sentence):
+    """"You do not need to RSVP", "optional", "no need to" ... carry a date
+    but are not an instruction to do the thing by it."""
+    return bool(_NEGATED_RE.search(sentence or ''))
+
+
+def is_withdrawn(sentence):
+    """A sentence that withdraws, corrects or supersedes an instruction."""
+    return bool(_WITHDRAWN_RE.search(sentence or ''))
+
+
+def own_event_check(clause, task, event_title, kid_names=()):
+    """None when the clause is about THIS to-do's own event, else the reason
+    it is not: 'sentence_does_not_name_this_event' (some distinctive word of
+    the to-do is missing), 'names_other_event' (it names a kind of event the
+    to-do does not), 'names_other_child' (a different registered child)."""
+    kids = _kid_set(kid_names)
+    # Whose event ("Maya's") is checked separately below, so the name itself
+    # is not a word the email has to repeat ("Maya is turning 8! ... RSVP for
+    # the party by Oct 17").
+    task_owners = {_stem(o) for o in _owners(task)}
+    want = ((_tokens(task, kids) - task_owners)
+            or (_tokens(event_title, kids) - {_stem(o) for o in _owners(event_title)}))
+    have = _tokens(clause, kids)
+    if not want or not want <= have:
+        return 'sentence_does_not_name_this_event'
+    own = _tokens(task, kids) | _tokens(event_title, kids)
+    if (have & EVENT_NOUNS) - own:
+        return 'names_other_event'
+    # "Zoe's party" is not "Maya's party": a possessive owner in the clause
+    # that neither the to-do nor its event names is another family's event.
+    own_owners = {_stem(o) for o in _owners(task) | _owners(event_title)}
+    owners = {_stem(o) for o in _owners(clause)} - kids
+    if owners - own - own_owners:
+        return 'names_other_event'
+    task_kids = _kids_named(task, kids)
+    clause_kids = _kids_named(clause, kids)
+    if clause_kids and ((task_kids and not (task_kids & clause_kids)) or
+                        (not task_kids and len(kids) > 1)):
+        return 'names_other_child'
+    return None
+
+
+def names_obligation(sentence, task, event_title, kid_names=()):
+    """True when the clause is about this to-do's own event (see
+    own_event_check)."""
+    return own_event_check(sentence, task, event_title, kid_names) is None
+
+
+# ---- which OCCURRENCE: prove the binding, do not guess it -------------------
+#
+# Two trips ("morning" and "afternoon"), two sessions, two Saturdays: a clause
+# that dates one of them must not date the to-do for the other. The binding is
+# proven from structure: the qualifiers (part of day, clock time, session /
+# group / grade, ordinal, weekday, an explicit day) the clause carries must
+# AGREE with the ones the to-do and its paired event carry. A clause with a
+# qualifier the to-do cannot be tied to is not proof when the email describes
+# more than one occurrence.
+
+_CLOCK_RE = re.compile(
+    r"\b(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap])\.?\s?m\b\.?|\bnoon\b",
+    re.I)
+_CLOCK_RANGE_RE = re.compile(
+    r"\b(?P<a>\d{1,2}(?::\d{2})?)\s*(?P<aap>[ap]\.?\s?m\b\.?)?\s*"
+    r"(?:-|\u2013|\u2014|to|until|till)\s*"
+    r"(?P<b>\d{1,2}(?::\d{2})?)\s*(?P<bap>[ap]\.?\s?m\b\.?)", re.I)
+_PART_WORDS = {'morning': {'morning'}, 'afternoon': {'afternoon'},
+               'evening': {'evening'}, 'night': {'evening'}, 'noon': {'afternoon'}}
+_PART_RE = re.compile(r"\b(morning|afternoon|evening|night|noon)s?\b", re.I)
+_BARE_AMPM_RE = re.compile(r"(?<![\d:])\b(a\.?m\.?|p\.?m\.?)(?=\s|[,.;:)]|$)", re.I)
+_WEEKDAY_FULL_RE = re.compile(
+    r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b", re.I)
+_WEEKDAY_ORDER = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+                  'saturday', 'sunday')
+_ORDINALS = {'first': 1, '1st': 1, 'second': 2, '2nd': 2, 'third': 3, '3rd': 3,
+             'fourth': 4, '4th': 4, 'fifth': 5, '5th': 5}
+_GROUP_NOUNS = r"(?:session|group|section|team|class|level|period|wave|bus|shift|slot|round|division|cohort|grade)"
+_ORDINAL_RE = re.compile(
+    r"\b(?P<o>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+"
+    r"(?:\w+\s+){0,2}?(?:" + '|'.join(sorted(EVENT_NOUNS)) + r"|" + _GROUP_NOUNS +
+    r"|day|time|showing)\b(?!\s*grade)", re.I)
+_GROUP_RE = re.compile(r"\b(?i:(?P<n>" + _GROUP_NOUNS + r"))\s*#?\s*(?P<v>[A-Za-z]|\d{1,2})\b")
+_GRADE_ORD_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)[\s\-]+grade", re.I)
+
+# A deadline phrase may carry its own clock or part of day ("by Oct 17 at 5pm",
+# "by tomorrow evening"); that is the deadline's hour, not an occurrence.
+_TRAIL_RE = re.compile(
+    r"^(?:\s*,?\s*(?:at\s+)?\d{1,2}(?::\d{2})?\s*[ap]\.?\s?m\b\.?|"
+    r"\s*,?\s*(?:at\s+|by\s+)?(?:noon|midnight|morning|afternoon|evening|tonight)\b|"
+    r"\s+end\s+of\s+(?:the\s+)?day\b|\s+eod\b)", re.I)
+
+QUALIFIER_KINDS = ('part', 'clock', 'ordinal', 'group', 'weekday')
+# Kinds that name ONE of several siblings by their nature ("second trip",
+# "Group B"): present on the clause only, they cannot be tied to this to-do.
+SIBLING_KINDS = ('ordinal', 'group')
+
+
+def _clock_key(h, m, ap):
+    h = int(h) % 12
+    if ap.lower() == 'p':
+        h += 12
+    return h * 60 + int(m or 0)
+
+
+def _part_of(minutes):
+    if minutes < 12 * 60:
+        return 'morning'
+    if minutes < 17 * 60:
+        return 'afternoon'
+    return 'evening'
+
+
+def occurrence_marks(text):
+    """{kind: set} of the occurrence qualifiers a text carries. A time range
+    counts for its START only ("9 AM - 3 PM" is one trip, not two)."""
+    marks = {k: set() for k in QUALIFIER_KINDS}
+    t = text or ''
+
+    def add_clock(minutes):
+        marks['clock'].add(minutes)
+        marks['part'].add(_part_of(minutes))
+
+    def range_sub(m):
+        a, aap, b, bap = m.group('a'), m.group('aap'), m.group('b'), m.group('bap')
+        ap = (aap or bap)[0].lower()
+        ah, am = (a.split(':') + ['0'])[:2]
+        bh = int(b.split(':')[0])
+        if not aap and int(ah) > bh and ap == 'p':
+            ap = 'a'     # "11-1 pm" starts in the morning
+        add_clock(_clock_key(ah, am, ap))
+        return ' '
+    t = _CLOCK_RANGE_RE.sub(range_sub, t)
+    for m in _CLOCK_RE.finditer(t):
+        if m.group(0).lower() == 'noon':
+            add_clock(12 * 60)
+        else:
+            add_clock(_clock_key(m.group('h'), m.group('m'), m.group('ap')))
+    t_noclock = _CLOCK_RE.sub(' ', t)
+    for m in _PART_RE.finditer(t_noclock):
+        marks['part'] |= _PART_WORDS[m.group(1).lower()]
+    for m in _BARE_AMPM_RE.finditer(t_noclock):
+        marks['part'] |= ({'morning'} if m.group(1).lower().startswith('a')
+                          else {'afternoon', 'evening'})
+    for m in _WEEKDAY_FULL_RE.finditer(t):
+        marks['weekday'].add(_WEEKDAY_ORDER.index(m.group(1).lower()))
+    for m in _ORDINAL_RE.finditer(t):
+        marks['ordinal'].add(_ORDINALS[m.group('o').lower()])
+    for m in _GROUP_RE.finditer(t):
+        v = m.group('v')
+        if v.isdigit() or v.isupper():
+            marks['group'].add(f"{m.group('n').lower()} {v.lower()}")
+    for m in _GRADE_ORD_RE.finditer(t):
+        marks['group'].add(f'grade {m.group(1)}')
+    return marks
+
+
+def _merge_marks(*many):
+    out = {k: set() for k in QUALIFIER_KINDS}
+    for m in many:
+        for k in QUALIFIER_KINDS:
+            out[k] |= m.get(k, set())
+    return out
+
+
+def _marks_from_start(event_start, event_day):
+    """Occurrence qualifiers a stored event carries: its weekday, and its
+    clock time unless that is midnight (a date with no time of day)."""
+    marks = {k: set() for k in QUALIFIER_KINDS}
+    if event_day is not None:
+        marks['weekday'].add(event_day.weekday())
+    s = str(event_start or '')
+    m = re.match(r'^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})', s)
+    if m:
+        minutes = int(m.group(1)) * 60 + int(m.group(2))
+        if minutes:
+            marks['clock'].add(minutes)
+            marks['part'].add(_part_of(minutes))
+    return marks
+
+
+def strip_deadline_phrases(text, sent_date):
+    """`text` without each "<cue> <date>" phrase (and the hour or part of day
+    riding on it), so a deadline's own weekday, date or clock is never read
+    as a statement about WHICH occurrence."""
+    sent_date = _to_date(sent_date)
+    spans = []
+    for cm in _CUE_RE.finditer(text or ''):
+        tail = text[cm.end():cm.end() + 60].split(';', 1)[0]
+        end = None
+        hits = date_reader.find_dates(tail, anchor=sent_date) if sent_date else []
+        if hits:
+            h = hits[0]
+            if _PREFIX_OK_RE.match(tail[:h['start']]):
+                end = cm.end() + h['start'] + len(h['raw'])
+        else:
+            rm = _REL_PHRASE_RE.match(tail)
+            if rm:
+                end = cm.end() + rm.end('p')
+        if end is not None:
+            tm = _TRAIL_RE.match(text[end:])
+            if tm:
+                end += tm.end()
+            spans.append((cm.start(), end))
+    out = text or ''
+    for a, b in sorted(spans, reverse=True):
+        out = out[:a] + ' ' + out[b:]
+    return out
+
+
+def _event_sentences(sentences, want):
+    """Sentences that name this event (a distinctive word of the to-do or its
+    event), plus the one before and after each: the stretch of the email that
+    describes the occurrence(s)."""
+    keep = set()
+    for i, s in enumerate(sentences):
+        if want & _tokens(s, set()):
+            keep.update(j for j in (i - 1, i, i + 1) if 0 <= j < len(sentences))
+    return [sentences[i] for i in sorted(keep)]
+
+
+def occurrence_check(clause, task, event_title, event_day, event_start,
+                     sent_date, sentences, kid_names=()):
+    """None when the clause is provably about THIS to-do's occurrence, else
+    'other_occurrence' (it names a day, time, session or ordinal the to-do /
+    its event contradicts) or 'unbound_occurrence' (it carries a qualifier the
+    to-do cannot be tied to, and the email describes more than one
+    occurrence)."""
+    core = strip_deadline_phrases(clause, sent_date)
+    # An explicit day written in the clause outside its deadline phrase is the
+    # occurrence's own day.
+    # The FULL resolved date is compared, year included: "the museum trip on
+    # November 7, 2027" is not the November 7, 2026 trip. A year-less date is
+    # resolved from the email's own day (date_reader), and a resolution that
+    # does not land on the saved event's day is held, never trusted.
+    if event_day is not None:
+        for h in date_reader.find_dates(core, anchor=_to_date(sent_date)):
+            if h['date'][:10] != event_day.isoformat()[:10]:
+                return 'other_occurrence'
+    cm = occurrence_marks(core)
+    own = _merge_marks(occurrence_marks(task), occurrence_marks(event_title),
+                       _marks_from_start(event_start, event_day))
+    kids = _kid_set(kid_names)
+    want = (_tokens(task, kids) | _tokens(event_title, kids))
+    near = None
+    for kind in QUALIFIER_KINDS:
+        if not cm[kind]:
+            continue
+        if own[kind]:
+            if not (cm[kind] & own[kind]):
+                return 'other_occurrence'
+            continue
+        if kind in SIBLING_KINDS:
+            return 'unbound_occurrence'
+        if near is None:
+            near = _merge_marks(*(occurrence_marks(strip_deadline_phrases(s, sent_date))
+                                  for s in _event_sentences(sentences, want)))
+        if len(near[kind] | cm[kind]) > 1:
+            return 'unbound_occurrence'
+    return None
+
+
+# A withdrawal can sit in a LATER sentence: "Please RSVP by Nov 3. ...
+# Disregard that instruction." / "That deadline was wrong." EVERY sentence after
+# the one that gave the date, to the end of the same email body (above quoted
+# text), is read; one that takes something back and does not clearly talk about
+# a DIFFERENT event holds the whole email.
+_FOLLOWUP_TAKEBACK_RE = re.compile(
+    r"\b(?:never\s*mind|forget\s+(?:it|that|this|about)|please\s+ignore|"
+    r"(?:is|are|was|were)\s+(?:no\s+longer|not)\s+(?:valid|needed|required|"
+    r"applicable|in\s+effect)|void)\b", re.I)
+_BACKREF_RE = re.compile(
+    r"\b(?:that|this|it|those|these|them|above|previous|earlier|prior|former|"
+    r"original|last)\b", re.I)
+
+
+def later_withdrawal(sentences, index, task, event_title, kid_names=()):
+    """The first later sentence of the same email body, after
+    `sentences[index]`, that takes that instruction back, else None. A takeback is a withdrawal / correction
+    sentence (see _WITHDRAWN_RE), a "never mind", or a negation that points
+    back ("you do not need to do that"). It is set aside only when it clearly
+    describes ANOTHER kind of event (the bake sale was cancelled) and points
+    back at nothing; an unclear reference holds."""
+    kids = _kid_set(kid_names)
+    own = _tokens(task, kids) | _tokens(event_title, kids)
+    for s in sentences[index + 1:]:
+        takes_back = (is_withdrawn(s) or bool(_FOLLOWUP_TAKEBACK_RE.search(s))
+                      or (is_negated(s) and bool(_BACKREF_RE.search(s))))
+        if not takes_back:
+            continue
+        have = _tokens(s, kids)
+        other_event = (have & EVENT_NOUNS) - own
+        if other_event and not (have & own - EVENT_NOUNS):
+            continue
+        return s
+    return None
+
+
+# Which "why not" to show when nothing qualified (first one present wins).
+_REASON_ORDER = ('not_a_statement', 'negated_or_optional', 'withdrawn_or_superseded',
+                 'other_occurrence', 'unbound_occurrence', 'names_other_child',
+                 'names_other_event', 'sentence_does_not_name_this_event')
+
+
+def decide(task, current_deadline, event_date, email_text, sent_date,
+           event_title='', kid_names=(), event_start=''):
+    """What the source email proves about one to-do's deadline.
+
+    Returns {'action': 'suggested', 'new': 'YYYY-MM-DD', 'quote': sentence}
+    or {'action': 'no_deadline_stated' | 'ambiguous' | 'already_right' |
+    'skip', 'reason': ...}. Pure.
+
+    A sentence that withdraws, corrects or supersedes an instruction never
+    supplies a deadline, and any other date the email gives for the same
+    obligation makes the whole email ambiguous ('conflicting_dates_in_source'
+    or 'withdrawn_or_superseded'). A clause must also be provably about this
+    to-do's own occurrence (see occurrence_check)."""
+    cur = _to_date(current_deadline)
+    ev = _to_date(event_date)
+    sent = _to_date(sent_date)
+    if cur is None or ev is None or sent is None:
+        return {'action': 'skip', 'reason': 'missing_date_input'}
+
+    body = strip_quoted(email_text)
+    if not body:
+        return {'action': 'no_deadline_stated', 'reason': 'empty_body'}
+    task_groups = ask_groups(task)
+
+    days = {}        # date -> first quoting sentence
+    withdrawn = {}   # date|None -> first withdrawing sentence about this obligation
+    why = {}         # reason -> first quoting sentence (nothing qualified)
+    day_at = {}      # date -> index of the sentence that gave it
+    sentences = split_sentences(body)
+    for si, sentence in enumerate(sentences):
+        negated = is_negated(sentence)
+        retracted = is_withdrawn(sentence)
+        for clause in clauses_of(sentence):
+            if not has_ask_word(clause):
+                continue
+            if task_groups and not (task_groups & ask_groups(clause)):
+                continue
+            cued = deadline_days_in_sentence(clause, sent)
+            if not cued and not retracted:
+                continue
+            problem = own_event_check(clause, task, event_title, kid_names)
+            if problem:
+                if cued:
+                    why.setdefault(problem, sentence)
+                continue
+            if negated:
+                if cued:
+                    why.setdefault('negated_or_optional', sentence)
+                continue
+            if retracted:
+                # Taking an instruction back about THIS obligation poisons the
+                # email whichever occurrence the clause thinks it means.
+                for day, _cue in (cued or [(None, '')]):
+                    withdrawn.setdefault(day, sentence)
+                continue
+            problem = occurrence_check(clause, task, event_title, ev, event_start,
+                                       sent, sentences, kid_names)
+            if problem:
+                why.setdefault(problem, sentence)
+                continue
+            if not is_authoritative(sentence):
+                why.setdefault('not_a_statement', sentence)
+                continue
+            for day, _cue in cued:
+                if day not in days:
+                    days[day] = sentence
+                    day_at[day] = si
+
+    # The instruction may be taken back in any later sentence of the same email.
+    for day, si in day_at.items():
+        later = later_withdrawal(sentences, si, task, event_title, kid_names)
+        if later:
+            withdrawn.setdefault(day, later)
+
+    if withdrawn:
+        seen = {d for d in list(days) + list(withdrawn) if d is not None}
+        quote = next(iter(withdrawn.values()))
+        if len(seen) > 1:
+            return {'action': 'ambiguous', 'reason': 'conflicting_dates_in_source',
+                    'days': sorted(d.isoformat() for d in seen), 'quote': quote}
+        return {'action': 'ambiguous', 'reason': 'withdrawn_or_superseded',
+                'quote': quote}
+    if not days:
+        for reason in _REASON_ORDER:
+            if reason in why:
+                return {'action': 'ambiguous', 'reason': reason,
+                        'quote': why[reason]}
+        return {'action': 'no_deadline_stated', 'reason': 'no_ask_with_deadline'}
+    if len(days) > 1:
+        return {'action': 'ambiguous',
+                'reason': 'several_deadlines',
+                'days': sorted(d.isoformat() for d in days)}
+    (day, quote), = days.items()
+    if day == cur:
+        return {'action': 'already_right', 'reason': 'matches_current',
+                'quote': quote}
+    if day < sent:
+        return {'action': 'skip', 'reason': 'before_email_sent',
+                'found': day.isoformat(), 'quote': quote}
+    if day > ev:
+        return {'action': 'skip', 'reason': 'after_event',
+                'found': day.isoformat(), 'quote': quote}
+    return {'action': 'suggested', 'new': day.isoformat(), 'quote': quote}
+
+
+# ---- gates -----------------------------------------------------------------
+
+def quiet_window_ok(now_utc):
+    """True inside 02:00-07:00 UTC, never inside 07:15-07:50."""
+    mins = now_utc.hour * 60 + now_utc.minute
+    if BACKUP_START_MIN <= mins < BACKUP_END_MIN:
+        return False
+    return QUIET_START_MIN <= mins < QUIET_END_MIN
+
+
+def is_gmail_id(source_email_id):
+    return bool(GMAIL_ID_RE.match(str(source_email_id or '').strip()))
+
+
+def family_tz(user):
+    """(zone name, ZoneInfo) for the family's own clock; Eastern only when
+    users.timezone is missing or not a real zone."""
+    from zoneinfo import ZoneInfo
+    name = str((user or {}).get('timezone') or '').strip()
+    for cand in (name, DEFAULT_TZ):
+        if not cand:
+            continue
+        try:
+            return cand, ZoneInfo(cand)
+        except Exception:  # noqa: BLE001
+            continue
+    return 'UTC', _dt.timezone.utc
+
+
+def today_in(tz_name):
+    """The calendar day it is now for the family's zone."""
+    try:
+        from zoneinfo import ZoneInfo
+        return _dt.datetime.now(ZoneInfo(tz_name or DEFAULT_TZ)).date()
+    except Exception:  # noqa: BLE001
+        return _dt.date.today()
+
+
+def open_items_grace_days():
+    """How many days past its deadline the REAL open-items query still lists
+    an unfinished to-do (database.get_open_action_items). Read off that
+    function's own default so the two can never drift apart."""
+    try:
+        import inspect
+        import database
+        p = inspect.signature(
+            database.Database.get_open_action_items).parameters['overdue_grace_days']
+        return int(p.default)
+    except Exception:  # noqa: BLE001 - the value today; a miss never loosens the rule
+        return 0
+
+
+def kept_by_open_items_query(deadline_day, as_of):
+    """True when get_open_action_items(as_of=...) lists an unfinished to-do
+    with this deadline: its window starts at as_of minus the grace days."""
+    return deadline_day >= as_of - _dt.timedelta(days=open_items_grace_days())
+
+
+def stays_listed_for_next_letter(new_day, today):
+    """A corrected deadline is only worth writing when the real query still
+    lists the to-do on the NEXT letter day (today + 1). Anything sooner would
+    make an unfinished obligation vanish from letters; a person decides."""
+    return kept_by_open_items_query(new_day, today + _dt.timedelta(days=1))
+
+
+# ---- candidates ------------------------------------------------------------
+
+def _stem(w):
+    if len(w) > 4 and w.endswith('ies'):
+        return w[:-3] + 'y'
+    if len(w) > 4 and w.endswith('s') and not w.endswith('ss'):
+        return w[:-1]
+    return w
+
+
+def _tokens(text, kid_names):
+    """Distinctive words (4+ letters, lightly stemmed) of `text`, without
+    stopwords, ask words or the kids' first names."""
+    out = set()
+    for w in re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text or ''):
+        w = re.sub(r"'s$", '', w.lower())
+        if len(w) >= 4 and w not in STOPWORDS and w not in kid_names:
+            out.add(_stem(w))
+    return out
+
+
+def _tokens_of(text, kid_names):
+    return _tokens(text, _kid_set(kid_names))
+
+
+def shares_distinctive_word(task, title, kid_names):
+    return bool(_tokens_of(task, kid_names) & _tokens_of(title, kid_names))
+
+
+def _columns(conn, table):
+    # Portable (SQLite and Postgres): read the column names off an empty select.
+    cur = conn.execute(f'SELECT * FROM {table} LIMIT 0')
+    return {d[0] for d in (cur.description or ())}
+
+
+def _newer_related(cand_task, cand_created, cand_source, own_event_id,
+                   own_item_id, cand_day, other_items, other_events, kids):
+    """Other saved rows about the same thing that are NEWER than the to-do
+    (known creation time, later than its own) and came from a different
+    email. They may be a later update the old email does not know about.
+    Returns [{'kind','id','date','different_date'}]."""
+    want = _tokens(cand_task, kids)
+    if not want:
+        return []
+    need = min(2, len(want))
+    out = []
+
+    def newer(created):
+        return bool(created) and ((not cand_created) or str(created) > str(cand_created))
+
+    def other_source(src):
+        return not (src and cand_source and str(src).strip() == str(cand_source).strip())
+
+    for r in other_items:
+        if r['item_id'] == own_item_id or not newer(r['created_at']) \
+                or not other_source(r['source_email_id']):
+            continue
+        if len(want & _tokens(r['task'], kids)) >= need:
+            d = str(r['deadline'] or '')[:10]
+            out.append({'kind': 'todo', 'id': r['item_id'], 'date': d,
+                        'different_date': bool(d) and d != cand_day})
+    for r in other_events:
+        if r['event_id'] == own_event_id or not newer(r['created_at']) \
+                or not other_source(r['source_email_id']):
+            continue
+        if len(want & _tokens(r['title'], kids)) >= need:
+            d = str(r['start_time'] or '')[:10]
+            out.append({'kind': 'event', 'id': r['event_id'], 'date': d,
+                        'different_date': bool(d) and d != cand_day})
+    return out
+
+
+def find_candidates(conn, user_id, today, kid_names=(), horizon_days=HORIZON_DAYS):
+    """Read-only. Open ask-word to-dos whose deadline day (today .. +90 days)
+    is the day of one of the same family's events that the to-do is about
+    (two distinctive shared words, or one plus the same source email), with a
+    Gmail-shaped source email id. Several matching events, or a newer saved
+    row with a different date, are flagged 'pre' so no email is read for
+    them. Returns (candidates, counts)."""
+    conn.row_factory = _row_factory(conn)
+    kids = _kid_set(kid_names)
+    cols = _columns(conn, 'action_items')
+    where = ["user_id = ?", "deadline IS NOT NULL", "deadline != ''",
+             "substr(deadline,1,10) BETWEEN ? AND ?"]
+    if 'done' in cols:
+        where.append("COALESCE(done,0) = 0")
+    if 'dismissed_at' in cols:
+        where.append("dismissed_at IS NULL")
+    if 'hidden_at' in cols:
+        where.append("hidden_at IS NULL")
+    created_sel = 'created_at' if 'created_at' in cols else 'NULL AS created_at'
+    last = today + _dt.timedelta(days=horizon_days)
+    rows = conn.execute(
+        f"SELECT item_id, task, deadline, source_email_id, {created_sel} "
+        "FROM action_items WHERE " + ' AND '.join(where) + " ORDER BY deadline",
+        (user_id, today.isoformat(), last.isoformat())).fetchall()
+
+    counts = {'open_in_window': len(rows), 'no_ask_word': 0,
+              'non_gmail_source': 0, 'no_matching_event': 0,
+              'several_matching_events': 0, 'newer_row_disagrees': 0}
+    asked = []
+    for r in rows:
+        if not has_ask_word(r['task']):
+            counts['no_ask_word'] += 1
+            continue
+        if not is_gmail_id(r['source_email_id']):
+            counts['non_gmail_source'] += 1
+            continue
+        asked.append(r)
+    if not asked:
+        return [], counts
+
+    ecols = _columns(conn, 'pending_events')
+    days = sorted({str(a['deadline'])[:10] for a in asked})
+    ewhere = ["user_id = ?", "substr(start_time,1,10) IN (%s)" % ','.join('?' * len(days))]
+    if 'dismissed_at' in ecols:
+        ewhere.append("dismissed_at IS NULL")
+    if 'hidden_at' in ecols:
+        ewhere.append("hidden_at IS NULL")
+    esrc = 'source_email_id' if 'source_email_id' in ecols else 'NULL AS source_email_id'
+    events = conn.execute(
+        f"SELECT event_id, title, start_time, {esrc} FROM pending_events WHERE "
+        + ' AND '.join(ewhere), (user_id, *days)).fetchall()
+    by_day = {}
+    for e in events:
+        by_day.setdefault(str(e['start_time'])[:10], []).append(e)
+
+    # Everything the family has saved, for the "did it move since" check.
+    ecreated = 'created_at' if 'created_at' in ecols else 'NULL AS created_at'
+    other_events = conn.execute(
+        f"SELECT event_id, title, start_time, {ecreated}, {esrc} FROM pending_events "
+        "WHERE user_id = ?", (user_id,)).fetchall()
+    other_items = conn.execute(
+        f"SELECT item_id, task, deadline, {created_sel}, source_email_id "
+        "FROM action_items WHERE user_id = ?", (user_id,)).fetchall()
+
+    out = []
+    for a in asked:
+        day = str(a['deadline'])[:10]
+        want = _tokens(a['task'], kids)
+        matches = []
+        for e in by_day.get(day, []):
+            shared = want & _tokens(e['title'], kids)
+            same_src = bool(e['source_email_id']) and (
+                str(e['source_email_id']).strip() == str(a['source_email_id']).strip())
+            if len(shared) >= 2 or (len(shared) >= 1 and same_src):
+                matches.append(e)
+        if not matches:
+            counts['no_matching_event'] += 1
+            continue
+        cand = {'item_id': a['item_id'], 'task': a['task'],
+                'deadline': a['deadline'],
+                'source_email_id': str(a['source_email_id']).strip(),
+                'event_id': matches[0]['event_id'],
+                'event_title': matches[0]['title'],
+                'event_start': str(matches[0]['start_time'] or ''),
+                'event_date': day, 'pre': None, 'conflicts': [],
+                'superseded': []}
+        if len(matches) > 1:
+            counts['several_matching_events'] += 1
+            cand['pre'] = ('ambiguous', 'several_matching_events')
+        else:
+            related = _newer_related(
+                a['task'], a['created_at'], a['source_email_id'],
+                cand['event_id'], a['item_id'], day, other_items, other_events,
+                kids)
+            cand['superseded'] = related
+            cand['conflicts'] = [r for r in related if r['different_date']]
+            if cand['conflicts']:
+                counts['newer_row_disagrees'] += 1
+            elif related:
+                counts['possibly_superseded'] = counts.get('possibly_superseded', 0) + 1
+        out.append(cand)
+    return out, counts
+
+
+def _row_factory(conn):
+    import sqlite3
+    return sqlite3.Row
+
+
+# Said on every report and every row: the scan reads only the email each to-do
+# was saved from, so "no change needed" or "suggested X" is never an all-clear.
+LIMITS = (
+    'Suggestions are leads only. This tool never changes anything. Every '
+    'suggested date is tentative and must be checked by a person against the '
+    'complete original email before anything is fixed by hand. Later emails '
+    'were NOT checked.',
+    'Only the ORIGINAL email each to-do was saved from was read. An extension, '
+    'a cancellation or a reply that came later is not known to this report.',
+    'After a deadline passes, the to-do leaves the letter. The event is '
+    'separate; check whether it still shows.',
+)
+
+
+# ---- the scan (read-only) ---------------------------------------------------
+
+def new_run_id(now=None):
+    now = now or _dt.datetime.utcnow()
+    return now.strftime('%Y%m%d%H%M%S') + '-' + secrets.token_hex(3)
+
+
+def _stamp(d):
+    return d.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _save(store, run_id, state):
+    store.set_json(REPORT_KEY.format(run_id=run_id), state)
+
+
+def _sent_date_from(payload, tz):
+    """Calendar day the email was sent, on the FAMILY's clock, from Gmail's
+    own stamp."""
+    raw = (payload or {}).get('internal_date') or ''
+    try:
+        stamp = _dt.datetime.strptime(raw, '%Y-%m-%dT%H:%M:%SZ').replace(
+            tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+    try:
+        return stamp.astimezone(tz).date()
+    except Exception:  # noqa: BLE001
+        return stamp.date()
+
+
+def _email_verdict(payload, status, user_id, user_email, gid):
+    """(ok, failure_reason, skip_reason). A read that failed is a FAILURE of
+    the audit; an email we must not judge (someone else's, the family's own,
+    partial) is a plain skip."""
+    if status != 200 or not isinstance(payload, dict) or not payload:
+        code = payload.get('error') if isinstance(payload, dict) else ''
+        return False, f'email_unreadable:{code or status}', None
+    if str(payload.get('user_id') or user_id) != str(user_id) or \
+            str(payload.get('gmail_id') or gid) != str(gid):
+        return False, 'email_ownership_mismatch', None
+    sender = str(payload.get('from') or '').lower()
+    if user_email and user_email.lower() in sender:
+        return True, None, 'own_message'
+    if payload.get('body_truncated'):
+        return True, None, 'incomplete_source:body_truncated'
+    if payload.get('attachments'):
+        return True, None, 'incomplete_source:has_attachments'
+    return True, None, None
+
+
+def run_cleanup(db, users, *, run_id, store, fetch_email, in_flight,
+                now_fn=None, today_fn=None, max_reads=MAX_GMAIL_READS, log=print):
+    """READ-ONLY scan: walk `users` one family at a time, one Gmail read at a
+    time, and save a report of what each saved to-do's source email proves.
+    Nothing is written to any customer table, ever: the only write is this
+    run's own report (via `store`).
+
+    `fetch_email(db, user_id, user_email, gmail_id)` -> (payload, status),
+    the light reader. `in_flight(db)` -> (count|None, error). `today_fn(tz)`
+    -> the family's calendar day. Everything injected so tests need neither
+    Gmail nor a database of digests. Logs carry counts and ids only."""
+    now_fn = now_fn or _dt.datetime.utcnow
+    today_fn = today_fn or today_in
+    started = now_fn()
+    state = {'run_id': run_id, 'status': 'running', 'list_only': True,
+             'started_at': _stamp(started), 'finished_at': None,
+             'expires_at': _stamp(started + _dt.timedelta(days=REPORT_TTL_DAYS)),
+             'reads': 0, 'users_total': len(users), 'users_done': 0,
+             'families_checked': 0, 'families_failed': 0,
+             'failed_families': [], 'counts': {}, 'candidate_counts': {},
+             'rows': [], 'stopped_reason': '',
+             'later_emails_checked': False, 'limits': list(LIMITS)}
+    _save(store, run_id, state)
+    email_cache = {}   # (user_id, gmail_id) -> (payload, status)
+
+    def stop(reason):
+        state['status'] = reason
+        state['stopped_reason'] = reason
+        state['finished_at'] = _stamp(now_fn())
+        state['summary'] = summary_line(state)
+        _save(store, run_id, state)
+        log(f'[todo-deadline-cleanup] run={run_id} stopped={reason} '
+            f'reads={state["reads"]} rows={len(state["rows"])}')
+        return state
+
+    def gate():
+        """Reason to stop before a Gmail read, or ''."""
+        if not quiet_window_ok(now_fn()):
+            return 'outside_quiet_window'
+        n, err = in_flight(db)
+        if err or n is None or n > 0:
+            return 'paused_for_letters'
+        if state['reads'] >= max_reads:
+            return 'read_cap_reached'
+        return ''
+
+    def tally(decision):
+        state['counts'][decision] = state['counts'].get(decision, 0) + 1
+
+    for user in users:
+        user_id, user_email = user['id'], user.get('email') or ''
+        tz_name, tz = family_tz(user)
+        today = today_fn(tz_name)
+        failures = set()
+        try:
+            with db._connection() as conn:
+                kids = [c.get('name') for c in db.get_user_children(user_id)]
+                cands, ccounts = find_candidates(conn, user_id, today, kids)
+        except Exception as e:  # noqa: BLE001 - one family never stops the run
+            log(f'[todo-deadline-cleanup] run={run_id} user={user_id} '
+                f'candidates_failed={type(e).__name__}')
+            state['failed_families'].append(
+                {'user_id': user_id, 'user_email': user_email,
+                 'reasons': [f'candidates_failed:{type(e).__name__}']})
+            state['families_failed'] += 1
+            state['users_done'] += 1
+            _save(store, run_id, state)
+            continue
+        for k, v in ccounts.items():
+            state['candidate_counts'][k] = state['candidate_counts'].get(k, 0) + v
+
+        for c in cands:
+            gid = c['source_email_id']
+            row = {'user_email': user_email, 'user_id': user_id, 'tz': tz_name,
+                   'item_id': c['item_id'], 'task': c['task'],
+                   'event_id': c['event_id'],
+                   'old_deadline': c['deadline'], 'event_title': c['event_title'],
+                   'event_date': c['event_date'], 'gmail_id': gid,
+                   'suggested_deadline': None, 'quote': '',
+                   'later_updates_checked': False,
+                   'possibly_superseded': c['superseded']}
+            if c['pre']:
+                row.update(decision=c['pre'][0], reason=c['pre'][1])
+            else:
+                key = (user_id, gid)
+                if key not in email_cache:
+                    reason = gate()
+                    if reason:
+                        return stop(reason)
+                    try:
+                        email_cache[key] = fetch_email(db, user_id, user_email, gid)
+                    except Exception as e:  # noqa: BLE001
+                        email_cache[key] = (
+                            {'error': f'fetch_raised:{type(e).__name__}'}, 502)
+                    state['reads'] += 1
+                payload, status = email_cache[key]
+                ok, failure, skip = _email_verdict(payload, status, user_id,
+                                                   user_email, gid)
+                sent = _sent_date_from(payload, tz) if ok else None
+                if not ok:
+                    failures.add(failure)
+                    row.update(decision='skip', reason=failure)
+                elif skip:
+                    row.update(decision='incomplete_source'
+                               if skip.startswith('incomplete') else 'skip',
+                               reason=skip)
+                elif sent is None:
+                    failures.add('email_unreadable:no_sent_date')
+                    row.update(decision='skip', reason='email_unreadable:no_sent_date')
+                else:
+                    d = decide(c['task'], c['deadline'], c['event_date'],
+                               payload.get('body') or '', sent,
+                               event_title=c['event_title'], kid_names=kids,
+                               event_start=c.get('event_start', ''))
+                    row.update(decision=d['action'], reason=d.get('reason', ''),
+                               quote=d.get('quote', ''))
+                    if d['action'] == 'suggested':
+                        new_day = _to_date(d['new'])
+                        row['reason'] = 'ask_with_deadline_cue_in_original_email'
+                        if not stays_listed_for_next_letter(new_day, today):
+                            # The open-task list would stop listing this
+                            # unfinished to-do before the parent can act. Still
+                            # listed for a person, with the tentative day.
+                            row.update(decision='suggested_but_past',
+                                       reason='possible_deadline_too_soon_to_keep_listed',
+                                       proposed_deadline=d['new'])
+                        elif c['conflicts']:
+                            row.update(decision='needs_review',
+                                       reason='newer_saved_row_disagrees',
+                                       proposed_deadline=d['new'],
+                                       conflicts=c['conflicts'])
+                        elif c['superseded']:
+                            row.update(decision='needs_review',
+                                       reason='possibly_superseded',
+                                       proposed_deadline=d['new'])
+                        else:
+                            row['after_deadline'] = (
+                                'After this deadline the to-do leaves the '
+                                'letter. The event is separate; check whether '
+                                'it still shows.')
+                            row['suggested_deadline'] = d['new']
+                            row['listed_through'] = d['new']
+                            row['listing_shortened_days'] = (
+                                _to_date(c['event_date']) - new_day).days
+            tally(row['decision'])
+            state['rows'].append(row)
+            if len(state['rows']) % 10 == 0:
+                _save(store, run_id, state)
+        if failures:
+            state['failed_families'].append(
+                {'user_id': user_id, 'user_email': user_email,
+                 'reasons': sorted(failures)})
+            state['families_failed'] += 1
+        else:
+            state['families_checked'] += 1
+        state['users_done'] += 1
+        _save(store, run_id, state)
+        log(f'[todo-deadline-cleanup] run={run_id} user={user_id} '
+            f'candidates={len(cands)} reads={state["reads"]} failed={bool(failures)}')
+
+    state['status'] = 'incomplete' if state['failed_families'] else 'done'
+    state['finished_at'] = _stamp(now_fn())
+    state['summary'] = summary_line(state)
+    _save(store, run_id, state)
+    log(f'[todo-deadline-cleanup] run={run_id} {state["status"]} '
+        f'reads={state["reads"]} families_checked={state["families_checked"]} '
+        f'families_failed={state["families_failed"]} counts={state["counts"]}')
+    return state
+
+
+def summary_line(state):
+    """One plain sentence a reviewer reads first. Always says later emails
+    were not checked."""
+    c = state.get('counts') or {}
+    return (f'{c.get("suggested", 0)} suggested date(s) to check by hand, '
+            f'{c.get("needs_review", 0)} need a closer look, '
+            f'{c.get("suggested_but_past", 0)} where the possible day is too soon '
+            f'to keep the to-do listed, {c.get("ambiguous", 0)} '
+            f'uncertain. Families checked: {state.get("families_checked", 0)}, '
+            f'failed: {state.get("families_failed", 0)}. '
+            'Suggestions are leads only. This tool never changes anything. Later '
+            'emails were NOT checked: this is not an all-clear.')
+
+
+# ---- report access ------------------------------------------------------------
+
+def report_expired(report, now):
+    exp = (report or {}).get('expires_at') or ''
+    try:
+        return now >= _dt.datetime.strptime(exp, '%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:
+        return True   # no readable expiry: treat as expired
+
+
+def report_for_view(store, run_id, now):
+    """The saved report, with the family's quoted sentences blanked (and the
+    blanking saved) once it has passed its deletion time."""
+    report = store.get_json(REPORT_KEY.format(run_id=run_id), None)
+    if report is None:
+        return None
+    if report_expired(report, now) and not report.get('expired'):
+        for r in report.get('rows') or []:
+            r['quote'] = ''
+        report['expired'] = True
+        store.set_json(REPORT_KEY.format(run_id=run_id), report)
+    elif report_expired(report, now):
+        for r in report.get('rows') or []:
+            r['quote'] = ''
+    return report
+

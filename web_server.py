@@ -32918,6 +32918,98 @@ def admin_correct_event_date():
     return out
 
 
+@app.route('/admin/todo-deadline-cleanup')
+def admin_todo_deadline_cleanup():
+    """LIST-ONLY report: saved to-dos whose deadline looks like the EVENT's day.
+
+    "RSVP to Charlie's party" was saved with the party day (Oct 31) as its
+    deadline although the email said "RSVP by Oct 17", and the letter copies
+    saved to-dos forward every morning. This route reads each family's saved
+    to-dos whose deadline equals their event's day, reads the original email,
+    and reports suspects (with message id, exact quote and reason) for a
+    person to check and fix by hand (see todo_deadline_cleanup.py).
+
+    THIS TOOL NEVER CHANGES A SAVED TO-DO. There is no apply and no undo.
+
+      ?key=ADMIN_KEY&user=EMAIL|all   -> READ-ONLY scan (202 + run id)
+      ?key=ADMIN_KEY&status=RUN_ID    -> the run's report JSON
+
+    `execute`, `run`, `undo` and `force_undo_unverified` are refused with a
+    400. The scan reads Gmail, so it goes on a background thread: one family
+    and one email at a time, 02:00-07:00 UTC only, and it stops the moment any
+    digest is in flight.
+    """
+    import threading
+    import app_state
+    import send_window
+    import todo_deadline_cleanup as tdc
+
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    if any(k in request.args for k in
+           ('execute', 'run', 'undo', 'force_undo_unverified')):
+        return {'error': 'list_only: this tool never changes saved to-dos'}, 400
+
+    status_id = (request.args.get('status') or '').strip()
+    if status_id:
+        if not tdc.RUN_ID_RE.match(status_id):
+            return {'error': 'bad run id'}, 400
+        report = tdc.report_for_view(app_state, status_id, datetime.utcnow())
+        if report is None:
+            return {'error': 'no such run'}, 404
+        return report
+
+    target = (request.args.get('user') or '').strip()
+    if not target:
+        return {'error': 'missing user (an email, or all)'}, 400
+    db = Database()
+    if target.lower() == 'all':
+        users = [u for u in db.get_active_users() if u.get('id')]
+    else:
+        u = db.get_user_by_email(target)
+        if not u:
+            return {'error': 'user not found'}, 404
+        users = [u]
+    if not users:
+        return {'error': 'no users'}, 404
+
+    run_id = tdc.new_run_id()
+    if not app_state.acquire_lease(tdc.LOCK_KEY, run_id, 3 * 3600):
+        return {'error': 'another cleanup run is still going'}, 409
+
+    def _work():
+        try:
+            tdc.run_cleanup(
+                db, users, run_id=run_id, store=app_state,
+                fetch_email=_inspect_email_light,
+                in_flight=send_window.digests_in_flight)
+        except Exception as e:  # noqa: BLE001 - the report must say it died
+            print(f'[todo-deadline-cleanup] run={run_id} crashed={type(e).__name__}')
+            try:
+                app_state.set_json(tdc.REPORT_KEY.format(run_id=run_id), {
+                    'run_id': run_id, 'status': 'error',
+                    'stopped_reason': f'crashed:{type(e).__name__}'})
+            except Exception:
+                pass
+        finally:
+            try:
+                app_state.release_lease(tdc.LOCK_KEY, run_id)
+            except Exception:
+                pass
+
+    print(f'[admin] todo-deadline-cleanup scan start run={run_id} '
+          f'families={len(users)}')
+    threading.Thread(target=_work, name=f'todo-deadline-cleanup-{run_id}',
+                     daemon=True).start()
+    return {'run_id': run_id, 'status': 'started', 'families': len(users),
+            'list_only': True,
+            'note': 'list-only scan; it never changes saved to-dos. Check every '
+                    'suggested date against the original email and fix by hand.',
+            'report': f'/admin/todo-deadline-cleanup?key=...&status={run_id}'}, 202
+
+
 @app.route('/admin/event-search')
 def admin_event_search():
     """Diagnostic: find every place a query string appears in this user's
