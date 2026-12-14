@@ -165,10 +165,11 @@ FLAGS_RECORD_PATH = os.path.join(
 
 NO_RECORD_LABEL = 'code defaults, not live settings'
 NO_RECORD_NOTE = (
-    'Every switch ran at the value written in the code (plus the forced '
-    'one-brain switch), not the values the live site runs with, because '
-    'tests/fixtures/writer_bench/production_flags.json has not been filled '
-    'from a saved copy of the live admin flags page '
+    'The switches ran at the values written in the code (plus the one-brain '
+    'switch and the safety switches the benchmark forces, and anything the '
+    "run's own environment sets), not the values the live site runs with, "
+    'because tests/fixtures/writer_bench/production_flags.json has not been '
+    'filled from a saved copy of the live admin flags page '
     '(model_cost_bench.py --record-flags).')
 
 _FLAGS_ABOUT = (
