@@ -15282,6 +15282,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
+        if not gathered_via_may1:
+            try:
+                import reread_window_log
+                reread_window_log.log_window(
+                    db, user_id, emails, caller=caller_prefix,
+                    live=bool(persist), window_days=days, cap=MAX_EMAILS)
+            except Exception as _reread_e:
+                print(f'[reread-window] skipped (non-fatal): '
+                      f'{type(_reread_e).__name__}', flush=True)
         if one_brain and not emails_injected:
             try:
                 from sunday_planning import writer_enabled_for
