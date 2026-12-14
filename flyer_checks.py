@@ -7,7 +7,10 @@ one of them:
 1. MISSES: every key fact the flyer prints (each date, time, deadline, place,
    price) must come back, exactly. A near miss ("Oct 18" for "Oct 17") is a
    miss, and a deadline must sit next to the words that say what it is for
-   (a swapped date is a miss too).
+   (a swapped date is a miss too). A weekday must sit with its own label or
+   its own date ("Thursday" written on the trip day, not the slip day), and
+   a start time must be written before its end time ("2:00 PM - 10:00 AM"
+   is a miss, even though both times are there).
 2. INVENTIONS: nothing may come back that the flyer does not print. Every
    date, time, weekday, dollar amount and deadline cue in the model's text
    has to be found in the flyer's own words, so a made-up "RSVP by Oct 12"
@@ -113,12 +116,13 @@ def _minutes(h, m, mer):
     return None
 
 
-def _time_spans(text):
+def _time_spans_ordered(text):
     """[(start, end, values)] for every clock time written in text. `values`
-    holds minutes after midnight (an int) for a time with an AM/PM (or a 24
-    hour time), or ('bare', hour % 12, minute) for "3:00" with no AM/PM.
-    "8:00-8:30 AM" gives both ends the AM; "5-7 PM" gives 5 PM and 7 PM;
-    "10-2 PM" starts at 10 AM because 10 PM is after the end."""
+    is a list in written order: minutes after midnight (an int) for a time
+    with an AM/PM (or a 24 hour time), or ('bare', hour % 12, minute) for
+    "3:00" with no AM/PM. "8:00-8:30 AM" gives both ends the AM; "5-7 PM"
+    gives 5 PM and 7 PM; "10-2 PM" starts at 10 AM because 10 PM is after
+    the end."""
     text = text or ''
     atoms = []
     for m in _ATOM.finditer(text):
@@ -145,16 +149,16 @@ def _time_spans(text):
                 if (lo is not None and hi is not None and lo > hi
                         and not b['mer'] and mb == 'a'):
                     hi = _minutes(b['h'], b['m'], 'p')
-                vals = {v for v in (lo, hi) if v is not None}
+                vals = [v for v in (lo, hi) if v is not None]
             else:
-                vals = set()
+                vals = []
                 for x in (a, b):
                     if x['colon'] and 1 <= x['h'] <= 12:
-                        vals.add(('bare', x['h'] % 12, x['m']))
+                        vals.append(('bare', x['h'] % 12, x['m']))
                     elif x['colon']:
                         mn = _minutes(x['h'], x['m'], None)
                         if mn is not None:
-                            vals.add(mn)
+                            vals.append(mn)
             if vals:
                 out.append((a['s'], b['e'], vals))
             i += 2
@@ -162,15 +166,36 @@ def _time_spans(text):
         if a['mer']:
             mn = _minutes(a['h'], a['m'], a['mer'])
             if mn is not None:
-                out.append((a['s'], a['e'], {mn}))
+                out.append((a['s'], a['e'], [mn]))
         elif a['colon']:
             mn = _minutes(a['h'], a['m'], None)
             if mn is not None:
-                out.append((a['s'], a['e'], {mn}))
+                out.append((a['s'], a['e'], [mn]))
             elif 0 <= a['h'] <= 12:
-                out.append((a['s'], a['e'], {('bare', a['h'] % 12, a['m'])}))
+                out.append((a['s'], a['e'], [('bare', a['h'] % 12, a['m'])]))
         i += 1
     return out
+
+
+def _time_spans(text):
+    """The same spans as _time_spans_ordered, with each span's values as a
+    set (what every date and time check wants: which times, not in what
+    order)."""
+    return [(s, e, set(vals)) for s, e, vals in _time_spans_ordered(text)]
+
+
+def _time_sequence(text):
+    """Every time written in text, in the order written (a range gives its
+    start, then its end)."""
+    return [v for _, _, vals in _time_spans_ordered(text) for v in vals]
+
+
+def _written_in_order(text, first, second):
+    """True when `first` is written and the very next time written after it
+    is `second`. Any layout counts ("10 AM - 2 PM", "10 AM to 2 PM", "Starts
+    10 AM. Ends 2 PM."); only the order matters."""
+    seq = _time_sequence(text)
+    return any(a == first and b == second for a, b in zip(seq, seq[1:]))
 
 
 def _times(text):
@@ -200,7 +225,16 @@ def _money(text):
 
 _ABBREV_DOT = re.compile(r'\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.',
                          re.I)
+_ABBREV_WEEKDAY_DOT = re.compile(
+    r'\b(mon|tue|tues|wed|weds|thu|thur|thurs|fri|sat|sun)\.', re.I)
 _BOUNDARY = re.compile(r'\n|[.!?;](?=\s|$)')
+
+
+def _no_abbrev_dots(text):
+    """`text` without the dot after an abbreviated month or weekday, so
+    "Mon. Nov. 9" is not cut into sentences between the day and its date."""
+    text = _ABBREV_DOT.sub(lambda m: m.group(1), text or '')
+    return _ABBREV_WEEKDAY_DOT.sub(lambda m: m.group(1), text)
 
 
 def _deadline_clusters(text):
@@ -241,6 +275,12 @@ def _date_spans(text):
     return sorted(out, key=lambda x: x[0])
 
 
+def _weekday_spans(text):
+    """[(start, end, {weekday})] for every weekday written in text."""
+    return [(m.start(), m.end(), {_WEEKDAYS[m.group(1).lower()]})
+            for m in _WEEKDAY.finditer(text or '')]
+
+
 def _tied_to(text, keyword, spans_fn, value):
     """True when, at some occurrence of `keyword`, the date or time that
     belongs to it is `value`. The one that belongs to a keyword is the first
@@ -249,7 +289,7 @@ def _tied_to(text, keyword, spans_fn, value):
     ("**Trip day:**") takes the first one on the next line. Two facts that a
     model swapped therefore fail even though both are present, and a heading
     ("Field Trip - Science Museum") cannot borrow the next line's date."""
-    text = _ABBREV_DOT.sub(lambda m: m.group(1), text or '')
+    text = _no_abbrev_dots(text)
     spans = spans_fn(text)
     bounds = [m.end() for m in _BOUNDARY.finditer(text)]
     low = text.lower()
@@ -278,6 +318,29 @@ def _tied_to(text, keyword, spans_fn, value):
         start = i + 1
 
 
+def _weekday_on(text, date, value):
+    """True when a `value` weekday is the one written with `date`. A weekday
+    belongs to the date written nearest to it in the same line or sentence
+    (a tie goes to the date after it), and to no date when its line has none.
+    "Mon-Fri, Dec 7-11" gives its one date to both days; "Fri Dec 7 - Mon
+    Dec 11" gives each date to the wrong day."""
+    text = _no_abbrev_dots(text)
+    bounds = [m.end() for m in _BOUNDARY.finditer(text)]
+
+    def segment(pos):
+        return sum(1 for b in bounds if b <= pos)
+
+    dates = _date_spans(text)
+    for ws, we, wvals in _weekday_spans(text):
+        if value not in wvals:
+            continue
+        near = [(max(ds - we, ws - de, 0), 1 if de <= ws else 0, vals)
+                for ds, de, vals in dates if segment(ds) == segment(ws)]
+        if near and date in min(near, key=lambda x: x[:2])[2]:
+            return True
+    return False
+
+
 def _fact_check(fact, text):
     kind = fact['kind']
     if kind == 'date':
@@ -289,13 +352,30 @@ def _fact_check(fact, text):
         return True
     if kind == 'time':
         value = fact['value']  # minutes after midnight
-        if value not in _times(text):
+        present = _times(text)
+        if value not in present:
             return False
-        if fact.get('near'):
-            return _tied_to(text, fact['near'], _time_spans, value)
+        if fact.get('near') and not _tied_to(text, fact['near'], _time_spans,
+                                             value):
+            return False
+        # A partner that is missing is reported as its own miss, not here.
+        end = fact.get('before')
+        if end in present and not _written_in_order(text, value, end):
+            return False
+        start = fact.get('after')
+        if start in present and not _written_in_order(text, start, value):
+            return False
         return True
     if kind == 'weekday':
-        return fact['value'] in _weekdays(text)
+        value = fact['value']
+        if value not in _weekdays(text):
+            return False
+        if fact.get('near') and not _tied_to(text, fact['near'],
+                                             _weekday_spans, value):
+            return False
+        if fact.get('on') and not _weekday_on(text, tuple(fact['on']), value):
+            return False
+        return True
     if kind == 'money':
         return fact['value'] in _money(text)
     if kind == 'text':
@@ -459,7 +539,9 @@ def check_outcome(spec, text, status, stop_reason, reason=''):
 # ---------------------------------------------------------------------------
 # The six made-up flyers. `lines` is exactly what is drawn on the picture;
 # `facts` is what a correct read must return (checked as exact values, not
-# loose substrings); `near` ties a fact to the words that say what it is.
+# loose substrings); `near` ties a fact to the words that say what it is. A
+# weekday is tied to its label (`near`) or to the date written with it
+# (`on`), and a start time must be written before its end time.
 # ---------------------------------------------------------------------------
 
 def _d(label, month, day, near=None):
@@ -467,14 +549,23 @@ def _d(label, month, day, near=None):
             'near': near}
 
 
-def _t(label, hour24, minute, near=None):
-    """A time fact, in 24 hour clock: _t('doors', 18, 0) is 6:00 PM."""
+def _clock(hm):
+    return None if hm is None else hm[0] * 60 + hm[1]
+
+
+def _t(label, hour24, minute, near=None, before=None, after=None):
+    """A time fact, in 24 hour clock: _t('doors', 18, 0) is 6:00 PM.
+    `before=(14, 0)` says this is a start time, written right before 2:00 PM;
+    `after=(10, 0)` says it is an end time, written right after 10:00 AM."""
     return {'kind': 'time', 'label': label, 'value': hour24 * 60 + minute,
-            'near': near}
+            'near': near, 'before': _clock(before), 'after': _clock(after)}
 
 
-def _w(label, day):
-    return {'kind': 'weekday', 'label': label, 'value': day}
+def _w(label, day, near=None, on=None):
+    """A weekday fact. `near` ties it to the words it belongs to, like a
+    date's; `on=(month, day)` ties it to the date written with it."""
+    return {'kind': 'weekday', 'label': label, 'value': day, 'near': near,
+            'on': on}
 
 
 def _x(label, *alts):
@@ -490,7 +581,8 @@ FLYERS = [
                _x('event: fall carnival', 'fall carnival'),
                _d('carnival date Oct 17', 10, 17),
                _w('weekday Saturday', 'sat'),
-               _t('start 10:00 AM', 10, 0), _t('end 2:00 PM', 14, 0),
+               _t('start 10:00 AM', 10, 0, before=(14, 0)),
+               _t('end 2:00 PM', 14, 0, after=(10, 0)),
                _x('place: back field', 'back field'),
                {'kind': 'money', 'label': 'ticket $5', 'value': 5.0},
                _x('tickets at the door', 'at the door')]},
@@ -503,9 +595,10 @@ FLYERS = [
                _x('science museum', 'science museum'),
                _d('slip deadline Nov 9 (next to "slip")', 11, 9,
                   near='slip'),
-               _w('slip day Monday', 'mon'),
+               _w('slip day Monday (next to "slip")', 'mon', near='slip'),
                _d('trip day Nov 12 (next to "trip")', 11, 12, near='trip'),
-               _w('trip weekday Thursday', 'thu'),
+               _w('trip weekday Thursday (next to "trip")', 'thu',
+                  near='trip'),
                _t('bus 8:15 AM (next to "bus")', 8, 15, near='bus'),
                _x('pack a lunch', 'lunch')]},
     {'name': 'small_font_with_logo',
@@ -539,17 +632,19 @@ FLYERS = [
                'Volunteers sign up by Dec 2'],
      'facts': [_x('event: winter book fair', 'winter book fair', 'book fair'),
                _d('fair starts Dec 7', 12, 7), _d('fair ends Dec 11', 12, 11),
-               _w('fair starts Monday', 'mon'), _w('fair ends Friday', 'fri'),
+               _w('fair starts Monday', 'mon', on=(12, 7)),
+               _w('fair ends Friday', 'fri', on=(12, 11)),
                _x('place: library', 'library'),
-               _t('morning 8:00 AM', 8, 0), _t('morning 8:30 AM', 8, 30),
-               _t('afternoon 2:45 PM', 14, 45),
-               _t('afternoon 3:30 PM', 15, 30),
+               _t('morning 8:00 AM', 8, 0, before=(8, 30)),
+               _t('morning 8:30 AM', 8, 30, after=(8, 0)),
+               _t('afternoon 2:45 PM', 14, 45, before=(15, 30)),
+               _t('afternoon 3:30 PM', 15, 30, after=(14, 45)),
                _d('family night Dec 10 (next to "family")', 12, 10,
                   near='family'),
-               _w('family night Thursday', 'thu'),
+               _w('family night Thursday', 'thu', near='family'),
                _t('family night from 5:00 PM (next to "family")', 17, 0,
-                  near='family'),
-               _t('family night to 7:00 PM', 19, 0),
+                  near='family', before=(19, 0)),
+               _t('family night to 7:00 PM', 19, 0, after=(17, 0)),
                _d('volunteer deadline Dec 2 (next to "volunteer")', 12, 2,
                   near='volunteer')]},
     {'name': 'no_date_on_purpose',
@@ -585,15 +680,39 @@ def uncovered(spec):
     return gaps
 
 
+def swapped_weekday_reads(spec):
+    """The flyer's own words with two weekdays that differ trading places
+    (each keeps the other's printed form), one read per such pair."""
+    src = source_text(spec)
+    found = [(m.start(1), m.end(1), m.group(1), _WEEKDAYS[m.group(1).lower()])
+             for m in _WEEKDAY.finditer(src)]
+    for i, (s1, e1, w1, v1) in enumerate(found):
+        for s2, e2, w2, v2 in found[i + 1:]:
+            if v1 != v2:
+                yield (src[:s1] + w2 + src[e1:s2] + w1 + src[e2:])
+
+
+def reversed_range_reads(spec):
+    """The flyer's own words with one time range turned around ("10:00 AM -
+    2:00 PM" becomes "2:00 PM - 10:00 AM"), one read per range."""
+    src = source_text(spec)
+    for s, e, vals in _time_spans_ordered(src):
+        if (len(vals) == 2 and all(isinstance(v, int) for v in vals)
+                and vals[0] != vals[1]):
+            yield (src[:s] + f'{_fmt_time(vals[1])} - {_fmt_time(vals[0])}'
+                   + src[e:])
+
+
 def self_test(flyers=None):
     """Offline sanity check the bench runs before spending anything. The
     scorer must pass each flyer's own words, must fail an empty read, must
     fail a fabricated deadline appended to the words, must fail when the
-    AM/PM of every printed time is flipped, must fail a doubt marker or a
-    trailing ellipsis appended to the words, must fail an uncertain or
-    unfinished outcome and pass a finished one, and every flyer's fact list
-    must cover everything printed on it. Returns a list of problems (empty =
-    fine)."""
+    AM/PM of every printed time is flipped, must fail two weekdays traded
+    places and a start and end time written the wrong way round, must fail a
+    doubt marker or a trailing ellipsis appended to the words, must fail an
+    uncertain or unfinished outcome and pass a finished one, and every
+    flyer's fact list must cover everything printed on it. Returns a list of
+    problems (empty = fine)."""
     problems = []
     for spec in (FLYERS if flyers is None else flyers):
         name = spec['name']
@@ -610,6 +729,11 @@ def self_test(flyers=None):
             lambda m: 'PM' if m.group(1) in 'Aa' else 'AM', src)
         if flipped != src and check_read(spec, flipped)['ok']:
             problems.append(f'{name}: flipped AM/PM passed')
+        if any(check_read(spec, r)['ok'] for r in swapped_weekday_reads(spec)):
+            problems.append(f'{name}: swapped weekdays passed')
+        if any(check_read(spec, r)['ok'] for r in reversed_range_reads(spec)):
+            problems.append(f'{name}: a start and end time written the wrong '
+                            f'way round passed')
         if check_read(spec, src + '\n[unclear]')['ok']:
             problems.append(f'{name}: an [unclear] read passed')
         if check_read(spec, src + ' ...')['ok']:
