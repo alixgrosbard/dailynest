@@ -865,3 +865,283 @@ def test_a_text_fact_split_over_a_line_break_still_counts():
     assert fc.check_read(spec, 'Use the side\ndoors')['ok'] is True
     assert fc.check_read(spec, 'Use the side   doors')['ok'] is True
     assert fc.check_read(spec, 'Use the side entrance')['ok'] is False
+
+
+# --- weekdays tied to their label or date, start written before end -------
+
+def test_swapped_weekdays_on_two_dates_fail():
+    res = _read('two_dates',
+                'Grade 3 Field Trip - Science Museum. Permission slip due '
+                'Thursday, Nov 9. Trip day: Monday, November 12, 2026. Bus '
+                'leaves 8:15 AM sharp. Pack a lunch.')
+    assert not res['ok']
+    assert 'slip day Monday (next to "slip")' in res['missing']
+    assert 'trip weekday Thursday (next to "trip")' in res['missing']
+    assert res['invented'] == []  # every weekday exists on the flyer
+
+
+def test_a_start_and_end_time_written_the_wrong_way_round_fail():
+    res = _read('clean_typed',
+                'MAPLEWOOD ELEMENTARY PTA - Fall Carnival - Saturday, Oct 17, '
+                '2026, 2:00 PM - 10:00 AM, back field behind the gym. '
+                'Tickets: $5 at the door.')
+    assert not res['ok']
+    assert 'start 10:00 AM' in res['missing']
+    assert 'end 2:00 PM' in res['missing']
+    assert res['invented'] == []
+
+
+BOOK_FAIR_LINES = ('WINTER BOOK FAIR\n{days}\nLibrary, {morning} and '
+                   '{afternoon}\nFamily night Thursday Dec 10, {night}\n'
+                   'Volunteers sign up by Dec 2')
+BOOK_FAIR_RIGHT = dict(days='Mon Dec 7 - Fri Dec 11',
+                       morning='8:00-8:30 AM', afternoon='2:45-3:30 PM',
+                       night='5-7 PM')
+
+
+def test_a_book_fair_read_with_the_days_of_the_week_swapped_fails():
+    right = BOOK_FAIR_LINES.format(**BOOK_FAIR_RIGHT)
+    assert _read('busy_photo_jpeg', right)['ok']
+    res = _read('busy_photo_jpeg', BOOK_FAIR_LINES.format(
+        **{**BOOK_FAIR_RIGHT, 'days': 'Fri Dec 7 - Mon Dec 11'}))
+    assert not res['ok']
+    assert 'fair starts Monday' in res['missing']
+    assert 'fair ends Friday' in res['missing']
+    assert res['invented'] == []
+
+
+@pytest.mark.parametrize('field,wrong,labels', [
+    ('morning', '8:30 AM - 8:00 AM',
+     ['morning 8:00 AM', 'morning 8:30 AM']),
+    ('afternoon', '3:30 PM - 2:45 PM',
+     ['afternoon 2:45 PM', 'afternoon 3:30 PM']),
+    ('night', '7:00 PM - 5:00 PM',
+     ['family night from 5:00 PM (next to "family")',
+      'family night to 7:00 PM']),
+])
+def test_a_book_fair_range_turned_around_fails(field, wrong, labels):
+    res = _read('busy_photo_jpeg', BOOK_FAIR_LINES.format(
+        **{**BOOK_FAIR_RIGHT, field: wrong}))
+    assert not res['ok']
+    for label in labels:
+        assert label in res['missing'], res
+    assert res['invented'] == []
+
+
+EXPECTED_SWAPS = {'two_dates': 1, 'busy_photo_jpeg': 3}
+EXPECTED_REVERSALS = {'clean_typed': 1, 'busy_photo_jpeg': 3}
+
+
+@pytest.mark.parametrize('spec', fc.FLYERS, ids=lambda s: s['name'])
+def test_every_swapped_weekday_and_reversed_range_read_fails(spec):
+    swaps = list(fc.swapped_weekday_reads(spec))
+    reversals = list(fc.reversed_range_reads(spec))
+    assert len(swaps) == EXPECTED_SWAPS.get(spec['name'], 0)
+    assert len(reversals) == EXPECTED_REVERSALS.get(spec['name'], 0)
+    for text in swaps + reversals:
+        res = fc.check_read(spec, text)
+        assert not res['ok'], text
+        assert res['missing'], text
+
+
+def test_the_swap_and_reversal_reads_change_only_what_they_should():
+    src = fc.source_text(BY_NAME['two_dates'])
+    [swapped] = fc.swapped_weekday_reads(BY_NAME['two_dates'])
+    assert swapped == src.replace('Monday', 'TMP').replace(
+        'Thursday', 'Monday').replace('TMP', 'Thursday')
+    src = fc.source_text(CLEAN)
+    [flipped] = fc.reversed_range_reads(CLEAN)
+    assert flipped == src.replace('10:00 AM - 2:00 PM', '2:00 PM - 10:00 AM')
+
+
+def _without_anchors(spec, kinds):
+    import copy
+    spec = copy.deepcopy(spec)
+    for fact in spec['facts']:
+        if fact['kind'] not in kinds:
+            continue
+        for key in ('near', 'on', 'before', 'after'):
+            if key in fact:
+                fact[key] = None
+    return spec
+
+
+def test_the_weekday_anchors_are_what_catch_swapped_weekdays():
+    real = BY_NAME['two_dates']
+    loose = _without_anchors(real, ('weekday',))
+    [text] = fc.swapped_weekday_reads(real)
+    assert fc.check_read(loose, text)['ok']
+    assert not fc.check_read(real, text)['ok']
+    book_fair = BY_NAME['busy_photo_jpeg']
+    loose = _without_anchors(book_fair, ('weekday',))
+    for text in fc.swapped_weekday_reads(book_fair):
+        assert fc.check_read(loose, text)['ok'], text
+        assert not fc.check_read(book_fair, text)['ok'], text
+
+
+def test_the_time_order_anchors_are_what_catch_a_reversed_range():
+    loose = _without_anchors(CLEAN, ('time',))
+    [text] = fc.reversed_range_reads(CLEAN)
+    assert fc.check_read(loose, text)['ok']
+    assert not fc.check_read(CLEAN, text)['ok']
+    book_fair = BY_NAME['busy_photo_jpeg']
+    loose = _without_anchors(book_fair, ('time',))
+    for text in fc.reversed_range_reads(book_fair):
+        assert fc.check_read(loose, text)['ok'], text
+        assert not fc.check_read(book_fair, text)['ok'], text
+
+
+# The order rule on a small ad hoc flyer.
+HOURS = {'name': 'hours', 'lines': ['Open 10:00 AM - 2:00 PM'],
+         'facts': [fc._t('start', 10, 0, before=(14, 0)),
+                   fc._t('end', 14, 0, after=(10, 0))]}
+
+
+@pytest.mark.parametrize('read', [
+    'Open 10:00 AM - 2:00 PM', 'Open 10:00 AM to 2:00 PM', 'Open 10am-2pm',
+    'Open 10:00 AM until 2:00 PM', 'Starts 10:00 AM. Ends 2:00 PM.',
+    'Open 10-2 PM', 'Open 10:00 AM \u2013 2:00 PM',
+    'Open\n10:00 AM\n2:00 PM', 'Open 10:00 AM - 2:00 PM (10:00 AM sharp)'])
+def test_a_start_written_before_its_end_passes_in_any_layout(read):
+    assert fc.check_read(HOURS, read)['ok'], read
+
+
+@pytest.mark.parametrize('read', [
+    'Open 2:00 PM - 10:00 AM', 'Start: 2:00 PM. End: 10:00 AM.',
+    'Open 2pm to 10am'])
+def test_an_end_written_before_its_start_fails(read):
+    res = fc.check_read(HOURS, read)
+    assert not res['ok']
+    assert res['missing'] == ['start', 'end']
+    assert res['invented'] == []
+
+
+def test_a_read_with_only_the_start_reports_only_the_end_as_missing():
+    res = fc.check_read(HOURS, 'Open 10:00 AM')
+    assert res['missing'] == ['end']
+    res = fc.check_read(HOURS, 'Open until 2:00 PM')
+    assert res['missing'] == ['start']
+
+
+def test_another_time_written_between_start_and_end_breaks_the_pair():
+    assert not fc.check_read(HOURS, 'Open 10:00 AM, lunch 12:00 PM, '
+                                    'close 2:00 PM')['ok']
+
+
+@pytest.mark.parametrize('text,spans,sequence', [
+    ('8:00-8:30 AM', [(0, 12, {480, 510})], [480, 510]),
+    ('5-7 PM', [(0, 6, {1020, 1140})], [1020, 1140]),
+    ('10-2 PM', [(0, 7, {600, 840})], [600, 840]),
+    ('3:00', [(0, 4, {('bare', 3, 0)})], [('bare', 3, 0)]),
+    ('9 AM, then 2:45-3:30 PM',
+     [(0, 4, {540}), (11, 23, {885, 930})], [540, 885, 930]),
+    ('2:00 PM - 10:00 AM', [(0, 18, {840, 600})], [840, 600]),
+])
+def test_time_spans_keep_their_sets_and_the_sequence_keeps_the_order(
+        text, spans, sequence):
+    assert fc._time_spans(text) == spans
+    assert fc._time_sequence(text) == sequence
+
+
+def test_time_spans_ordered_lists_a_range_in_written_order():
+    assert fc._time_spans_ordered('2:00 PM - 10:00 AM') == [
+        (0, 18, [840, 600])]
+    assert fc._time_spans_ordered('8:00-8:30 AM') == [(0, 12, [480, 510])]
+    assert fc._time_spans_ordered('no times here') == []
+    assert fc._time_sequence(None) == []
+
+
+# The `on` rule: a weekday goes with the date written nearest to it.
+THURSDAY = {'name': 'thursday', 'lines': ['Thursday, November 12'],
+            'facts': [fc._w('thursday on Nov 12', 'thu', on=(11, 12)),
+                      fc._d('Nov 12', 11, 12)]}
+
+
+@pytest.mark.parametrize('read', [
+    'Thursday, November 12', 'Thu 11/12', 'Nov 12 (Thursday)',
+    'Thu. Nov. 12', 'Thurs. November 12', 'Thu, Nov 12th',
+    'Event: Thursday Nov 12.', '| Thu | Nov 12 |'])
+def test_a_weekday_with_its_date_passes_in_any_layout(read):
+    assert fc.check_read(THURSDAY, read)['ok'], read
+
+
+def test_a_weekday_with_no_date_on_its_line_belongs_to_no_date():
+    assert not fc.check_read(THURSDAY, 'Thursday\nNov 12')['ok']
+    assert not fc.check_read(THURSDAY, 'Thursday. Nov 12')['ok']
+
+
+SCHEDULE = {'name': 'schedule',
+            'lines': ['Mon Nov 9', 'Thu Nov 12'],
+            'facts': [fc._w('monday on Nov 9', 'mon', on=(11, 9)),
+                      fc._w('thursday on Nov 12', 'thu', on=(11, 12)),
+                      fc._d('Nov 9', 11, 9), fc._d('Nov 12', 11, 12)]}
+
+
+@pytest.mark.parametrize('read', [
+    'Mon Nov 9\nThu Nov 12', 'Mon Nov 9 and Thu Nov 12',
+    'Mon. Nov. 9, Thu. Nov. 12', 'Monday 11/9; Thursday 11/12',
+    'Nov 9 (Mon), Nov 12 (Thu)'])
+def test_each_weekday_with_its_own_date_passes(read):
+    assert fc.check_read(SCHEDULE, read)['ok'], read
+
+
+@pytest.mark.parametrize('read', [
+    'Thu Nov 9\nMon Nov 12', 'Thu Nov 9 and Mon Nov 12',
+    'Thu. Nov. 9, Mon. Nov. 12', 'Nov 9 (Thu), Nov 12 (Mon)'])
+def test_a_weekday_sitting_with_the_other_date_fails(read):
+    res = fc.check_read(SCHEDULE, read)
+    assert not res['ok']
+    assert res['missing'] == ['monday on Nov 9', 'thursday on Nov 12']
+    assert res['invented'] == []
+
+
+def test_a_weekday_between_two_dates_goes_to_the_one_after_it_on_a_tie():
+    assert fc._weekday_on('Dec 7 Mon Dec 11', (12, 11), 'mon')
+    assert not fc._weekday_on('Dec 7 Mon Dec 11', (12, 7), 'mon')
+    assert fc._weekday_on('Dec 7 Mon', (12, 7), 'mon')
+
+
+def test_one_date_range_gives_its_dates_to_both_weekdays():
+    week = {'name': 'week', 'lines': ['Mon-Fri, Dec 7-11'],
+            'facts': [fc._w('monday on Dec 7', 'mon', on=(12, 7)),
+                      fc._w('friday on Dec 11', 'fri', on=(12, 11)),
+                      fc._d('Dec 7', 12, 7), fc._d('Dec 11', 12, 11)]}
+    assert fc.check_read(week, 'Mon-Fri, Dec 7-11')['ok']
+    assert fc.check_read(week, 'Mon Dec 7 - Fri Dec 11')['ok']
+    assert fc.check_read(week, 'Monday-Friday, Dec. 7-11')['ok']
+    assert not fc.check_read(week, 'Fri Dec 7 - Mon Dec 11')['ok']
+
+
+def test_a_weekday_kept_with_its_label_when_the_label_ends_its_line():
+    spec = BY_NAME['two_dates']
+    text = FAITHFUL['two_dates'][2]
+    assert text.split('\n')[2] == '**Permission slip due:**'
+    assert fc.check_read(spec, text)['ok']
+    assert fc._tied_to('**Trip day:**\nThursday, Nov 12', 'trip',
+                       fc._weekday_spans, 'thu')
+    assert not fc._tied_to('**Trip day:**\nMonday, Nov 12', 'trip',
+                           fc._weekday_spans, 'thu')
+
+
+def test_weekday_spans_have_the_same_shape_as_date_and_time_spans():
+    assert fc._weekday_spans('Mon Dec 7 - Friday') == [
+        (0, 3, {'mon'}), (12, 18, {'fri'})]
+    assert fc._weekday_spans('Saturdays') == []
+
+
+def test_abbreviation_dots_are_dropped_after_months_and_weekdays_only():
+    assert fc._no_abbrev_dots('Mon. Nov. 9, Tues. Dec. 1') == (
+        'Mon Nov 9, Tues Dec 1')
+    assert fc._no_abbrev_dots('Thurs. Aug. 13. Sun. Sept. 5') == (
+        'Thurs Aug 13. Sun Sept 5')
+    assert fc._no_abbrev_dots('See you Monday. Next week.') == (
+        'See you Monday. Next week.')
+    assert fc._no_abbrev_dots(None) == ''
+
+
+def test_facts_made_before_the_anchors_still_work():
+    old_weekday = {'kind': 'weekday', 'label': 'sat', 'value': 'sat'}
+    old_time = {'kind': 'time', 'label': 'ten', 'value': 600, 'near': None}
+    assert fc._fact_check(old_weekday, 'Saturday')
+    assert not fc._fact_check(old_weekday, 'Sunday')
+    assert fc._fact_check(old_time, 'Open 10 AM')
