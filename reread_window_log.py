@@ -5,7 +5,9 @@ days, capped at MAX_EMAILS). Much of it was already read for yesterday's
 letter. Before anyone changes the writer to read only mail since the last
 letter, this logs one line per build with how many emails are in the window
 and how many of them are newer than the previous letter, so the saving can
-be measured on real builds first.
+be measured on real builds first. It also logs the characters of email text
+in the window and in the newer mail, because the writer's cost follows text
+length, not the number of emails.
 
 It logs counts only. It never changes what the writer reads or what is sent,
 it is fail-open (any error prints one short skip line and the build goes on),
@@ -42,7 +44,9 @@ def email_received_time(email):
     """When the email arrived, as an aware UTC datetime, or None.
 
     Gmail's own receipt clock (`received_at`: internalDate in milliseconds,
-    seconds, or ISO text) first, else the `date` header. Never raises.
+    seconds, or ISO text) first, else the `date` header, else
+    `internal_date`, in the same order todo_currency reads them. Never
+    raises.
     """
     try:
         raw = (email or {}).get('received_at')
@@ -51,11 +55,15 @@ def email_received_time(email):
             return got
         header = (email or {}).get('date')
         if header:
-            from email.utils import parsedate_to_datetime
-            parsed = parsedate_to_datetime(str(header))
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            return parsed.astimezone(timezone.utc)
+            try:
+                from email.utils import parsedate_to_datetime
+                parsed = parsedate_to_datetime(str(header))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed.astimezone(timezone.utc)
+            except Exception:
+                pass
+        return _parse_receipt((email or {}).get('internal_date'))
     except Exception:
         pass
     return None
@@ -79,27 +87,56 @@ def _parse_receipt(raw):
         return None
 
 
+def email_chars(email):
+    """Characters this email adds to the writer's prompt, measured the same
+    way the writer measures its window (trimmed body plus subject, sender
+    and a fixed per-email overhead). Only the number is used; nothing from
+    the email is logged. Never raises: 0 when it cannot be measured."""
+    try:
+        import oneshot_digest
+        return int(oneshot_digest._writer_email_chars(email))
+    except Exception:
+        try:
+            if not isinstance(email, dict):
+                return 0
+            return (len(str(email.get('body') or ''))
+                    + len(str(email.get('subject') or ''))
+                    + len(str(email.get('sender') or '')) + 120)
+        except Exception:
+            return 0
+
+
 def count_window(emails, since):
     """Pure counts: total, how many arrived strictly after `since` (None when
-    there is no `since`), and how many have no readable time. An email with
-    no readable time is never counted as newer."""
+    there is no `since`), how many have no readable time, the characters of
+    email text in the whole window, and the characters in the mail that is
+    newer than `since` (None when there is no `since`). An email with no
+    readable time is never counted as newer."""
     items = list(emails or [])
     newer = 0
     unknown = 0
+    total_chars = 0
+    newer_chars = 0
     for email in items:
+        chars = email_chars(email)
+        total_chars += chars
         got = email_received_time(email)
         if got is None:
             unknown += 1
         elif since is not None and got > since:
             newer += 1
+            newer_chars += chars
     return {'total': len(items),
             'newer': None if since is None else newer,
-            'unknown_time': unknown}
+            'unknown_time': unknown,
+            'total_chars': total_chars,
+            'newer_chars': None if since is None else newer_chars}
 
 
 def format_line(counts, *, caller, live, window_days, cap, since, now=None):
     """The one log line: fixed words and numbers only."""
     newer = counts.get('newer')
+    newer_chars = counts.get('newer_chars')
     if since is None:
         found, hours = 'none', 'na'
     else:
@@ -111,6 +148,8 @@ def format_line(counts, *, caller, live, window_days, cap, since, now=None):
         f'window_days={window_days} cap={cap} total={counts["total"]} '
         f'newer_than_last_letter={"na" if newer is None else newer} '
         f'unknown_time={counts["unknown_time"]} '
+        f'total_chars={counts.get("total_chars", 0)} '
+        f'newer_chars={"na" if newer_chars is None else newer_chars} '
         f'last_letter={found} hours_since_last_letter={hours}')
 
 

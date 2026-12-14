@@ -26,6 +26,7 @@ NOW = datetime(2026, 8, 29, 11, 54, 0, tzinfo=UTC)
 LINE_RE = re.compile(
     r'^\[reread-window\] caller=[a-z_.]+ live=[01] window_days=\d+ '
     r'cap=\d+ total=\d+ newer_than_last_letter=(\d+|na) unknown_time=\d+ '
+    r'total_chars=\d+ newer_chars=(\d+|na) '
     r'last_letter=(found|none) hours_since_last_letter=(\d+\.\d|na)$')
 
 
@@ -57,20 +58,28 @@ def test_count_window_splits_before_at_and_after_the_previous_letter():
         _mail(4, _ms(SINCE + timedelta(hours=9))),
     ]
     counts = rwl.count_window(emails, SINCE)
-    assert counts == {'total': 4, 'newer': 2, 'unknown_time': 0}
+    chars = [od._writer_email_chars(e) for e in emails]
+    assert counts == {'total': 4, 'newer': 2, 'unknown_time': 0,
+                      'total_chars': sum(chars),
+                      'newer_chars': chars[2] + chars[3]}
 
 
 def test_an_email_with_no_readable_time_is_never_newer():
     emails = [_mail(1, _ms(SINCE + timedelta(hours=1))), _mail(2),
               _mail(3, 'garbage', date='not a date')]
     counts = rwl.count_window(emails, SINCE)
-    assert counts == {'total': 3, 'newer': 1, 'unknown_time': 2}
+    chars = [od._writer_email_chars(e) for e in emails]
+    assert counts == {'total': 3, 'newer': 1, 'unknown_time': 2,
+                      'total_chars': sum(chars), 'newer_chars': chars[0]}
 
 
 def test_no_previous_letter_means_newer_is_none_and_total_is_right():
     emails = [_mail(1, _ms(SINCE)), _mail(2), _mail(3, _ms(NOW))]
     counts = rwl.count_window(emails, None)
-    assert counts == {'total': 3, 'newer': None, 'unknown_time': 1}
+    assert counts == {'total': 3, 'newer': None, 'unknown_time': 1,
+                      'total_chars': sum(od._writer_email_chars(e)
+                                        for e in emails),
+                      'newer_chars': None}
     line = rwl.format_line(counts, caller='oneshot_digest', live=True,
                            window_days=2, cap=120, since=None, now=NOW)
     assert 'newer_than_last_letter=na' in line
@@ -158,18 +167,21 @@ def test_previous_letter_time_never_returns_another_users_letter(temp_db):
 # ------------------------------------------------------------ format_line
 
 def test_format_line_is_pinned():
-    counts = {'total': 57, 'newer': 14, 'unknown_time': 0}
+    counts = {'total': 57, 'newer': 14, 'unknown_time': 0,
+              'total_chars': 91234, 'newer_chars': 20110}
     since = NOW - timedelta(hours=23, minutes=54)
     line = rwl.format_line(counts, caller='oneshot_digest', live=True,
                            window_days=2, cap=120, since=since, now=NOW)
     assert line == (
         '[reread-window] caller=oneshot_digest live=1 window_days=2 cap=120 '
         'total=57 newer_than_last_letter=14 unknown_time=0 '
+        'total_chars=91234 newer_chars=20110 '
         'last_letter=found hours_since_last_letter=23.9')
 
 
 def test_format_line_marks_previews_and_clamps_negative_hours():
-    counts = {'total': 2, 'newer': 0, 'unknown_time': 1}
+    counts = {'total': 2, 'newer': 0, 'unknown_time': 1,
+              'total_chars': 800, 'newer_chars': 0}
     line = rwl.format_line(counts, caller='oneshot_digest.shadow', live=False,
                            window_days=2, cap=120,
                            since=NOW + timedelta(hours=3), now=NOW)
@@ -179,12 +191,14 @@ def test_format_line_marks_previews_and_clamps_negative_hours():
 
 
 def test_format_line_none_since_matches_the_documented_shape():
-    line = rwl.format_line({'total': 5, 'newer': None, 'unknown_time': 5},
+    line = rwl.format_line({'total': 5, 'newer': None, 'unknown_time': 5,
+                            'total_chars': 4100, 'newer_chars': None},
                            caller='oneshot_digest', live=True, window_days=2,
                            cap=120, since=None)
     assert line == (
         '[reread-window] caller=oneshot_digest live=1 window_days=2 cap=120 '
         'total=5 newer_than_last_letter=na unknown_time=5 '
+        'total_chars=4100 newer_chars=na '
         'last_letter=none hours_since_last_letter=na')
 
 
@@ -206,11 +220,14 @@ def test_the_log_line_is_counts_only(temp_db, capsys):
     }]
     counts = rwl.log_window(temp_db, uid, emails, caller='oneshot_digest',
                             live=True, window_days=2, cap=120, now=NOW)
-    assert counts == {'total': 2, 'newer': 1, 'unknown_time': 0}
+    chars = [od._writer_email_chars(e) for e in emails]
+    assert counts == {'total': 2, 'newer': 1, 'unknown_time': 0,
+                      'total_chars': sum(chars), 'newer_chars': chars[0]}
     lines = _lines(capsys)
     assert len(lines) == 1
     line = lines[0]
     assert LINE_RE.match(line), line
+    assert f'total_chars={sum(chars)} newer_chars={chars[0]} ' in line
     for secret in ('MSGID-zq81', 'SUBJECT-vexillum-77', 'private-school',
                    'BODY-quokka-secret-42', 'parent.zq', 'Sender Person',
                    uid, FOUNDER):
@@ -298,8 +315,11 @@ def test_an_ordinary_build_logs_one_line_with_the_right_counts(
     assert len(lines) == 1, lines
     assert LINE_RE.match(lines[0]), lines[0]
     assert ('caller=oneshot_digest live=0 window_days=2 cap=120 total=5 '
-            'newer_than_last_letter=2 unknown_time=0 last_letter=found'
-            ) in lines[0]
+            'newer_than_last_letter=2 unknown_time=0 ') in lines[0]
+    assert 'last_letter=found' in lines[0]
+    chars = [od._writer_email_chars(e) for e in emails]
+    assert (f'total_chars={sum(chars)} '
+            f'newer_chars={chars[0] + chars[1]} ') in lines[0]
 
 
 def test_a_live_build_marks_live_and_logs_the_cap(one_brain, family, capsys):
@@ -382,3 +402,118 @@ def test_the_pre_graded_path_logs_nothing(one_brain, family, capsys):
         db, uid, client=_writer(), emails=[HOMECOMING_EMAIL],
         persist=False, as_of='2026-08-29', check=False, parsed=graded)
     assert _lines(capsys) == []
+
+# ---------------------------------------------------------- character counts
+
+def test_character_counts_split_the_window_the_same_way_as_the_email_counts():
+    emails = [
+        _mail(1, _ms(SINCE - timedelta(hours=5)), body='x' * 3000),
+        _mail(2, _ms(SINCE + timedelta(hours=1)), body='y' * 200),
+        _mail(3, None, body="z" * 50,
+              internal_date=_ms(SINCE + timedelta(hours=2))),
+        _mail(4, body='no time ' * 40),
+    ]
+    counts = rwl.count_window(emails, SINCE)
+    chars = [od._writer_email_chars(e) for e in emails]
+    assert counts['total_chars'] == sum(chars) == od.writer_window_chars(emails)
+    # Email 3 is timed by internal_date only, so its characters count as newer.
+    assert counts['newer'] == 2
+    assert counts['newer_chars'] == chars[1] + chars[2]
+    assert counts['newer_chars'] < counts['total_chars']
+    line = rwl.format_line(counts, caller='oneshot_digest', live=True,
+                           window_days=2, cap=120, since=SINCE, now=NOW)
+    assert LINE_RE.match(line), line
+    assert (f'total_chars={sum(chars)} '
+            f'newer_chars={chars[1] + chars[2]} ') in line
+
+
+def test_character_counts_follow_text_length_not_email_count():
+    short = [_mail(1, _ms(SINCE + timedelta(hours=1)), body='hi')]
+    long = [_mail(1, _ms(SINCE + timedelta(hours=1)), body='hi ' * 1000)]
+    assert (rwl.count_window(long, SINCE)['newer_chars']
+            > rwl.count_window(short, SINCE)['newer_chars'] + 2000)
+
+
+def test_character_counts_use_the_body_as_the_writer_trims_it():
+    # A long quoted reply tail is trimmed before the writer reads it, so the
+    # count should not charge for it either.
+    plain = _mail(1, _ms(NOW), body='School picture day is Friday.')
+    quoted = _mail(1, _ms(NOW), body=(
+        'School picture day is Friday.\n\nOn Mon, Aug 24, 2026 at 9:00 AM '
+        'Office <office@school.org> wrote:\n' + '> old text\n' * 500))
+    assert rwl.email_chars(quoted) == rwl.email_chars(plain)
+    assert rwl.email_chars(plain) == od._writer_email_chars(plain)
+
+
+def test_character_count_falls_back_when_the_writer_measure_is_unavailable(
+        monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError('measure down')
+    monkeypatch.setattr(od, '_writer_email_chars', boom)
+    mail = _mail(1, _ms(NOW), body='hello')
+    assert rwl.email_chars(mail) == (
+        len('hello') + len('Subject 1') + len('office@school.org') + 120)
+    counts = rwl.count_window([mail, 'not a dict', None], SINCE)
+    assert counts['total'] == 3
+    assert counts['total_chars'] == rwl.email_chars(mail)
+
+
+def test_character_count_never_raises_on_bad_values():
+    for bad in (None, 'text', 5, [], {'body': None}, {'body': ['x']},
+                {'subject': object()}):
+        assert isinstance(rwl.email_chars(bad), int)
+
+
+def test_no_previous_letter_logs_total_chars_and_na_for_newer_chars(
+        temp_db, capsys):
+    uid = temp_db.create_user(email=FOUNDER, google_id='g-1')
+    emails = [_mail(1, _ms(NOW), body='a' * 100),
+              _mail(2, _ms(NOW), body='b' * 300)]
+    counts = rwl.log_window(temp_db, uid, emails, caller='oneshot_digest',
+                            live=True, window_days=2, cap=120, now=NOW)
+    assert counts['newer_chars'] is None
+    assert counts['total_chars'] == od.writer_window_chars(emails)
+    line = _lines(capsys)[0]
+    assert f'total_chars={counts["total_chars"]} newer_chars=na ' in line
+    assert LINE_RE.match(line), line
+
+
+# ------------------------------------------------------------- internal_date
+
+def test_internal_date_is_read_when_received_at_and_date_are_missing():
+    want = datetime(2026, 8, 28, 13, 30, 0, tzinfo=UTC)
+    ms = int(want.timestamp() * 1000)
+    assert rwl.email_received_time({'internal_date': str(ms)}) == want
+    assert rwl.email_received_time({'internal_date': ms}) == want
+    assert rwl.email_received_time(
+        {'internal_date': '2026-08-28T13:30:00Z'}) == want
+
+
+def test_internal_date_is_read_when_the_date_header_is_unreadable():
+    want = SINCE + timedelta(hours=3)
+    assert rwl.email_received_time(
+        {'date': 'garbage', 'internal_date': _ms(want)}) == want
+    assert rwl.email_received_time(
+        {'received_at': '', 'date': '', 'internal_date': _ms(want)}) == want
+
+
+def test_received_at_and_the_date_header_win_over_internal_date():
+    other = _ms(SINCE + timedelta(days=3))
+    assert rwl.email_received_time(
+        {'received_at': _ms(SINCE), 'internal_date': other}) == SINCE
+    assert rwl.email_received_time(
+        {'date': 'Fri, 28 Aug 2026 09:00:00 -0400',
+         'internal_date': other}) == datetime(2026, 8, 28, 13, 0, tzinfo=UTC)
+
+
+def test_internal_date_only_emails_are_counted_as_newer_or_older():
+    emails = [
+        _mail(1, None, internal_date=_ms(SINCE - timedelta(hours=2))),
+        _mail(2, None, internal_date=_ms(SINCE + timedelta(hours=2))),
+        _mail(3, None, internal_date='garbage'),
+        _mail(4, None, internal_date=True),
+    ]
+    counts = rwl.count_window(emails, SINCE)
+    assert counts['total'] == 4
+    assert counts['newer'] == 1
+    assert counts['unknown_time'] == 2
