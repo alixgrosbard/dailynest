@@ -34,6 +34,10 @@ What it measures, per candidate Grok model, against grok-4.6:
    (tests/fixtures/writer_bench/history.json) beside this run; `--history`
    prints only those. See writer_path_bench.py for where the production
    path differs from a real send.
+   Until tests/fixtures/writer_bench/production_flags.json is filled from a
+   saved copy of the live admin flags page (--record-flags), every writer
+   result, THIS RUN line, failure line, WRITER_SETTINGS line and step
+   summary heading is labelled "code defaults, not live settings".
 2. PICTURES: synthetic flyers drawn here with Pillow (made-up school,
    made-up dates). Each read is scored by flyer_checks.py: every printed
    date, time, deadline, place and price must come back exactly (a swapped
@@ -149,6 +153,22 @@ def _summ(model, calls):
 # 1. Writer
 # ---------------------------------------------------------------------------
 
+def writer_settings_label(res=None, path=None):
+    """How a writer result's switches were set, in words. The older path
+    never applies a recorded flags file (only run_production_letter reads
+    one), so it is always the code defaults."""
+    res = res or {}
+    path = path or res.get('path') or writer_path_bench.PATH_PRODUCTION
+    if path == writer_path_bench.PATH_OLDER:
+        return writer_path_bench.NO_RECORD_LABEL
+    if res.get('settings'):
+        return res['settings']
+    flags = (res.get('path_report') or {}).get('flags')
+    if flags:
+        return flags
+    return writer_path_bench.flags_label(writer_path_bench.load_flags_record())
+
+
 def bench_writer(model, runs=3, path='older', second_readers=True,
                  show_engine_log=False):
     """Run the writer pack `runs` times on one model. `path` is 'older' (the
@@ -166,6 +186,7 @@ def bench_writer(model, runs=3, path='older', second_readers=True,
         return _bench_writer_production(model, runs, rec, second_readers,
                                         show_engine_log)
     results = []
+    label = writer_settings_label(path='older')
     for i in range(runs):
         try:
             parsed = cmp._run_brief(cmp.KEEP_EMAILS + cmp.JUNK_EMAILS, rec)
@@ -177,7 +198,8 @@ def bench_writer(model, runs=3, path='older', second_readers=True,
             old = cmp.score_keep(parsed,
                                  cardinal=cmp.cardinal_before_revisions())
             results.append({
-                'run': i + 1, 'path': 'older', 'pass': bool(s['pass']),
+                'run': i + 1, 'path': 'older', 'settings': label,
+                'pass': bool(s['pass']),
                 'kid_match': 'combined label counts',
                 'keep_missed': len((s.get('keep') or {}).get('missed') or []),
                 # Which frozen-checklist items were not found, and why.
@@ -200,11 +222,12 @@ def bench_writer(model, runs=3, path='older', second_readers=True,
                 'error': s.get('error'),
             })
         except Exception as e:  # noqa: BLE001
-            results.append({'run': i + 1, 'path': 'older', 'pass': False,
-                            'kid_match': 'combined label counts',
+            results.append({'run': i + 1, 'path': 'older', 'settings': label,
+                            'pass': False, 'kid_match': 'combined label counts',
                             'error': type(e).__name__})
     out = _summ(model, rec.calls)
     out['path'] = 'older'
+    out['settings'] = label
     out['kid_match'] = 'combined label counts'
     out['runs'] = results
     out['pass_all'] = all(r['pass'] for r in results)
@@ -232,6 +255,7 @@ def _bench_writer_production(model, runs, rec, second_readers,
                     'output_tokens': 0}
     reader_models = {}
     path_report = None
+    label = writer_settings_label(path=writer_path_bench.PATH_PRODUCTION)
     for i in range(runs):
         try:
             res = writer_path_bench.run_production_letter(
@@ -252,7 +276,7 @@ def _bench_writer_production(model, runs, rec, second_readers,
             problems = list(res.get('problems') or [])
             built = not res.get('error')
             run = {
-                'run': i + 1, 'path': 'production',
+                'run': i + 1, 'path': 'production', 'settings': label,
                 'kid_match': 'exact',
                 'second_readers': {k: v for k, v in readers.items()
                                    if k != 'calls'},
@@ -293,10 +317,11 @@ def _bench_writer_production(model, runs, rec, second_readers,
             results.append(run)
         except Exception as e:  # noqa: BLE001
             results.append({'run': i + 1, 'path': 'production',
-                            'kid_match': 'exact',
+                            'settings': label, 'kid_match': 'exact',
                             'pass': False, 'error': type(e).__name__})
     out = _summ(model, rec.calls)
     out['path'] = 'production'
+    out['settings'] = label
     out['kid_match'] = 'exact'
     out['path_report'] = path_report
     out['second_reader_usage'] = dict(
@@ -371,6 +396,7 @@ def this_run_lines(report):
                     line += ', second readers cost unknown'
                 else:
                     line += f", second readers ${usage['list_usd']}"
+            line += f', settings: {writer_settings_label(res, path)}'
             lines.append(line)
     return lines
 
@@ -606,7 +632,8 @@ def evaluate(report):
             bad = [r for r in res.get('runs') or [] if not r.get('pass')]
             missed = sum(r.get('keep_missed', 0) or 0 for r in bad)
             path = res.get('path') or default_path
-            line = (f'writer {model} [{path} path]: {len(bad)} of '
+            line = (f'writer {model} [{path} path; '
+                    f'{writer_settings_label(res, path)}]: {len(bad)} of '
                     f'{len(res.get("runs") or [])} runs failed ({missed} '
                     f'checklist items missed in total, '
                     f'{res.get("errors", 0)} errored calls)')
@@ -635,6 +662,29 @@ def evaluate(report):
     return failures
 
 
+def _writer_settings_text(report):
+    """(labels, note) for every writer result in the report, or None when
+    it has none. The note is only given while no flags record exists."""
+    by_path = {}
+    for key, default_path in (('writer', None), ('writer_older',
+                                                 writer_path_bench.PATH_OLDER)):
+        for res in (report.get(key) or {}).values():
+            path = res.get('path') or default_path or (
+                report.get('writer_path')
+                if report.get('writer_path') in writer_path_bench.PATHS
+                else writer_path_bench.PATH_PRODUCTION)
+            by_path.setdefault(path, writer_settings_label(res, path))
+    if not by_path:
+        return None
+    labels = set(by_path.values())
+    if len(labels) == 1:
+        text = labels.pop()
+    else:
+        text = '; '.join(f'{p} path: {l}' for p, l in sorted(by_path.items()))
+    note = writer_path_bench.settings_note(writer_path_bench.load_flags_record())
+    return text, note
+
+
 def _write_step_summary(report, failures):
     path = os.environ.get('GITHUB_STEP_SUMMARY')
     if not path:
@@ -643,6 +693,11 @@ def _write_step_summary(report, failures):
         with open(path, 'a', encoding='utf-8') as fh:
             fh.write('## Cheaper-model bench: %s\n\n' % (
                 'FAILED' if failures else 'passed'))
+            settings = _writer_settings_text(report)
+            if settings and settings[1]:
+                fh.write('**Writer results: %s.** %s\n\n' % settings)
+            elif settings:
+                fh.write('Writer results: %s.\n\n' % settings[0])
             for line in failures:
                 fh.write('- %s\n' % line)
             if not failures:
@@ -750,7 +805,15 @@ def main(argv=None):
     print('REPORT_JSON ' + json.dumps(report))
     failures = evaluate(report)
     _write_step_summary(report, failures)
+    settings = _writer_settings_text(report)
+    settings_line = ''
+    if settings:
+        settings_line = 'WRITER_SETTINGS ' + settings[0]
+        if settings[1]:
+            settings_line += ': ' + settings[1]
     if failures:
+        if settings_line:
+            print(settings_line)
         # Exit non-zero so the workflow run is marked failed. The report
         # above is still in the log. The baseline (grok-4.6) is held to the
         # same bar as the candidates, so a failing baseline fails the run
@@ -762,6 +825,8 @@ def main(argv=None):
             tag = 'baseline' if BASELINE_MODEL in line else 'candidate'
             print(f'  [{tag}] {line}')
         return 1
+    if settings_line:
+        print(settings_line)
     print('BENCH PASSED: every model that ran passed its bar')
     return 0
 

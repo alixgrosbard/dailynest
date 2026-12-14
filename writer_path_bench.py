@@ -40,7 +40,9 @@ WHERE THIS DIFFERS FROM A REAL SEND
     supplied (tests/fixtures/writer_bench/production_flags.json, filled only
     from a saved copy of the live site's admin flags page). The Render service
     is at its environment variable limit, so most production settings are the
-    code defaults and a benchmark that guessed them would be guessing.
+    code defaults and a benchmark that guessed them would be guessing. Until
+    that file is recorded every result is labelled NO_RECORD_LABEL ("code
+    defaults, not live settings").
   * Mail is the frozen pack, served as gathered mail (live_source_loader) so
     the build treats it the way it treats a real gather. That is what lets the
     date second read run.
@@ -161,7 +163,13 @@ FLAGS_RECORD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     'tests', 'fixtures', 'writer_bench', 'production_flags.json')
 
-NO_RECORD_LABEL = 'code defaults, production flags not recorded'
+NO_RECORD_LABEL = 'code defaults, not live settings'
+NO_RECORD_NOTE = (
+    'Every switch ran at the value written in the code (plus the forced '
+    'one-brain switch), not the values the live site runs with, because '
+    'tests/fixtures/writer_bench/production_flags.json has not been filled '
+    'from a saved copy of the live admin flags page '
+    '(model_cost_bench.py --record-flags).')
 
 _FLAGS_ABOUT = (
     "The switch states the live site reports on its admin flags page. This "
@@ -358,6 +366,12 @@ def flags_label(record):
         return NO_RECORD_LABEL
     return 'recorded by %s at %s' % (record.get('recorded_by'),
                                      record.get('recorded_at') or 'an unknown time')
+
+
+def settings_note(record):
+    """The one-sentence reason behind NO_RECORD_LABEL, or '' once a record
+    exists."""
+    return '' if _is_recorded(record) else NO_RECORD_NOTE
 
 
 # ---------------------------------------------------------------------------
@@ -890,5 +904,6 @@ __all__ = [
     'PATH_OLDER', 'PATH_PRODUCTION', 'PATHS', 'PATH_ABOUT', 'FORCED_ENV',
     'HARNESS_ENV', 'run_production_letter', 'path_report',
     'flags_record_from_admin_json', 'load_flags_record', 'write_flags_record',
-    'flags_env', 'flag_problems', 'flags_label', 'printed_from_rows',
+    'flags_env', 'flag_problems', 'flags_label', 'settings_note',
+    'NO_RECORD_LABEL', 'NO_RECORD_NOTE', 'printed_from_rows',
 ]

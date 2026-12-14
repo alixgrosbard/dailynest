@@ -747,16 +747,14 @@ def test_the_checked_in_flags_record_is_empty_and_changes_nothing():
     assert rec['values'] == {} and rec['not_recordable'] == {}
     assert wpb.flags_env(rec) == ({}, [], [])
     assert wpb.flag_problems(rec) == []
-    assert wpb.flags_label(rec) == (
-        'code defaults, production flags not recorded')
+    assert wpb.flags_label(rec) == 'code defaults, not live settings'
     with open(wpb.FLAGS_RECORD_PATH, encoding='utf-8') as fh:
         assert json.load(fh) == wpb.empty_flags_record()
 
 
 def test_every_result_says_the_flags_were_not_recorded(checker):
     res = run(FakeWriter(writer_payload()))
-    assert res['path_report']['flags'] == (
-        'code defaults, production flags not recorded')
+    assert res['path_report']['flags'] == 'code defaults, not live settings'
 
 
 def test_the_real_admin_flags_page_parses_into_a_record(client, monkeypatch):

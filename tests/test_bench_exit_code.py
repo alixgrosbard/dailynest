@@ -13,6 +13,8 @@ import types
 
 import pytest
 
+LABEL = 'code defaults, not live settings'
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
@@ -426,21 +428,21 @@ def test_a_failing_production_result_fails_a_both_run(monkeypatch, capsys):
         args=['--writer-models', 'grok-4.3', '--writer-path', 'both']
         + _NO_OTHER_PARTS)
     assert code == 1
-    assert '[candidate] writer grok-4.3 [production path]' in out
+    assert '[candidate] writer grok-4.3 [production path; ' + LABEL + ']' in out
 
 
 def test_the_failure_line_names_the_path():
     prod = _path_writer('production', False, 3)
     older = _path_writer('older', False, 3)
     out = bench.evaluate(_report(writer={'grok-4.3': prod}))
-    assert out[0].startswith('writer grok-4.3 [production path]: 1 of 3 '
-                             'runs failed (3 checklist items missed in total')
+    assert out[0].startswith('writer grok-4.3 [production path; ' + LABEL
+                             + ']: 1 of 3 runs failed (3 checklist items missed in total')
     out = bench.evaluate(_report(writer={'grok-4.3': older}))
-    assert out[0].startswith('writer grok-4.3 [older path]: 1 of 3 runs '
-                             'failed')
+    assert out[0].startswith('writer grok-4.3 [older path; ' + LABEL
+                             + ']: 1 of 3 runs failed')
     out = bench.evaluate(_report(writer={'grok-4.3': _writer(False, 3)},
                                  writer_path='older'))
-    assert '[older path]' in out[0]
+    assert '[older path; ' + LABEL + ']' in out[0]
 
 
 def test_a_run_that_was_not_faithful_says_so_in_the_failure_line():
@@ -452,7 +454,8 @@ def test_a_run_that_was_not_faithful_says_so_in_the_failure_line():
     res['pass_all'] = False
     out = bench.evaluate(_report(writer={'grok-4.3': res}))
     assert len(out) == 1
-    assert out[0].startswith('writer grok-4.3 [production path]: 1 of 3')
+    assert out[0].startswith('writer grok-4.3 [production path; ' + LABEL
+                            + ']: 1 of 3')
     assert ('; the run was not a faithful production-path run: a checker '
             'client could not be built') in out[0]
 
@@ -514,15 +517,17 @@ def test_a_writer_run_prints_this_run_beside_the_history(monkeypatch,
     assert this == [
         'THIS RUN path=production checklist=dec2026 grok-4.3: passed 3 of 3, '
         'missed per run [0, 0, 0], 41.2s avg, $0.0612 list, second readers '
-        '$0.0123',
+        '$0.0123, settings: ' + LABEL,
         'THIS RUN path=older checklist=dec2026 grok-4.3: passed 3 of 3, '
-        'missed per run [0, 0, 0], 20.0s avg, $0.0217 list']
+        'missed per run [0, 0, 0], 20.0s avg, $0.0217 list, settings: '
+        + LABEL]
     last_history = max(i for i, x in enumerate(lines)
                        if x.startswith('HISTORY '))
     first_this = min(i for i, x in enumerate(lines)
                      if x.startswith('THIS RUN '))
     last_writer = max(i for i, x in enumerate(lines)
-                      if x.startswith('WRITER'))
+                      if x.startswith('WRITER')
+                      and not x.startswith('WRITER_SETTINGS'))
     assert last_writer < last_history < first_this
 
 
@@ -534,7 +539,7 @@ def test_second_reader_cost_unknown_is_said_not_shown_as_zero(monkeypatch,
         monkeypatch, capsys, writer={'grok-4.3': prod},
         args=['--writer-models', 'grok-4.3'] + _NO_OTHER_PARTS)
     line = next(x for x in out.splitlines() if x.startswith('THIS RUN '))
-    assert line.endswith(', second readers cost unknown')
+    assert line.endswith(', second readers cost unknown, settings: ' + LABEL)
 
 
 def test_the_step_summary_carries_the_writer_history(monkeypatch, tmp_path):
@@ -637,7 +642,7 @@ RUN_FIELDS = {
     'keep_of', 'keep_missed_before_revision', 'keep_missed_items_before_revision',
     'junk_hits', 'builds_ok', 'n_events', 'n_actions', 'n_events_engine',
     'n_actions_engine', 'todos_not_printed', 'hidden_rows',
-    'second_readers', 'problems', 'error', 'engine_log_tags'}
+    'second_readers', 'problems', 'error', 'engine_log_tags', 'settings'}
 
 
 def test_bench_writer_on_the_production_path_reports_the_run_fields(
@@ -663,8 +668,7 @@ def test_bench_writer_on_the_production_path_reports_the_run_fields(
     assert 'calls' not in readers and readers['enabled'] is True
     assert readers['usage']['calls'] >= 2
     assert out['path_report']['one_brain'] is True
-    assert out['path_report']['flags'] == (
-        'code defaults, production flags not recorded')
+    assert out['path_report']['flags'] == LABEL
     usage = out['second_reader_usage']
     assert usage['calls'] >= 4 and usage['errors'] == 0
     assert usage['list_usd'] is None
@@ -686,7 +690,8 @@ def test_the_production_path_checklist_miss_is_labelled(monkeypatch,
     assert run['keep_missed_before_revision'] == 1
     assert 'must be undated' not in run['keep_missed_items_before_revision'][0]
     failures = bench.evaluate({'writer': {'grok-4.3': out}})
-    assert failures[0].startswith('writer grok-4.3 [production path]: 1 of 1')
+    assert failures[0].startswith(
+        'writer grok-4.3 [production path; ' + LABEL + ']: 1 of 1')
 
 
 def test_a_production_run_with_a_down_second_reader_cannot_pass(
@@ -803,7 +808,7 @@ def test_the_older_path_output_is_unchanged_except_for_the_path_keys(
     out = bench.bench_writer('grok-4.3', runs=1, path='older')
     assert out['path'] == 'older'
     assert set(out['runs'][0]) == {
-        'run', 'path', 'kid_match', 'pass', 'keep_missed',
+        'run', 'path', 'settings', 'kid_match', 'pass', 'keep_missed',
         'keep_missed_items', 'keep_of', 'keep_missed_before_revision',
         'keep_missed_items_before_revision', 'junk_hits', 'builds_ok',
         'n_events', 'n_actions', 'n_actions_before_cap', 'error'}
@@ -939,3 +944,175 @@ def test_main_prints_only_the_older_kid_rule_for_the_older_path(
 
 def test_the_kid_rule_lines_have_no_em_dash():
     assert '\u2014' not in PRODUCTION_RULE_LINE + OLDER_RULE_LINE
+
+
+# ---------------------------------------------------------------------------
+# the label on every writer result a person reads
+# ---------------------------------------------------------------------------
+
+NOTE = ('Every switch ran at the value written in the code (plus the forced '
+        'one-brain switch), not the values the live site runs with, because '
+        'tests/fixtures/writer_bench/production_flags.json has not been '
+        'filled from a saved copy of the live admin flags page '
+        '(model_cost_bench.py --record-flags).')
+
+
+@pytest.fixture
+def recorded_flags(monkeypatch, tmp_path):
+    import writer_path_bench as wpb
+    rec = wpb.empty_flags_record()
+    rec.update({'recorded_by': 'Alix, Dec 14', 'recorded_at': 'Dec 14',
+                'values': {'DATE_SECOND_READ': 'act'}})
+    target = tmp_path / 'recorded_flags.json'
+    wpb.write_flags_record(rec, str(target))
+    monkeypatch.setattr(wpb, 'FLAGS_RECORD_PATH', str(target))
+    return wpb.flags_label(rec)
+
+
+def test_the_label_and_note_are_exact_and_empty_once_recorded():
+    import writer_path_bench as wpb
+    empty = wpb.empty_flags_record()
+    assert wpb.NO_RECORD_LABEL == LABEL
+    assert wpb.flags_label(empty) == LABEL
+    assert wpb.settings_note(empty) == wpb.NO_RECORD_NOTE == NOTE
+    recorded = dict(empty, recorded_by='x', recorded_at='y')
+    assert wpb.settings_note(recorded) == ''
+    assert LABEL not in wpb.flags_label(recorded)
+
+
+def test_this_run_lines_carry_the_label_on_both_paths():
+    rep = _report(writer={'grok-4.3': _path_writer('production')},
+                  writer_older={'grok-4.3': _path_writer('older')})
+    prod, older = bench.this_run_lines(rep)
+    assert prod.endswith('settings: ' + LABEL)
+    assert older.endswith('settings: ' + LABEL)
+
+
+def test_a_writer_failure_line_names_the_label():
+    out = bench.evaluate(_report(
+        writer={'grok-4.3': _path_writer('production', False, 2)}))
+    assert LABEL in out[0]
+
+
+def test_the_step_summary_heading_labels_writer_results(monkeypatch,
+                                                         tmp_path):
+    summary = tmp_path / 'summary.md'
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
+    rep = _report(writer={'grok-4.3': _path_writer('production')})
+    bench._write_step_summary(rep, [])
+    lines = summary.read_text().splitlines()
+    assert lines[0].startswith('## Cheaper-model bench: passed')
+    assert lines[2] == '**Writer results: ' + LABEL + '.** ' + NOTE
+    assert lines[4] == 'Every model that ran passed.'
+
+    summary.write_text('')
+    bench._write_step_summary(rep, ['writer grok-4.3 [production path; '
+                                    + LABEL + ']: 1 of 3 runs failed'])
+    lines = summary.read_text().splitlines()
+    assert lines[2].startswith('**Writer results: ' + LABEL)
+    assert lines[4].startswith('- writer grok-4.3')
+
+    summary.write_text('')
+    bench._write_step_summary(_report(ocr={'grok-4.3': _ocr()}), [])
+    text = summary.read_text()
+    assert 'Writer results' not in text and LABEL not in text
+
+
+@pytest.mark.parametrize('passing', [True, False])
+def test_main_prints_the_settings_line_beside_the_verdict(monkeypatch, capsys,
+                                                         passing):
+    code, out = _run_main(
+        monkeypatch, capsys,
+        writer={'grok-4.3': _path_writer('production', passing, 2)},
+        args=['--writer-models', 'grok-4.3'] + _NO_OTHER_PARTS)
+    lines = out.splitlines()
+    want = 'WRITER_SETTINGS ' + LABEL + ': ' + NOTE
+    assert lines.count(want) == 1
+    verdict = next(i for i, x in enumerate(lines)
+                   if x.startswith('BENCH '))
+    assert lines.index(want) == verdict - 1
+    assert code == (0 if passing else 1)
+    assert lines[verdict].startswith(
+        'BENCH PASSED' if passing else 'BENCH FAILED')
+
+
+def test_main_prints_no_settings_line_without_writer_results(monkeypatch,
+                                                              capsys):
+    code, out = _run_main(
+        monkeypatch, capsys, ocr={'grok-4.3': _ocr()},
+        args=['--writer-models', 'none', '--ocr-models', 'grok-4.3',
+              '--checker-models', 'none'])
+    assert code == 0 and 'WRITER_SETTINGS' not in out
+
+
+def test_every_run_and_result_of_both_paths_carry_the_settings(
+        monkeypatch, offline_production):
+    twp = offline_production
+    _use_writer(monkeypatch, twp.FakeWriter(twp.writer_payload()))
+    prod = bench.bench_writer('grok-4.3', runs=2, path='production')
+    assert prod['settings'] == LABEL
+    assert [r['settings'] for r in prod['runs']] == [LABEL, LABEL]
+
+    import oneshot_xai_compare as cmp
+
+    def boom(emails, client):
+        raise RuntimeError('writer down')
+    monkeypatch.setattr(cmp, '_run_brief', boom)
+    older = bench.bench_writer('grok-4.3', runs=2, path='older')
+    assert older['settings'] == LABEL
+    assert [r['settings'] for r in older['runs']] == [LABEL, LABEL]
+    assert all(r['error'] for r in older['runs'])
+
+
+def test_a_recorded_flags_file_changes_only_the_production_wording(
+        monkeypatch, capsys, tmp_path, recorded_flags):
+    assert LABEL not in recorded_flags
+    prod = _path_writer('production', settings=recorded_flags)
+    older = _path_writer('older')
+    rep = _report(writer={'grok-4.3': prod},
+                  writer_older={'grok-4.3': older})
+    prod_line, older_line = bench.this_run_lines(rep)
+    assert prod_line.endswith('settings: ' + recorded_flags)
+    assert LABEL not in prod_line
+    assert older_line.endswith('settings: ' + LABEL)
+
+    summary = tmp_path / 'summary.md'
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
+    bench._write_step_summary(_report(writer={'grok-4.3': prod}), [])
+    heading = summary.read_text().splitlines()[2]
+    assert heading == 'Writer results: ' + recorded_flags + '.'
+    assert LABEL not in heading
+
+    code, out = _run_main(
+        monkeypatch, capsys, writer={'grok-4.3': prod},
+        args=['--writer-models', 'grok-4.3'] + _NO_OTHER_PARTS)
+    assert code == 0
+    line = next(x for x in out.splitlines()
+                if x.startswith('WRITER_SETTINGS'))
+    assert line == 'WRITER_SETTINGS ' + recorded_flags
+    assert LABEL not in line
+
+
+def test_a_recorded_production_run_reads_the_label_from_the_record(
+        monkeypatch, offline_production, recorded_flags):
+    twp = offline_production
+    _use_writer(monkeypatch, twp.FakeWriter(twp.writer_payload()))
+    out = bench.bench_writer('grok-4.3', runs=1, path='production')
+    assert out['settings'] == recorded_flags
+    assert out['runs'][0]['settings'] == recorded_flags
+    assert out['path_report']['flags'] == recorded_flags
+    assert LABEL not in bench.this_run_lines({'writer': {'grok-4.3': out}})[0]
+
+
+def test_the_step_summary_and_settings_line_name_each_path_when_they_differ(
+        monkeypatch, capsys, tmp_path, recorded_flags):
+    prod = _path_writer('production', settings=recorded_flags)
+    code, out = _run_main(
+        monkeypatch, capsys, writer={'grok-4.3': prod},
+        writer_older={'grok-4.3': _path_writer('older')},
+        args=['--writer-models', 'grok-4.3', '--writer-path', 'both']
+        + _NO_OTHER_PARTS)
+    line = next(x for x in out.splitlines()
+                if x.startswith('WRITER_SETTINGS'))
+    assert line == ('WRITER_SETTINGS older path: ' + LABEL
+                    + '; production path: ' + recorded_flags)
