@@ -1,0 +1,7 @@
+{
+  "about": "The switch states the live site reports on its admin flags page. This file is filled only from a saved copy of that page's JSON, with `python3 model_cost_bench.py --record-flags <saved file> --recorded-by \"who, when\"`, and is never typed by hand. While recorded_by is null the benchmark runs every switch at its code default (plus the forced one-brain switch) and says so on every result. Switches the page cannot report in full are listed under not_recordable and stay at their code default.",
+  "recorded_by": null,
+  "recorded_at": null,
+  "values": {},
+  "not_recordable": {}
+}

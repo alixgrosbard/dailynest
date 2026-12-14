@@ -28,6 +28,15 @@
 # synthetic flyers on each candidate, printing pass counts, seconds,
 # tokens and list-price dollars. Both are by hand only.
 #
+# The bench's writer part now runs the same letter process customers
+# receive (the production path: the one-brain engine, its clean-up, the two
+# second readers and the real renderer), scored on the rows the letter
+# prints. `--writer-path older` (or `both`) runs the older letter mode for
+# side by side comparison; every result says which path made it. The
+# production path also calls the checker model for the two second readers,
+# so it needs the OpenAI or Anthropic key this job already has. It prints the
+# saved earlier writer runs beside this run; `--history` prints only those.
+#
 # The bench step FAILS the run (red) when any model that ran misses a
 # checklist item, misses or invents a flyer fact, returns a picture read that is
 # uncertain, cut off (token limit) or incomplete even when every fact is there,
@@ -50,7 +59,7 @@ on:
         required: false
         default: false
       bench_args:
-        description: "Bench only: extra flags, e.g. --writer-models none --checker-models none for the picture reads alone, or --flyer-set realistic for the synthetic realistic pictures (an uncertain, cut-off or incomplete picture read also fails the run)"
+        description: "Bench only: extra flags, e.g. --writer-models none --checker-models none for the picture reads alone, or --flyer-set realistic for the synthetic realistic pictures (an uncertain, cut-off or incomplete picture read also fails the run). The writer part runs the production letter path by default (it also calls the checker model for the two second readers); add --writer-path older or --writer-path both for the older letter mode, --second-readers off to skip the second readers"
         required: false
         default: ""
 

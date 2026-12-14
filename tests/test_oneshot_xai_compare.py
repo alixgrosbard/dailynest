@@ -577,3 +577,168 @@ def test_cardinal_before_revisions_is_the_aug_23_checklist():
     _handbook(aug23)['child'] = 'Family'
     assert cmp.score_keep(aug23, cardinal=old)['pass'] is True
     assert len(cmp.score_keep(_keep_parsed(), cardinal=old)['missed']) == 2
+
+# the exact kid rule (production path) and the lenient rule (Aug 23 / older)
+
+def test_label_names_splits_on_every_separator():
+    both = frozenset({'jack', 'lucie'})
+    assert cmp._label_names('Jack & Lucie') == both
+    assert cmp._label_names('Jack, Lucie') == both
+    assert cmp._label_names('Lucie and Jack') == both
+    assert cmp._label_names('jack/lucie') == both
+    assert cmp._label_names('Jack+Lucie') == both
+    assert cmp._label_names('Jack,Lucie') == both
+    assert cmp._label_names('  JACK   &  lucie ') == both
+    assert cmp._label_names('Lucie') == frozenset({'lucie'})
+    assert cmp._label_names('Unknown') == frozenset({'unknown'})
+    assert cmp._label_names('Family') == frozenset({'family'})
+    assert cmp._label_names('') == frozenset()
+    assert cmp._label_names(None) == frozenset()
+    assert cmp._label_names('and') == frozenset()
+    assert cmp._label_names('Sandy') == frozenset({'sandy'})
+
+
+KID_TABLE = (
+    # (row child, want, exact answer, lenient answer)
+    ('Lucie', 'Lucie', True, True),
+    ('Jack & Lucie', 'Lucie', False, True),
+    ('Jack, Lucie', 'Lucie', False, True),
+    ('Jack & Lucie', 'Jack', False, True),
+    ('Lucie and Jack', 'Jack & Lucie', True, False),
+    ('Lucie, Jack', 'Jack & Lucie', True, False),
+    ('Jack & Lucie', ('Lucie', 'Jack & Lucie'), True, True),
+    ('Jack & Lucie', ('Lucie', 'Unknown'), False, True),
+    ('Unknown', ('Lucie', 'Unknown'), True, True),
+    ('Lucie', ('Lucie', 'Unknown'), True, True),
+    ('Family', 'Lucie', False, False),
+    ('', 'Lucie', False, False),
+    ('Jack & Lucie', '', True, True),
+    ('Jack', None, True, True),
+    ('Jack', (), True, True),
+    ('', '', True, True),
+    ('Unknown', 'Unknown', True, True),
+)
+
+
+def test_kid_ok_exact_table():
+    for got, want, exact, _lenient in KID_TABLE:
+        assert bool(cmp._kid_ok({'child': got}, want, exact=True)) is exact, (
+            got, want)
+
+
+def test_kid_ok_default_rule_is_pinned_to_today():
+    for got, want, _exact, lenient in KID_TABLE:
+        assert bool(cmp._kid_ok({'child': got}, want)) is lenient, (got, want)
+        assert bool(cmp._kid_ok({'child': got}, want, exact=False)) is \
+            lenient, (got, want)
+
+
+def test_kid_matches_exact_empty_child_matches_only_an_empty_want():
+    assert cmp._kid_matches({'child': ''}, '', exact=True)
+    assert cmp._kid_matches({}, '', exact=True)
+    assert not cmp._kid_matches({'child': ''}, 'Lucie', exact=True)
+    assert not cmp._kid_matches({}, 'Unknown', exact=True)
+
+
+def test_the_gold_letter_passes_all_ten_rows_under_the_exact_rule():
+    out = cmp.score_keep(_keep_parsed(), exact_kid=True)
+    assert out['pass'] is True and out['missed'] == []
+    assert out['kept'] == 10 and out['kid_match'] == 'exact'
+    assert cmp.score_keep(_keep_parsed())['kid_match'] == (
+        'combined label counts')
+    summary = cmp.summarize_run(_keep_parsed(), exact_kid=True)
+    assert summary['keep']['kid_match'] == 'exact'
+    assert summary['pass'] is True
+    assert cmp.summarize_run(_keep_parsed())['keep']['kid_match'] == (
+        'combined label counts')
+
+
+def _wanted_names(spec):
+    want = spec['child']
+    return list(want) if isinstance(want, (tuple, list)) else [want]
+
+
+def test_a_combined_label_on_any_one_child_row_misses_that_row_when_exact():
+    for index, spec in enumerate(cmp.CARDINAL):
+        for label in ('Jack & Lucie', 'Jack, Lucie'):
+            parsed = _keep_parsed()
+            row = cmp.find_cardinal(parsed, spec)
+            assert row is not None, spec
+            row['child'] = label
+            exact = cmp.score_keep(parsed, exact_kid=True)
+            assert exact['kid_match'] == 'exact'
+            assert exact['pass'] is False, (index, label)
+            assert [m['needles'] for m in exact['missed']] == [
+                spec['needles']], (index, label)
+            why = exact['missed'][0]['why']
+            assert label in why, why
+            for name in _wanted_names(spec):
+                assert name in why, why
+            assert 'checklist wants' in why
+            lenient = cmp.score_keep(parsed)
+            assert lenient['pass'] is True, (index, label)
+            assert lenient['missed'] == []
+            assert lenient['kid_match'] == 'combined label counts'
+
+
+def test_the_date_branch_uses_the_same_kid_rule():
+    parsed = _keep_parsed()
+    _rsvp(parsed)['deadline'] = '2026-09-08'
+    lenient = cmp.score_keep(parsed)
+    assert 'has the keywords and the child, but its date' in (
+        lenient['missed'][0]['why'])
+    _rsvp(parsed)['child'] = 'Jack & Lucie'
+    exact = cmp.score_keep(parsed, exact_kid=True)
+    assert 'its child is Jack & Lucie and the checklist wants Lucie' in (
+        exact['missed'][0]['why'])
+    lenient = cmp.score_keep(parsed)
+    assert 'has the keywords and the child, but its date' in (
+        lenient['missed'][0]['why'])
+
+
+def test_handbook_labels_under_the_exact_rule():
+    for label in ('Lucie', 'Unknown'):
+        parsed = _keep_parsed()
+        _handbook(parsed)['child'] = label
+        assert cmp.score_keep(parsed, exact_kid=True)['pass'] is True, label
+    for label in ('Family', 'Jack', 'Jack & Lucie'):
+        parsed = _keep_parsed()
+        _handbook(parsed)['child'] = label
+        out = cmp.score_keep(parsed, exact_kid=True)
+        assert [m['needles'] for m in out['missed']] == [('handbook',)]
+        assert out['missed'][0]['why'] == (
+            'a to-do has the keywords, but its child is %s and the '
+            'checklist wants Lucie or Unknown' % label)
+
+
+def test_a_row_can_explicitly_accept_a_combined_label():
+    accepted = tuple(
+        dict(spec, child=('Lucie', 'Unknown', 'Jack & Lucie'))
+        if 'handbook' in spec['needles'] else spec
+        for spec in cmp.CARDINAL)
+    for label in ('Lucie, Jack', 'Jack & Lucie', 'Lucie and Jack'):
+        parsed = _keep_parsed()
+        _handbook(parsed)['child'] = label
+        assert cmp.score_keep(
+            parsed, cardinal=accepted, exact_kid=True)['pass'] is True, label
+        assert cmp.score_keep(parsed, exact_kid=True)['pass'] is False
+    parsed = _keep_parsed()
+    _handbook(parsed)['child'] = 'Jack'
+    assert cmp.score_keep(
+        parsed, cardinal=accepted, exact_kid=True)['pass'] is False
+    assert cmp.CARDINAL[9]['child'] == ('Lucie', 'Unknown')
+
+
+def test_the_aug_23_checklist_stays_lenient_and_reproducible():
+    old = cmp.cardinal_before_revisions()
+    aug23 = _keep_parsed()
+    _rsvp(aug23)['deadline'] = '2026-09-08'
+    _handbook(aug23)['child'] = 'Family'
+    assert cmp.score_keep(aug23, cardinal=old)['pass'] is True
+    for event in aug23['events']:
+        if 'picnic' in event['title'].lower():
+            event['child'] = 'Jack & Lucie'
+    out = cmp.score_keep(aug23, cardinal=old)
+    assert out['pass'] is True and out['missed'] == []
+    assert out['kid_match'] == 'combined label counts'
+    assert cmp.score_keep(aug23, cardinal=old, exact_kid=True)['pass'] is False
