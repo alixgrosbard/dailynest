@@ -197,6 +197,7 @@ def _written_in_order(text, first, second):
     seq = _time_sequence(text)
     return any(a == first and b == second for a, b in zip(seq, seq[1:]))
 
+
 def _times(text):
     """Set of minutes-after-midnight for every time that states AM/PM."""
     return {v for _, _, vals in _time_spans(text) for v in vals
