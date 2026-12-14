@@ -740,7 +740,8 @@ def apply(parsed, children, emails=None, client=None, model=None,
                 return 0
             if client is None:
                 from llm_client import make_check_client
-                client = make_check_client(timeout=90.0)
+                client = make_check_client(timeout=90.0,
+                                           purpose='same_fact_judge')
             result = None
             tried = []
             # The cheap model first; if the account does not have it, the

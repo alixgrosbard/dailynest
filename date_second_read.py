@@ -1412,7 +1412,7 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
         import oneshot_digest as od
         if client is None:
             from llm_client import make_check_client
-            client = make_check_client(timeout=TIMEOUT_SECONDS)
+            client = make_check_client(timeout=TIMEOUT_SECONDS, purpose=CALLER)
         model = model or od.check_model_name()
         resp = od._messages_create(
             client, **od._oneshot_create_kwargs(model, prompt, max_tokens=4096))

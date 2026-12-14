@@ -499,7 +499,7 @@ def check_vendor():
     a different house than the writer.
     """
     raw = (os.environ.get('CHECK_VENDOR') or '').strip().lower()
-    if raw in ('openai', 'chatgpt', 'gpt'):
+    if raw in ('openai', 'chatgpt', 'gpt') or raw in _LETTERS_ONLY_VALUES:
         return 'openai'
     if raw in ('anthropic', 'claude'):
         return 'anthropic'
@@ -508,6 +508,30 @@ def check_vendor():
     if (os.environ.get('OPENAI_API_KEY') or '').strip():
         return 'openai'
     return 'anthropic'
+
+
+# CHECK_VENDOR=openai-letters (Dec 2026 cost cut, founder: "bring back ONLY
+# the same-fact judge and the date second-reader"). ChatGPT reads, but only
+# for the callers below. Every other caller of make_check_client (read-back
+# check, carry-forward filter, opening-letters deep read, fix-check, editor
+# read, morning note, nightly grader) is refused exactly as if the switch
+# were off, so it fails open the way it has since Dec 4. Render is at its
+# env-var cap, so this rides the existing CHECK_VENDOR value instead of a
+# new variable. Rollback: CHECK_VENDOR=off. SUNSET: delete when the founder
+# turns the full check set back on (CHECK_VENDOR=openai) or retires it.
+_LETTERS_ONLY_VALUES = ('openai-letters', 'openai_letters')
+LETTERS_ONLY_CALLERS = frozenset({'date_second_read', 'same_fact_judge'})
+
+
+def check_letters_only():
+    """True when CHECK_VENDOR limits ChatGPT to the two letter checks."""
+    raw = (os.environ.get('CHECK_VENDOR') or '').strip().lower()
+    return raw in _LETTERS_ONLY_VALUES
+
+
+def check_vendor_setting():
+    """READ-ONLY for /admin/flags: the vendor, or 'openai-letters'."""
+    return 'openai-letters' if check_letters_only() else check_vendor()
 
 
 def check_vendor_is_writer_vendor():
@@ -788,15 +812,21 @@ def make_anthropic_check_client(timeout=180.0, api_key=None, **kwargs):
     return anthropic.Anthropic(**kw)
 
 
-def make_check_client(timeout=180.0, api_key=None, **kwargs):
+def make_check_client(timeout=180.0, api_key=None, purpose=None, **kwargs):
     """A checker from a different house than the writer.
 
     Grok writes; ChatGPT reads it back. A missing key or an off switch
     raises so the caller can fail open and still send the letter.
+    'purpose' names the caller; with CHECK_VENDOR=openai-letters only
+    LETTERS_ONLY_CALLERS get a client and everyone else is refused.
     """
     vendor = check_vendor()
     if vendor == 'off':
         raise RuntimeError('the letter double-check is switched off')
+    if check_letters_only() and purpose not in LETTERS_ONLY_CALLERS:
+        raise RuntimeError('the letter double-check is switched off '
+                           '(CHECK_VENDOR=openai-letters: only the date '
+                           'second-read and the same-fact judge run)')
     if check_vendor_is_writer_vendor():
         print(f'[check-vendor] WARNING: {vendor} is grading its own letter')
     if vendor == 'openai':

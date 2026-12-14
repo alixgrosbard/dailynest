@@ -348,3 +348,56 @@ def test_openai_is_pinned_for_prod():
     from pathlib import Path
     req = (Path(__file__).resolve().parents[1] / 'requirements.txt').read_text()
     assert 'openai==' in req
+
+
+# ============ CHECK_VENDOR=openai-letters (Dec 2026) ============
+
+def test_letters_only_reads_with_chatgpt(monkeypatch):
+    monkeypatch.setenv('CHECK_VENDOR', 'openai-letters')
+    assert llm_client.check_vendor() == 'openai'
+    assert llm_client.check_letters_only() is True
+    assert llm_client.check_vendor_setting() == 'openai-letters'
+
+
+def test_letters_only_refuses_every_other_caller(monkeypatch):
+    monkeypatch.setenv('CHECK_VENDOR', 'openai-letters')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    for purpose in (None, 'carry_forward.ai_filter', 'fix_check',
+                    'oneshot_digest.check'):
+        with pytest.raises(RuntimeError) as exc:
+            llm_client.make_check_client(purpose=purpose)
+        assert 'switched off' in str(exc.value)
+
+
+def test_letters_only_builds_the_two_letter_checks(monkeypatch):
+    monkeypatch.setenv('CHECK_VENDOR', 'openai-letters')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    for purpose in ('date_second_read', 'same_fact_judge'):
+        client = llm_client.make_check_client(purpose=purpose)
+        assert getattr(client, 'vendor', None) == 'openai'
+
+
+def test_plain_openai_still_serves_everyone(monkeypatch):
+    monkeypatch.setenv('CHECK_VENDOR', 'openai')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    assert llm_client.check_letters_only() is False
+    assert llm_client.check_vendor_setting() == 'openai'
+    assert llm_client.make_check_client().vendor == 'openai'
+
+
+def test_off_still_refuses_the_letter_checks(monkeypatch):
+    monkeypatch.setenv('CHECK_VENDOR', 'off')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    with pytest.raises(RuntimeError):
+        llm_client.make_check_client(purpose='date_second_read')
+
+
+def test_both_letter_checks_name_their_purpose():
+    """If a refactor drops the purpose, openai-letters silently turns the
+    check off again; this keeps the wiring honest."""
+    import inspect
+    import date_second_read
+    import same_fact_judge
+    assert 'purpose=CALLER' in inspect.getsource(date_second_read.read_letter)
+    assert "purpose='same_fact_judge'" in inspect.getsource(same_fact_judge.apply)
+    assert date_second_read.CALLER in llm_client.LETTERS_ONLY_CALLERS
