@@ -96,6 +96,11 @@ where that is true.
   development harness that runs on every pull request and never on the web
   service. Each run uses its own temporary database folder for the reader's
   `app_state` rows. Nothing to move.
+- **The writer benchmark's customer-path runner** (`writer_path_bench.py`), a
+  development harness started by hand and never run by the web service. Each
+  run points the database location at its own temporary folder, builds one
+  letter there and throws the folder away, so nothing is written beside the
+  real database. Nothing to move.
 - **The scheduler lock** (`/tmp/dailynest_scheduler.lock` in `web_server.py`).
   **Done 2026-10-01:** the file lock still picks the worker on one box; a
   database lease (`scheduler_lease.py`, key `lease:scheduler`, 90s TTL,

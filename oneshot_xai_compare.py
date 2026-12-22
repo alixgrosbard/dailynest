@@ -16,6 +16,7 @@ checklist labels, dates and keywords, never from letter text.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 
 import oneshot_digest
@@ -257,25 +258,50 @@ def _blob(row):
     return ' '.join(str(b) for b in bits).lower()
 
 
-def _kid_matches(row, want):
+_LABEL_SPLIT = re.compile(r'[&,/+\s]+')
+
+
+def _label_names(label):
+    """The set of names in a kid label, lower-cased. "Jack & Lucie",
+    "Jack, Lucie", "Lucie and Jack" and "jack/lucie" all give
+    {'jack', 'lucie'}. An empty label gives an empty set."""
+    parts = _LABEL_SPLIT.split((label or '').strip().lower())
+    return frozenset(p for p in parts if p and p != 'and')
+
+
+def _kid_matches(row, want, exact=False):
+    """Does the row's child label satisfy the checklist's child?
+
+    Two rules, kept side by side on purpose. The lenient rule (exact=False)
+    lets a combined label such as "Jack & Lucie" or "Jack, Lucie" count for
+    a row that names one child. The Aug 23 checklist and the older letter
+    path were scored that way, so it stays to reproduce earlier scores.
+    The exact rule (exact=True) needs the label to name exactly the same
+    children as the answer key, in any order and with any separator. The
+    production path uses it, because a tag naming two children on a
+    one-child item is a wrong tag for the parent reading it. A combined
+    label passes under the exact rule only when the key lists it."""
+    if exact:
+        if not (want or '').strip():
+            return True
+        return _label_names(row.get('child')) == _label_names(want)
     got = (row.get('child') or '').strip().lower()
     want = (want or '').strip().lower()
     if not want:
         return True
     if got == want:
         return True
-    # "Jack & Lucie" / "Jack, Lucie" still counts for a named kid.
     return want in got.replace(',', ' ').split()
 
 
-def _kid_ok(row, want):
+def _kid_ok(row, want, exact=False):
     """`want` is one label or a tuple/list of acceptable labels."""
     if isinstance(want, (tuple, list)):
         wants = list(want)
         if not wants:
             return True
-        return any(_kid_matches(row, w) for w in wants)
-    return _kid_matches(row, want)
+        return any(_kid_matches(row, w, exact=exact) for w in wants)
+    return _kid_matches(row, want, exact=exact)
 
 
 def _row_date(row, kind):
@@ -296,7 +322,7 @@ def _needles_ok(blob, needles):
     return all(n.lower() in blob for n in needles)
 
 
-def find_cardinal(parsed, spec):
+def find_cardinal(parsed, spec, exact_kid=False):
     """First matching visible row, or None."""
     rows = (parsed.get('events') if spec['kind'] == 'event'
             else parsed.get('action_items')) or []
@@ -306,7 +332,7 @@ def find_cardinal(parsed, spec):
         blob = _blob(row)
         if not _needles_ok(blob, spec['needles']):
             continue
-        if not _kid_ok(row, spec['child']):
+        if not _kid_ok(row, spec['child'], exact=exact_kid):
             continue
         if not _date_ok(row, spec['date'], spec['kind'],
                         undated=bool(spec.get('undated'))):
@@ -325,7 +351,7 @@ def _rows_of(parsed, kind):
     return [r for r in rows if isinstance(r, dict)]
 
 
-def explain_miss(parsed, spec):
+def explain_miss(parsed, spec, exact_kid=False):
     """Why a checklist row was not found. Built only from the checklist's
     own labels, dates and keywords plus the kind and child label of rows;
     never a letter row's title, task or description."""
@@ -344,14 +370,14 @@ def explain_miss(parsed, spec):
     same = [r for r in _rows_of(parsed, kind)
             if _needles_ok(_blob(r), needles)]
     for r in same:
-        if _kid_ok(r, spec['child']) and not _date_ok(
+        if _kid_ok(r, spec['child'], exact=exact_kid) and not _date_ok(
                 r, spec['date'], kind, undated=undated):
             return ('%s has the keywords and the child, but its date '
                     'is %s and the checklist wants %s' % (
                         _KIND_A[kind], _row_date(r, kind) or 'none',
                         want_date))
     for r in same:
-        if not _kid_ok(r, spec['child']):
+        if not _kid_ok(r, spec['child'], exact=exact_kid):
             return ('%s has the keywords, but its child is %s and the '
                     'checklist wants %s' % (
                         _KIND_A[kind],
@@ -386,24 +412,25 @@ def miss_label(m):
     return label
 
 
-def score_keep(parsed, cardinal=None):
+def score_keep(parsed, cardinal=None, exact_kid=False):
     missed = []
     specs = cardinal or CARDINAL
     for spec in specs:
-        if find_cardinal(parsed, spec) is None:
+        if find_cardinal(parsed, spec, exact_kid=exact_kid) is None:
             missed.append({
                 'child': spec['child'],
                 'kind': spec['kind'],
                 'date': spec['date'],
                 'undated': bool(spec.get('undated')),
                 'needles': spec['needles'],
-                'why': explain_miss(parsed, spec),
+                'why': explain_miss(parsed, spec, exact_kid=exact_kid),
             })
     return {
         'pass': not missed,
         'missed': missed,
         'kept': len(specs) - len(missed),
         'cardinal': len(specs),
+        'kid_match': 'exact' if exact_kid else 'combined label counts',
     }
 
 
@@ -458,8 +485,9 @@ def _preview_rows(parsed):
     return lines
 
 
-def summarize_run(parsed, cardinal=None, junk_needles=None):
-    keep = score_keep(parsed, cardinal=cardinal)
+def summarize_run(parsed, cardinal=None, junk_needles=None,
+                  exact_kid=False):
+    keep = score_keep(parsed, cardinal=cardinal, exact_kid=exact_kid)
     junk = score_junk(parsed, needles=junk_needles)
     builds = score_builds(parsed)
     return {
