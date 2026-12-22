@@ -282,3 +282,123 @@ def test_no_helper_still_offers_wrapping():
     assert not hasattr(fr, '_wrap')
     for fn in (fr._typed, fr._hand):
         assert 'wrap_width' not in inspect.signature(fn).parameters
+
+
+# --- weekdays tied to their label or date, start written before end -------
+
+REAL = {s['name']: s for s in fr.FLYERS}
+TIME_RANGE = re.compile(
+    r'\d(?::\d\d)?\s*(?:[AP]M)?\s*(?:-|\u2013|to)\s*\d{1,2}(?::\d\d)?\s*[AP]M')
+
+
+@pytest.mark.parametrize('spec', fr.FLYERS, ids=_ids)
+def test_swapped_weekdays_and_reversed_ranges_fail(spec):
+    reads = (list(fc.swapped_weekday_reads(spec))
+             + list(fc.reversed_range_reads(spec)))
+    for text in reads:
+        res = fc.check_read(spec, text)
+        assert not res['ok'], text
+        assert res['missing'], text
+
+
+@pytest.mark.parametrize('spec', fr.FLYERS, ids=_ids)
+def test_the_generators_yield_wherever_the_flyer_gives_them_something(spec):
+    src = fc.source_text(spec)
+    if len(fc._weekdays(src)) >= 2:
+        assert list(fc.swapped_weekday_reads(spec)), spec['name']
+    else:
+        assert list(fc.swapped_weekday_reads(spec)) == []
+    if TIME_RANGE.search(src):
+        assert list(fc.reversed_range_reads(spec)), spec['name']
+    else:
+        assert list(fc.reversed_range_reads(spec)) == []
+
+
+def test_the_expected_flyers_have_swaps_and_ranges():
+    swaps = {n for n, s in REAL.items() if list(fc.swapped_weekday_reads(s))}
+    ranges = {n for n, s in REAL.items() if list(fc.reversed_range_reads(s))}
+    assert swaps == {'mock_early_dismissal_notice', 'phone_photo_pta_flyer',
+                     'handwritten_teacher_note', 'two_column_newsletter',
+                     'sports_schedule_table', 'picture_day_photo_overlay'}
+    assert ranges == {'phone_photo_pta_flyer', 'birthday_invite'}
+
+
+def _read_with(name, old, new):
+    src = fc.source_text(REAL[name])
+    assert old in src, old
+    return fc.check_read(REAL[name], src.replace(old, new))
+
+
+def test_the_table_with_a_wednesday_and_a_saturday_row_traded_fails():
+    spec = REAL['sports_schedule_table']
+    src = fc.source_text(spec)
+    text = src.replace('Sat Apr 10', 'Wed Apr 10').replace(
+        'Wed Apr 21', 'Sat Apr 21')
+    res = fc.check_read(spec, text)
+    assert not res['ok']
+    assert 'Saturday Apr 10 (with Apr 10)' in res['missing']
+    assert 'Wednesday Apr 21 (with Apr 21)' in res['missing']
+    assert res['invented'] == []
+
+
+def test_the_science_night_times_written_end_first_fail():
+    res = _read_with('phone_photo_pta_flyer', '6:00 PM - 7:30 PM',
+                     '7:30 PM - 6:00 PM')
+    assert not res['ok']
+    assert res['missing'] == ['starts 6:00 PM', 'ends 7:30 PM']
+    assert res['invented'] == []
+
+
+def test_the_birthday_party_times_written_end_first_fail():
+    res = _read_with('birthday_invite', '2:00 PM to 4:00 PM',
+                     '4:00 PM to 2:00 PM')
+    assert not res['ok']
+    assert res['missing'] == ['starts 2:00 PM', 'ends 4:00 PM']
+
+
+def test_the_teacher_note_with_friday_and_tuesday_traded_fails():
+    spec = REAL['handwritten_teacher_note']
+    text = fc.source_text(spec).replace('Friday', 'TMP').replace(
+        'Tuesday', 'Friday').replace('TMP', 'Tuesday')
+    res = fc.check_read(spec, text)
+    assert not res['ok']
+    assert 'trip day Friday (next to "trip")' in res['missing']
+    assert 'due day Tuesday (next to "envelope")' in res['missing']
+    assert res['invented'] == []
+
+
+def test_a_saturday_row_with_the_wrong_date_fails_on_the_soccer_schedule():
+    res = _read_with('mock_soccer_schedule_photo', 'Sat Sep 12', 'Fri Sep 12')
+    assert not res['ok']
+    assert 'Saturday Sep 12 (with Sep 12)' in res['missing']
+
+
+def test_a_faithful_reformatting_of_the_table_still_passes():
+    spec = REAL['sports_schedule_table']
+    text = ('| Date | Time | Opponent | Field |\n|---|---|---|---|\n'
+            '| Sat Apr 10 | 9:00 AM | Otters | Field 2 |\n'
+            '| Sat Apr 17 | 11:30 AM | Hawks | Field 1 |\n'
+            '| Wed Apr 21 | 5:45 PM | Comets | Field 3 |\n'
+            '| Sat Apr 24 | 1:00 PM | Bears | Field 2 |\n'
+            'LAKESIDE LITTLE LEAGUE, Spring 2027 - Tigers (Ages 7-8). '
+            'Snack schedule is on the back')
+    res = fc.check_read(spec, text)
+    assert res['ok'], res
+
+
+def test_a_multi_date_flyer_leaves_at_most_one_weekday_loose():
+    """A weekday value with no `near` or `on` fact anywhere cannot be tied to
+    its date, so a new flyer may leave at most one such weekday (the one
+    whose swap always moves an anchored weekday too)."""
+    loose_by_flyer = {}
+    for spec in fr.FLYERS:
+        if len(fc._md_tokens(fc.source_text(spec))) < 2:
+            continue
+        weekday_facts = [f for f in spec['facts'] if f['kind'] == 'weekday']
+        anchored = {f['value'] for f in weekday_facts
+                    if f.get('near') or f.get('on')}
+        loose = {f['value'] for f in weekday_facts} - anchored
+        loose_by_flyer[spec['name']] = loose
+        assert len(loose) <= 1, (spec['name'], loose)
+    assert loose_by_flyer['mock_early_dismissal_notice'] == {'fri'}
+    assert loose_by_flyer['mock_soccer_schedule_photo'] == set()
