@@ -15302,6 +15302,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         emails, user_email, one_brain=True)
                     emails = _stamp_calendar_facts(
                         emails, today_iso, children)
+                elif not gathered_via_may1 and days == 2:
+                    from writer_window import unique_mail
+                    emails = unique_mail(emails)
             except Exception as _handled_e:
                 print(f'[sunday-planning] handled-source supplement skipped '
                       f'(non-fatal): {_handled_e}')
