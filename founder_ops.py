@@ -105,6 +105,30 @@ def get_founder_alert(db, incident_key, *, kind='incident'):
     return _row(db, str(incident_key or '').strip(), kind)
 
 
+def read_founder_alert(db, incident_key, *, kind='incident'):
+    """Read one outbox row for a caller that must tell "no such row" from
+    "the ledger could not be read".
+
+    ``get_founder_alert`` returns None for both, because the ledger read it
+    uses swallows its errors. This one raises when the read itself fails and
+    returns None only when the read worked and found nothing. It claims
+    nothing, sends nothing and changes nothing.
+    """
+    key = str(incident_key or '').strip()
+    with db._connection() as conn:
+        cursor = conn.execute(
+            "SELECT send_status, eligibility, provider_message_id, created_at "
+            "FROM lifecycle_sends WHERE user_id = ? AND campaign = ? "
+            "AND step = ? AND episode_id = ?",
+            (FOUNDER_USER_ID, CAMPAIGN, kind, key))
+        row = cursor.fetchone()
+    if row is None:
+        return None
+    return {'send_status': row[0], 'eligibility': row[1],
+            'provider_message_id': row[2], 'created_at': row[3],
+            'step': kind, 'episode_id': key}
+
+
 def _payload(row):
     try:
         value = json.loads(row.get('eligibility') or '{}')

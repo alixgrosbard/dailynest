@@ -57,7 +57,7 @@
       "callee": "send_alert_email",
       "count": 1,
       "classification": "founder",
-      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails what it moved and the judgement calls it left alone. Silent on a quiet night, and the same list of judgement calls two nights running does not email again. Deduped once per UTC day by incident key."
+      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails each judgement call once (again only when it really changes), a newly unreadable board once per outage, and a fix that did not save once. Silent on a quiet night. The incident key is the UTC day plus a hash of what the report is about and its exact text. A queued email is left to the outbox retry job and never rebuilt; one the outbox gave up on is held and never resent. A fix report the outbox has not confirmed is kept as a receipt and never resent once uncertain. Stale tool assignments are not emailed. When the job cannot find out what became of an email, it keeps that email's key as pending and asks again before building anything new."
     },
     {
       "module": "business_report.py",

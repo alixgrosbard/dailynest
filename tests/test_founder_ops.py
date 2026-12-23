@@ -253,3 +253,40 @@ def test_default_sender_sets_bounded_provider_backoff(temp_db, monkeypatch):
         now=BASE)
     assert result['status'] == 'submitted'
     assert seen[0]['retry_max_wait_seconds'] == 10.0
+
+
+def test_read_founder_alert_returns_the_stored_row_and_none_for_no_row(temp_db):
+    founder_ops.send_founder_alert(
+        'Readable', 'readable body', db=temp_db, kind='report',
+        incident_key='readable', sender=lambda **kwargs: {'id': 'r-1'},
+        now=BASE)
+    row = founder_ops.read_founder_alert(temp_db, 'readable', kind='report')
+    assert row['send_status'] == 'sent'
+    assert row['provider_message_id'] == 'r-1'
+    assert row['step'] == 'report' and row['episode_id'] == 'readable'
+    assert row['created_at']
+    payload = json.loads(row['eligibility'])
+    assert payload['subject'] == 'Readable'
+    assert payload['body'] == 'readable body'
+    assert payload['incident_key'] == 'readable'
+
+    assert founder_ops.read_founder_alert(
+        temp_db, 'no-such-key', kind='report') is None
+    assert founder_ops.read_founder_alert(
+        temp_db, 'readable', kind='incident') is None
+
+
+def test_read_founder_alert_raises_when_the_ledger_cannot_be_read(
+        temp_db, monkeypatch):
+    founder_ops.send_founder_alert(
+        'Stored', 'body', db=temp_db, kind='report', incident_key='stored',
+        sender=lambda **kwargs: {'id': 'r-2'}, now=BASE)
+
+    def unreadable(self, *args, **kwargs):
+        raise RuntimeError('ledger unreadable')
+
+    monkeypatch.setattr(type(temp_db), '_connection', unreadable)
+    assert founder_ops.get_founder_alert(
+        temp_db, 'stored', kind='report') is None
+    with pytest.raises(RuntimeError, match='ledger unreadable'):
+        founder_ops.read_founder_alert(temp_db, 'stored', kind='report')
