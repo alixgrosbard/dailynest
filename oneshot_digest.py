@@ -6592,6 +6592,24 @@ class forced_flags:
         return False
 
 
+def same_event_repair_enabled():
+    """SAME_EVENT_REPAIR_ENABLED (default OFF, read at call time).
+
+    When a row's quote is found in several emails, a copy of one email
+    (the same email sent again, or forwarded whole with nothing new) no
+    longer costs the row its "See email" link: the first email is cited.
+    It also gates the moved-time repair in stated_time.py and the removal
+    of the old time clause from a detail line. OFF is exactly the old
+    behavior: a quote found in more than one email proves nothing.
+
+    SUNSET: retire (make unconditional, delete the switch) after two
+    clean weeks ON with letters graded off delivered Resend HTML and no
+    wrong link or wrong time traced to it; delete the code instead if
+    Alix decides against it."""
+    return (os.environ.get('SAME_EVENT_REPAIR_ENABLED') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def check_row_evidence_enabled():
     """CHECK_ROW_EVIDENCE (default OFF). The rubric check payload also
     carries each row's own description and the sender's verbatim
@@ -11772,7 +11790,9 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         return _unique_substring(subj)
 
     def _proven(item):
-        """A verbatim QUOTE found in exactly one email, else index HINT
+        """A verbatim QUOTE found in exactly one email (or, with
+        SAME_EVENT_REPAIR_ENABLED on, in one email and later copies of that
+        same email), else index HINT
         plus subject PROOF, else a UNIQUE exact subject, else a UNIQUE
         long-substring subject. Never an index alone, and never a
         subject two emails share.
@@ -11786,12 +11806,17 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         num = _email_num(item)
         quote_match_count = None
         try:
-            from source_link_repair import find_by_quote
+            from source_link_repair import find_by_quote, original_among_copies
             hits = find_by_quote(quote, source_emails)
             quote_match_count = len(hits)
             if len(hits) == 1:
                 quote_hits[0] += 1
                 return hits[0]
+            if len(hits) > 1 and same_event_repair_enabled():
+                original = original_among_copies(hits)
+                if original is not None:
+                    quote_hits[0] += 1
+                    return original
         except Exception as e:                            # noqa: BLE001
             print(f'[source-link] quote arm skipped: {e}')
         # A supplied quote is the row's strongest claim about its source.
@@ -13458,6 +13483,42 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def _cite_time_correction(row, email):
+    """The row now cites the email that moved its time, and carries the
+    same source fields attach_source_from_emails leaves on a row it proved
+    to that email. The id it cited before is kept as `_earlier_source_id`.
+    Returns True when it re-cited the row. Returns False, with the row
+    exactly as it was, when the email has no message id or the row and the
+    email do not carry the same verified mailbox owner."""
+    from source_link_repair import message_id, verified_owner
+    if not isinstance(row, dict) or not isinstance(email, dict):
+        return False
+    gid = message_id(email)
+    if not gid or not verified_owner([row, email]):
+        return False
+    before = str(row.get('gmail_id') or row.get('source_email_id') or '').strip()
+    if before and before != gid:
+        row['_earlier_source_id'] = before
+    sender = str(email.get('sender') or '').strip()
+    if sender:
+        row['source_sender'] = sender
+    row['gmail_id'] = gid
+    row['source_email_id'] = gid
+    row['_source_received_at'] = str(email.get('received_at') or '')
+    subject = str(email.get('subject') or '').strip()
+    if subject:
+        row['source_subject'] = subject
+    mailbox = str(email.get('source_mailbox_user_id') or '').strip()
+    row['source_mailbox_user_id'] = mailbox
+    row['_source_mailbox_proof'] = (
+        _VERIFIED_SOURCE_MAILBOX,
+        (str(row.get('gmail_id') or '').strip(),
+         str(row.get('source_subject') or '').strip(),
+         str(row.get('source_sender') or '').strip(),
+         mailbox))
+    return True
+
+
 def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                            second_read=None):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
@@ -13581,9 +13642,30 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
             family_tz = str((db.get_user(user_id) or {}).get('timezone') or '')
         except Exception:  # noqa: BLE001
             family_tz = ''
-        stated_time.repair_stated_times(
-            parsed, stated_time.emails_for_this_letter(emails, originals),
-            family_timezone=family_tz)
+        pool = stated_time.emails_for_this_letter(emails, originals)
+        if not same_event_repair_enabled():
+            stated_time.repair_stated_times(
+                parsed, pool, family_timezone=family_tz)
+        else:
+            same_fact = None
+            try:
+                import row_hygiene
+                children = [c for c in (db.get_user_children(user_id) or [])
+                            if isinstance(c, dict)]
+                kid_names = [str(c.get('name') or '').strip() for c in children
+                             if str(c.get('name') or '').strip()]
+                org_names = row_hygiene.org_names_from_children(children)
+
+                def same_fact(a, b):
+                    return row_hygiene.are_duplicates(
+                        a, b, 'event', kid_names, org_names)
+            except Exception as exc:  # noqa: BLE001
+                print(f'[stated-time] twin step off (children unreadable): {exc}')
+                same_fact = None
+            stated_time.repair_stated_times(
+                parsed, pool, family_timezone=family_tz,
+                parent_fixed_ids=fixed, on_move=_cite_time_correction,
+                same_fact=same_fact)
     except Exception as exc:  # noqa: BLE001
         print(f'[stated-time] skipped (fail-open): {exc}')
     return parsed
@@ -14191,12 +14273,46 @@ def apply_saved_parent_decisions(db, user_id, parsed):
         values = decision.get('values') or {}
         if values.get('child_name') is not None:
             row['child'] = values['child_name']
+        old_clock = ''
+        if (kind == 'event' and values.get('date') is not None
+                and same_event_repair_enabled()):
+            old_clock = _clock_before_parent_date(row, values['date'])
         if values.get('date') is not None:
             row['date' if kind == 'event' else 'deadline'] = values['date']
             if kind == 'event':
                 row['time'] = ''
+        if old_clock:
+            try:
+                import stated_time
+                description = row.get('description')
+                if isinstance(description, str) and description:
+                    row['description'] = stated_time.drop_time_clause(
+                        description, old_clock)
+            except Exception:  # noqa: BLE001
+                pass
         row['_parent_decision_id'] = decision.get('decision_id')
     return parsed
+
+
+def _clock_before_parent_date(row, new_date):
+    """The row's own real clock (HH:MM) before a saved parent decision sets
+    a date that carries a different clock, else ''. Read before the row's
+    time and date are overwritten."""
+    try:
+        import date_second_read
+        match = re.match(r'^\d{4}-\d{2}-\d{2}[ T](\d{1,2}:\d{2})',
+                         str(new_date or '').strip())
+        if not match:
+            return ''
+        new_clock = date_second_read._clock_of(match.group(1))
+        old_clock = date_second_read._clock_of(row.get('time')) or ''
+        if not old_clock:
+            raw = re.match(r'^\d{4}-\d{2}-\d{2}[ T](\d{1,2}:\d{2})',
+                           str(row.get('date') or '').strip())
+            old_clock = date_second_read._clock_of(raw.group(1)) if raw else ''
+        return old_clock if old_clock and new_clock and old_clock != new_clock else ''
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 class _NativeSourceArchiveError(RuntimeError):

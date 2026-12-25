@@ -47448,6 +47448,15 @@ _KNOWN_FLAGS = (
     # widen deliberately, then retire when this is the only 2.0 path. The
     # separate policy gate owns comparison policy; do not add a second reader.
     ('ONESHOT_ONE_BRAIN_TWO_LAYER', 'bool', None),
+    # SAME EVENT REPAIR (default OFF). When a row's quote is found in
+    # several emails, a copy of one email (re-sent, or forwarded whole with
+    # nothing new) no longer costs the row its See email link. OFF =
+    # byte-identical. It also gates the moved-time repair in stated_time.py.
+    # SUNSET: retire (make unconditional, delete the switch)
+    # after two clean weeks ON with letters graded off delivered Resend HTML
+    # and no wrong link or wrong time traced to it; delete the code instead
+    # if Alix decides against it.
+    ('SAME_EVENT_REPAIR_ENABLED', 'bool', None),
     # Source-proven teacher/class updates open the next Digest 2.0 once,
     # while every ask and date remains in the normal rows. Default OFF.
     # SUNSET: retire after two clean school weeks with no replay, wrong-child
